@@ -1,0 +1,25 @@
+// The native EDIT control uses the same well and text colors in i18n.rs.
+export global Tokens {
+    in property <bool> light;
+    in property <bool> glass;
+    in property <bool> motion;
+    in property <color> accent;
+    out property <color> canvas: light ? #f5f6fb : #181922;
+    out property <color> surface: light ? #fcfbff : #20222d;
+    out property <color> well: light ? #eeedf5 : #171923;
+    out property <color> ink: light ? #202235 : #f2f1fc;
+    out property <color> secondary: light ? #50546b : #bfc1d1;
+    out property <color> quiet: light ? #70738a : #9295ab;
+    out property <color> hover: light ? #18193410 : #ebecff10;
+    out property <color> rule: light ? #18193416 : #dfdeff16;
+    out property <color> private-ink: light ? #06685d : #81e2d0;
+    out property <color> danger: #c43b51;
+    out property <length> gutter: 10px;
+    out property <length> radius: 11px;
+    out property <length> small: 8px;
+    out property <length> body: 13px;
+    out property <length> caption: 11px;
+    out property <string> family: "Segoe UI";
+    out property <string> symbols: "Segoe Fluent Icons";
+    out property <duration> fade: motion ? 115ms : 0ms;
+}

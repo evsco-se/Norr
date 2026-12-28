@@ -28,23 +28,24 @@ function codeFunctions(insert) {
     ['log(...värden)', 'Skriv till konsolen', 'log("Hej från Norr!");', 'console logg felsök skriv ut']
   ];
   const groups = {page: 'Webbsida', gui: 'Gränssnitt', file: 'Filer', ai: 'AI', other: 'Tid och logg'};
-  const search = h('input', {type: 'search', placeholder: 'Sök funktioner', 'aria-label': 'Sök funktioner',
+  const search = h('input', {type: 'search', placeholder: tr('Sök funktioner'), 'aria-label': tr('Sök funktioner'),
     spellcheck: 'false', autocomplete: 'off', onInput: filter});
-  const group = h('select', {'aria-label': 'Filtrera funktioner', onChange: filter},
-    h('option', {value: ''}, 'Alla grupper'),
-    Object.entries(groups).map(([id, label]) => h('option', {value: id}, label)));
+  const group = h('select', {'aria-label': tr('Filtrera funktioner'), onChange: filter},
+    h('option', {value: ''}, tr('Alla grupper')),
+    Object.entries(groups).map(([id, label]) => h('option', {value: id}, tr(label))));
   const count = h('span', {class: 'hint', role: 'status'});
   const list = h('div', {class: 'fn-list'});
   const terms = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[a-z0-9]+/g) || [];
   const entries = calls.map(([signature, description, line, aliases]) => {
     const name = signature.slice(0, signature.indexOf('('));
     const category = name.includes('.') ? name.split('.')[0] : 'other';
-    const words = terms([groups[category], signature, description, aliases].join(' '));
+    const summary = tr(description);
+    const words = terms([tr(groups[category]), summary, groups[category], signature, description, aliases].join(' '));
     const row = h('button', {class: 'fn-call', 'data-function': name, title: line,
-      'aria-label': 'Infoga ' + signature + '. ' + description, onClick: () => insert(line)},
+      'aria-label': tr('Infoga {signature}').replace('{signature}', signature) + '. ' + summary, onClick: () => insert(line)},
       h('code', {}, h('span', {}, name), signature.slice(name.length)),
-      h('span', {class: 'fn-description'}, description),
-      h('span', {class: 'fn-add'}, icon('plus', 14), 'Infoga'));
+      h('span', {class: 'fn-description'}, summary),
+      h('span', {class: 'fn-add'}, icon('plus', 14), tr('Infoga')));
     return {category, words, row};
   });
 
@@ -54,7 +55,7 @@ function codeFunctions(insert) {
       query.every(term => entry.words.some(word => word.includes(term))));
     count.textContent = matches.length + ' / ' + entries.length;
     list.replaceChildren(...matches.map(entry => entry.row));
-    if (!matches.length) list.append(h('p', {class: 'empty'}, 'Ingen träff. Prova ett annat sökord eller välj Alla grupper.'));
+    if (!matches.length) list.append(h('p', {class: 'empty'}, tr('Ingen träff. Prova ett annat sökord eller välj Alla grupper.')));
     list.scrollTop = 0;
   }
   function navigate(event) {

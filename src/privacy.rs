@@ -48,6 +48,7 @@ fn stamp(dir: &Path) -> io::Result<Option<Stamp>> {
     }
 }
 
+#[derive(Clone)]
 pub struct Domains {
     rules: Option<Rules>,
     stamp: Option<Stamp>,

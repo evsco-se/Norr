@@ -1,12 +1,6 @@
-({ signal, active, allowed, finish }, steps) => {
+promptText => ({ signal, active, allowed, finish }, steps) => {
   const kind = steps?.[0]?.kind || "highlight";
   const button = "button, input[type=button], summary, [role=button], [role=tab], [role=switch]";
-  const prompts = {
-    click: "Välj en knapp",
-    fill: "Välj ett textfält",
-    select: "Välj en rullista",
-    focus: "Välj ett fält eller en knapp"
-  };
 
   // Only collect a locator on the final trusted click. Keep identifiers
   // literal in the editor even when the CSS lookup needs escaping.
@@ -50,7 +44,7 @@
   hint.style.cssText = "position:fixed;top:14px;left:50%;transform:translateX(-50%);white-space:nowrap;" +
     "font:600 13px Segoe UI,sans-serif;color:#f2f1fc;background:#252733;padding:9px 16px;" +
     "border:1px solid #c3acff;border-radius:20px;box-shadow:0 3px 14px #0004";
-  hint.textContent = (prompts[kind] || "Klicka för att välja") + "  ·  Esc avbryter";
+  hint.textContent = promptText;
   const box = document.createElement("div");
   box.style.cssText = "position:fixed;pointer-events:none!important;display:none;box-sizing:border-box;" +
     "background:#00bda322;border:2px solid #00a78d;border-radius:4px;z-index:2147483647";

@@ -14,6 +14,7 @@
     root.lang = data.language;
     column = langs.indexOf(root.lang) - 1;
     root.dataset.theme = data.ui_theme;
+    if (/^#[0-9a-f]{6}$/i.test(data.accent)) root.style.setProperty('--accent', data.accent);
     document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', data.ui_theme);
     if (relabel) window.norrRelabelPage?.();
     for (const key of ['language', 'ui_theme']) {

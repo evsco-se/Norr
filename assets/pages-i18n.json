@@ -1,4 +1,9 @@
 {
+  "Accentfärg": ["Accent color","Akzentfarbe","Color de acento","Couleur d’accentuation"],
+  "Anpassas för kontrast i ljust och mörkt läge.": ["Adjusted for contrast in light and dark modes.","Angepasst an den Kontrast im hellen und dunklen Modus.","Se ajusta al contraste en los modos claro y oscuro.","Ajustée pour assurer le contraste en mode clair et sombre."],
+  "Lodräta flikar": ["Vertical tabs","Vertikale Tabs","Pestañas verticales","Onglets verticaux"],
+  "Visa fliknamn i sidofältet": ["Show tab names in the sidebar","Tab-Namen in der Seitenleiste anzeigen","Mostrar nombres de pestañas en la barra lateral","Afficher les noms des onglets dans la barre latérale"],
+  "Genomskinliga ytor i sidofältet": ["Translucent sidebar surfaces","Transparente Flächen in der Seitenleiste","Superficies translúcidas en la barra lateral","Surfaces translucides dans la barre latérale"],
   "Inställningar": [
     "Settings",
     "Einstellungen",
@@ -413,11 +418,11 @@
     "Suspender las pestañas inactivas",
     "Mettre les onglets inactifs en veille"
   ],
-  "Vilande flikar använder ingen processor och mindre minne. Flikar som spelar ljud eller castar vilar inte.": [
-    "Sleeping tabs use less memory and no CPU time. Tabs playing audio or casting stay active.",
-    "Ruhende Tabs sparen Speicher und beanspruchen keine Prozessorzeit. Tabs mit Audiowiedergabe oder laufender Übertragung bleiben aktiv.",
-    "Las pestañas suspendidas usan menos memoria y no consumen CPU. Las que reproducen audio o transmiten contenido siguen activas.",
-    "Les onglets en veille utilisent moins de mémoire et ne sollicitent pas le processeur. Les onglets qui lisent du son ou diffusent du contenu restent actifs."
+  "Norr håller flikar vakna när det upptäcker uppspelning, samtal eller ändrade formulär.": [
+    "Norr keeps tabs awake when it detects playback, calls or edited forms.",
+    "Norr hält Tabs bei erkannter Medienwiedergabe, Anrufen oder bearbeiteten Formularen aktiv.",
+    "Norr mantiene las pestañas activas si detecta reproducción, llamadas o formularios editados.",
+    "Norr garde les onglets actifs en cas de lecture, d’appel ou de formulaire modifié."
   ],
   "Vila efter": [
     "Sleep after",
@@ -449,17 +454,29 @@
     "15 minutos",
     "15 minutes"
   ],
-  "Frigör allt minne efter": [
-    "Free all memory after",
-    "Speicher vollständig freigeben nach",
-    "Liberar toda la memoria tras",
-    "Libérer toute la mémoire après"
+  "Frigör minne vid minnesbrist": [
+    "Free memory when Windows is running low",
+    "Bei Speichermangel Speicher freigeben",
+    "Liberar memoria cuando queda poca disponible",
+    "Libérer de la mémoire lorsqu’il en reste peu"
   ],
-  "Fliken läses in på nytt när du går tillbaka. Text i formulär som inte har skickats försvinner.": [
-    "The tab reloads when you return. Unsubmitted form entries are lost.",
-    "Beim Zurückkehren wird der Tab neu geladen. Nicht gesendete Formulareingaben gehen verloren.",
-    "La pestaña se volverá a cargar al regresar. Se perderán los datos de formularios sin enviar.",
-    "L’onglet se recharge à votre retour. Les données de formulaire non envoyées seront perdues."
+  "När Windows har ont om minne kan Norr ladda ur vilande flikar efter 30 sekunders inaktivitet. Inkognitoflikar undantas.": [
+    "When Windows is low on memory, Norr can unload sleeping tabs after 30 seconds of inactivity. Private tabs are exempt.",
+    "Bei Speichermangel kann Norr ruhende Tabs nach 30 Sekunden Inaktivität entladen. Private Tabs sind ausgenommen.",
+    "Si falta memoria en Windows, Norr puede descargar de la memoria las pestañas suspendidas tras 30 segundos de inactividad. Se excluyen las privadas.",
+    "Si Windows manque de mémoire, Norr peut décharger les onglets en veille après 30 secondes d’inactivité, sauf les onglets privés."
+  ],
+  "Ladda ur flikar efter": [
+    "Unload tabs after",
+    "Tabs entladen nach",
+    "Retirar pestañas de la memoria tras",
+    "Décharger les onglets après"
+  ],
+  "Den här timern är separat från minnesbrist. Sidan laddas om när du återvänder.": [
+    "This timer is independent of low memory warnings. The page reloads when you return.",
+    "Dieser Timer ist unabhängig von Speicherwarnungen. Beim Zurückkehren wird die Seite neu geladen.",
+    "Este temporizador es independiente de los avisos de memoria baja. La página se recarga al volver.",
+    "Ce délai est indépendant des alertes de mémoire faible. La page se recharge à votre retour."
   ],
   "Aldrig": [
     "Never",

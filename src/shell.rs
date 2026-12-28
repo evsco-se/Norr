@@ -45,9 +45,12 @@ pub fn run(
         OleInitialize(None)?;
         let identity = taskbar::identify();
         if crate::routing::register_only() {
-            let (pref, _) = Settings::load_for_startup(&crate::routing::profile());
-            i18n::set(&pref);
-            let result = identity.and_then(|_| taskbar::publish());
+            let pref = database::preferences::load(&crate::routing::profile());
+            disk::finish();
+            let result = pref.and_then(|pref| {
+                i18n::set(&pref);
+                identity.and_then(|_| taskbar::publish())
+            });
             OleUninitialize();
             return result;
         }
@@ -85,12 +88,12 @@ fn run_window(
     let page = args.iter().find_map(|s| task_page(s));
     // A direct link handed to an existing window needs no local preferences.
     // Resolve search terms with the user's selected engine as before.
-    let load = || Settings::load_for_startup(&profile);
+    let load = || database::preferences::load(&profile);
     let mut startup = None;
     let start = page.map(navigation::page_url).or_else(|| {
         args.iter().find(|a| !a.starts_with("--")).and_then(|a| {
             navigation::web_url(a.trim()).map(String::from).or_else(|| {
-                let (settings, _) = startup.get_or_insert_with(load);
+                let settings = startup.get_or_insert_with(load).as_ref().ok()?;
                 settings.resolve(a).or_else(|| navigation::local_file(a))
             })
         })
@@ -102,16 +105,26 @@ fn run_window(
     {
         return Ok(());
     }
-    let (settings, bookmarks) = startup.unwrap_or_else(load);
+    // Slint and privacy rules can initialize while SQLite opens on the worker.
+    // A failed migration must never start a writable profile with defaults.
+    let loading = startup
+        .is_none()
+        .then(|| database::preferences::begin(&profile));
+    let interface = interface::Chrome::new()?;
+    let domains = privacy::Domains::load(&profile);
+    let settings = match loading {
+        Some(finish) => finish()?,
+        None => startup.expect("search already requested settings")?,
+    };
     i18n::set(&settings);
     let saved = settings
         .window
         .filter(|_| !cfg!(test) && !alone)
         .and_then(on_screen);
     let shared = Rc::new(Shared {
-        domains: RefCell::new(privacy::Domains::load(&profile)),
+        domains: RefCell::new(domains),
         history: RefCell::default(),
-        history_error: Cell::new(false),
+        profile_error: Cell::new(false),
         settings: RefCell::new(settings),
         dirty: Cell::new(false),
         blocker: RefCell::default(),
@@ -119,10 +132,12 @@ fn run_window(
         downloads: RefCell::default(),
         previous: RefCell::default(),
         session: Default::default(),
-        settings_time: Cell::new(Settings::modified(&profile)),
+        settings_revision: Cell::new(0),
+        mailbox: database::Mailbox::default(),
+        closed: RefCell::default(),
         profile,
     });
-    let draft = create_window(shared, frame, env, pending, saved)?;
+    let draft = create_window(shared, frame, env, pending, saved, interface)?;
     let a = &draft.browser;
     {
         let _scope = enter_app(a);
@@ -137,11 +152,10 @@ fn run_window(
                 true,
             );
         } else {
-            a.start_session(start, alone);
+            a.start_session(start, alone)?;
         }
         a.load_filters();
-        a.settings.borrow_mut().bookmarks = bookmarks.validate();
-        a.history.replace(history::History::load(&a.profile));
+        a.refresh_history();
         draft.prepare()?;
     }
     #[cfg(test)]
@@ -246,6 +260,7 @@ fn create_window(
     env: Option<Environment>,
     pending: Option<BootstrapBind>,
     saved: Option<[i32; 5]>,
+    interface: interface::Chrome,
 ) -> Result<WindowDraft> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
@@ -353,10 +368,12 @@ fn create_window(
             font: Cell::new(HFONT::default()),
             brush: Cell::new(CreateSolidBrush(bgr(chrome::FIELD))),
             painter: OnceCell::new(),
+            interface,
             scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.),
             hover: Cell::default(),
             pressed: Cell::default(),
             minimized: Cell::new(false),
+            pressure: resources::Pressure::watch(hwnd).ok(),
             page_paint_pending: Cell::default(),
             caption: RefCell::default(),
             icons: favicon::Cache::default(),
@@ -383,7 +400,6 @@ fn create_window(
             ticks: Cell::new(0),
             tabs: RefCell::default(),
             active: Cell::default(),
-            closed: RefCell::default(),
             tasks: RefCell::default(),
         });
         if let Some(env) = env {
@@ -608,6 +624,7 @@ impl App {
             Some(env.clone()),
             None,
             Some(position),
+            interface::Chrome::new()?,
         )?;
         let dest = draft.browser.clone();
         let _scope = enter_app(&dest);
@@ -796,6 +813,7 @@ impl App {
             self.environment.get().cloned(),
             None,
             Some(pos),
+            interface::Chrome::new()?,
         )?;
         let dest = draft.browser.clone();
         let _scope = enter_app(&dest);
@@ -941,6 +959,7 @@ impl App {
     }
     pub(super) fn bounds(&self) -> RECT {
         let mut r = self.client();
+        r.left = self.px(self.rail_width());
         r.right = self
             .inspector_rect()
             .map_or_else(|| r.right - self.dock_width(), |i| i.left);
@@ -1036,25 +1055,80 @@ impl App {
             (w - 97., 17., "Bokmärken  (Ctrl + Skift + B)"),
             (w - 61., 17., "Hämtade filer  (Ctrl + J)"),
             (w - 25., 17., "Meny  (Alt + F)"),
+            (0., 0., "Sidofält"),
+            (0., 0., "Ny inkognitoflik"),
+            (0., 0., "Historik"),
+            (0., 0., "Inställningar"),
+            (0., 0., "Flikar"),
+            (0., 0., "Ny flik"),
         ];
         // Win32 keeps these text pointers after SendMessage returns.
-        static LABELS: [std::sync::OnceLock<[HSTRING; 9]>; 5] =
+        static LABELS: [std::sync::OnceLock<[HSTRING; 15]>; 5] =
             [const { std::sync::OnceLock::new() }; 5];
+        let actions = [
+            Action::Back,
+            Action::Forward,
+            Action::Reload,
+            Action::Home,
+            Action::Star,
+            Action::Shield,
+            Action::Bookmarks,
+            Action::Downloads,
+            Action::Menu,
+            Action::ToggleSidebar,
+            Action::AddPrivate,
+            Action::History,
+            Action::Page("installningar"),
+            Action::Tabs,
+            Action::Add,
+        ];
+        let side = self.rail();
+        let top = self.toolbar();
         let labels = LABELS[i18n::language()]
             .get_or_init(|| tips.map(|(_, _, key)| HSTRING::from(i18n::tr(key))));
         for (i, (x, r, _)) in tips.into_iter().enumerate() {
             let text = &labels[i];
+            let rect = if let (Some(side), Some(top)) = (side, top) {
+                let action = actions[i];
+                let button = top
+                    .all()
+                    .map(|mut button| {
+                        button.x += side.width;
+                        button
+                    })
+                    .chain(side.buttons())
+                    .find(|b| b.action == action);
+                if let Some(b) = button {
+                    RECT {
+                        left: self.px(b.x),
+                        top: self.px(b.y),
+                        right: self.px(b.x + b.width),
+                        bottom: self.px(b.y + 34.),
+                    }
+                } else if action == Action::Add {
+                    RECT {
+                        left: self.px(10.),
+                        top: self.px(59.),
+                        right: self.px(if side.compact() { 46. } else { 180. }),
+                        bottom: self.px(95.),
+                    }
+                } else {
+                    RECT::default()
+                }
+            } else {
+                RECT {
+                    left: self.px(x - r),
+                    right: self.px(x + r),
+                    top: self.px(51.),
+                    bottom: self.px(85.),
+                }
+            };
             let tool = Controls::TTTOOLINFOW {
                 cbSize: size_of::<Controls::TTTOOLINFOW>() as u32,
                 hwnd: self.hwnd,
                 uId: i + 1,
                 uFlags: Controls::TTF_SUBCLASS,
-                rect: RECT {
-                    left: self.px(x - r),
-                    right: self.px(x + r),
-                    top: self.px(51.),
-                    bottom: self.px(85.),
-                },
+                rect,
                 lpszText: PWSTR(text.as_ptr().cast_mut()),
                 ..Default::default()
             };
@@ -1081,9 +1155,7 @@ impl App {
         self.redraw();
     }
     pub(super) fn place_address(&self) {
-        let (x, y, w, h) = self
-            .layout()
-            .edit(self.current().is_some_and(|t| t.private));
+        let (x, y, w, h) = self.address_rect();
         let _ = unsafe {
             MoveWindow(
                 self.edit,
@@ -1160,8 +1232,7 @@ impl App {
         if self.fullscreen.get() {
             return Action::None;
         }
-        self.bar_hit(x, y)
-            .unwrap_or_else(|| self.layout().hit(x, y))
+        self.chrome_hit(x, y)
     }
     fn frame(&self, mut p: POINT) -> u32 {
         let _ = unsafe { ScreenToClient(self.hwnd, &mut p) };
@@ -1208,16 +1279,21 @@ impl App {
             let mut area = self.client();
             area.bottom = self.px(self.top());
             if ps.rcPaint.bottom > area.bottom {
-                FillRect(hdc, &self.client(), self.brush.get());
+                let mut page = self.client();
+                page.left = self.px(self.rail_width());
+                page.top = area.bottom;
+                FillRect(hdc, &page, self.brush.get());
                 if let Some(mut bar) = self.inspector_rect() {
                     bar.left += self.px(chrome::DIVIDER);
                     bar.bottom = bar.top + self.px(chrome::INSPECTOR_BAR);
                     let _ = painter.inspector_bar(hdc, bar, self.scale.get(), self.hover.get());
                 }
             }
-            if area.right > 0 && ps.rcPaint.top < area.bottom {
-                let layout = self.layout();
-                let _ = painter.paint(hdc, area, self.scale.get(), &layout, &self.view(&layout));
+            if area.right > 0
+                && !self.fullscreen.get()
+                && (ps.rcPaint.top < area.bottom || ps.rcPaint.left < self.px(self.rail_width()))
+            {
+                self.paint_interface(painter, hdc);
             }
             let _ = EndPaint(self.hwnd, &ps);
         }
@@ -1304,6 +1380,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
                     t.show(!minimized, a.bounds());
                 }
                 if !minimized {
+                    a.interface.follow_active.set(true);
                     a.layout_bar();
                 }
                 a.resize();
@@ -1389,6 +1466,13 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 a.hover(a.hit(point(lp)));
             }
             WM_MOUSELEAVE if a.drag.borrow().is_none() => a.hover(Action::None),
+            WM_MOUSEWHEEL => {
+                let mut p = point(lp);
+                if !ScreenToClient(hwnd, &mut p).as_bool() || !a.scroll_rail(p, (wp.0 >> 16) as i16)
+                {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+            }
             WM_CANCELMODE => {
                 a.cancel_drag();
                 return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1490,21 +1574,34 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 return LRESULT(1);
             }
             WM_TIMER if wp.0 == motion::TIMER => a.motion_tick(),
+            WM_TIMER if wp.0 == interface::TIMER => {
+                let _ = KillTimer(Some(hwnd), interface::TIMER);
+                if a.rail_width() == 0. && !a.fullscreen.get() && !a.interface.about.get() {
+                    // Only the navigation row animates in the horizontal layout.
+                    let mut row = a.client();
+                    row.top = a.px(chrome::TAB_ROW_HEIGHT);
+                    row.bottom = a.px(chrome::HEIGHT);
+                    let _ = InvalidateRect(Some(hwnd), Some(&row), false);
+                } else {
+                    a.redraw();
+                }
+            }
             WM_ENTERSIZEMOVE => {
                 a.motion.stop_arrival(hwnd);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_TIMER if wp.0 == 1 => a.tick(),
+            resources::PRESSURE_CHANGED => a.memory_changed(),
             WM_TIMER if wp.0 == PAGE_PAINT_TIMER && a.page_paint_pending.get() => a.redraw(),
             DISPATCH => a.dispatch(),
             HELLO_RESULT => a.hello_result(wp.0, lp.0 == 1),
             AI_RESULT => a.ai_result(),
             CAST_RESULT => a.cast_result(),
             FILTER_RESULT => a.filter_result(),
+            database::READY => a.mailbox.drain(&a),
             PROFILE_CHANGED => {
                 a.icons.read(&a.profile, &a.settings.borrow().bookmarks);
-                a.layout_bar();
-                a.redraw();
+                a.reflow_chrome();
             }
             CLOSE_EMPTY => {
                 if a.tabs.borrow().is_empty() && !a.closing.get() {
@@ -1544,11 +1641,11 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 a.closing.set(true);
                 a.clear_tab_drag();
                 a.motion.stop_arrival(hwnd);
-                if !a.tabs.borrow().is_empty() {
+                if a.tabs.borrow().iter().any(|tab| !tab.private) {
                     a.remember_window();
                 }
                 a.save_session();
-                let _ = a.history.borrow_mut().flush(&a.profile);
+                a.history.borrow_mut().flush_later(&a.profile);
                 drop::revoke(hwnd);
                 let _ = RemovePropW(hwnd, PROFILE_PROP);
                 let _ = KillTimer(Some(hwnd), 1);

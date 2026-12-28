@@ -1008,6 +1008,10 @@ impl Scenario {
             assert_eq!(tab.actual_url().as_deref(), Some(*url));
         }
         for i in (1..tabs.len()).rev() {
+            if let Some(side) = a.rail() {
+                middle_click(a, 24., side.row_y(i) + 18., false);
+                continue;
+            }
             let layout = a.layout();
             let x = (0..layout.w as i32)
                 .find(|&x| layout.hit(x as f32, 24.) == Action::Tab(i))
@@ -1023,6 +1027,15 @@ impl Scenario {
 // Exercise the actual hit test and mouse capture without moving the system cursor.
 fn middle_click(a: &App, x: f32, y: f32, shift: bool) {
     use windows::Win32::System::SystemServices::{MK_MBUTTON, MK_SHIFT};
+    let (x, y) = if y == 68.
+        && let Some(top) = a.toolbar()
+    {
+        let action = a.layout().hit(x, y);
+        let b = top.all().find(|b| b.action == action).unwrap();
+        (top.left + b.x + b.width / 2., b.y + 17.)
+    } else {
+        (x, y)
+    };
     let point = LPARAM(((a.px(y) << 16) | a.px(x)) as isize);
     let keys = if shift { MK_SHIFT.0 } else { 0 };
     unsafe {
@@ -1094,13 +1107,8 @@ fn render_toolbar(a: &App, filename: &str) {
         let bitmap =
             CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0).unwrap();
         let old = SelectObject(dc, bitmap.into());
-        let layout = a.layout();
-        a.painter
-            .get()
-            .unwrap()
-            .paint(dc, r, a.scale.get(), &layout, &a.view(&layout))
-            .unwrap();
-        let (x, y, _, _) = layout.edit(a.current().is_some_and(|t| t.private));
+        a.paint_interface(a.painter.get().unwrap(), dc);
+        let (x, y, _, _) = a.address_rect();
         let _ = SetViewportOrgEx(dc, a.px(x), a.px(y), None);
         SendMessageW(
             a.edit,

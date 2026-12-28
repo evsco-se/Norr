@@ -139,6 +139,7 @@ impl App {
             Some(env.clone()),
             None,
             Some([at.x, at.y, width, height, 0]),
+            interface::Chrome::new()?,
         )?;
         let frame = draft.browser.clone();
         let _scope = enter_app(&frame);

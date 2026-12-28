@@ -1,6 +1,10 @@
 # Norr
 
-Norr är en svensk webbläsare för Windows 11 x64. Gränssnittet är byggt i Rust med Win32 och Direct2D. Microsoft Edge WebView2 visar webbsidorna. Norr har inbyggd annonsblockering, vilande flikar, inkognitoflikar och en redigerare för webbskript.
+Norr är en svensk webbläsare för Windows 11 x64, skriven i Rust. Slint ritar navigeringsfältet i båda fliklägena och det valfria sidofältet. Norr behåller sin befintliga flikrad i Win32-fönstret och använder WebView2 för att visa webbplatser. Norr har inbyggd annonsblockering, vilande flikar, inkognitoflikar och en redigerare för webbskript.
+
+**Nytt i 0.8.1** · Flikarna visas som standard på en horisontell rad högst upp, med adressfältet direkt under. Det gäller både nya profiler och profiler från 0.8.0 när de öppnas första gången i 0.8.1. Vill du ha flikarna till vänster aktiverar du **Inställningar → Utseende → Lodräta flikar**. Då kan du fälla ihop och ut sidofältet med **Alt + Skift + B**. Norr kommer ihåg ditt val.
+
+**Före uppgraderingen** · Stäng alla Norr-fönster och säkerhetskopiera hela profilmappen, normalt `%LOCALAPPDATA%\Norr`. Version 0.8.1 använder samma databasformat som 0.8.0. [Läs om profilen och migreringen](docs/guide.md#profil-och-begränsningar).
 
 [Användarguide](docs/guide.md) · [Kortkommandon](docs/guide.md#kortkommandon) · [Säkerhet](SECURITY.md) · [Licenser](#licenser)
 
@@ -38,6 +42,8 @@ Testet använder en tillfällig profil under `target`. [Guiden](docs/guide.md#by
 | Sökväg | Innehåll |
 | --- | --- |
 | `src/` | Fönster, flikar, profil, nätverksfilter och WebView2 |
+| `ui/`, `src/interface/` | Slint-komponenter, designvärden, geometri och rendering |
+| `src/database/` | SQLite via rusqlite, migreringar och profilfrågor |
 | `launcher/` | Startprogrammet som kontrollerar och laddar kärnan |
 | `assets/` | Norrs interna sidor, ikoner och skript |
 | `filters/` | EasyList, EasyPrivacy och koden som bygger filterindexet |

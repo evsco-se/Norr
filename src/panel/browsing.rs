@@ -58,13 +58,13 @@ impl Panel {
 }
 
 impl App {
-    // Recently closed tabs belong to each window, but a request to forget a
-    // visit or protect a domain must apply across this entire profile.
+    // Detached windows share the profile's undo stack.
     pub(crate) fn retain_closed(&self, keep: impl Fn(&String) -> bool) {
-        for window in crate::windows_open() {
-            if Rc::ptr_eq(&self.shared, &window.shared) {
-                window.closed.borrow_mut().retain(&keep);
-            }
+        let mut closed = self.closed.borrow_mut();
+        let count = closed.len();
+        closed.retain(keep);
+        if count != closed.len() {
+            database::activity::save_closed(&self.profile, &closed);
         }
     }
 
@@ -99,11 +99,21 @@ impl App {
                 history.remove(&self.profile, url)?;
                 self.retain_closed(|u| u != url);
             }
-            "historyList" => history.reload(&self.profile)?,
+            "historyList" => history.flush_later(&self.profile),
             _ => return Err(BAD),
         }
+        drop(history);
+        self.send_history();
+        if cmd != "historyClear" {
+            self.refresh_history();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn send_history(&self) {
         self.refresh_domains();
         let domains = self.domains.borrow();
+        let history = self.history.borrow();
         let entries: Vec<_> = history
             .entries()
             .iter()
@@ -112,7 +122,6 @@ impl App {
         self.panel.send(json!({
             "event": "history", "entries": entries, "canRestore": !self.closed.borrow().is_empty()
         }));
-        Ok(())
     }
 
     pub(super) fn unlock_domains(&self) -> Result<(), &'static str> {
@@ -155,7 +164,8 @@ impl App {
         self.retain_closed(|url| !domains.matches(url));
         let mut result = Ok(());
         if cmd == "privacyAdd" {
-            result = self.history.borrow_mut().remove_matching(&self.profile, |url| domains.matches(url))
+            let rules = domains.clone();
+            result = self.history.borrow_mut().remove_matching(&self.profile, move |url| rules.matches(url))
                 .map_err(|_| "Domänen sparades, men tidigare besök kunde inte tas bort från historikfilen.");
         }
         drop(domains);

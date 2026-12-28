@@ -38,6 +38,7 @@ struct Icon {
     site: String,
     encoded: String,
     bitmap: ID2D1Bitmap,
+    image: std::cell::OnceCell<slint::Image>,
 }
 
 #[derive(Default)]
@@ -47,6 +48,27 @@ pub struct TabIcon {
 }
 
 impl TabIcon {
+    // Populate only for icons that reach the visible part of the sidebar.
+    pub fn image(&self) -> slint::Image {
+        let icon = self.icon.borrow();
+        let Some(icon) = icon.as_ref() else {
+            return slint::Image::default();
+        };
+        icon.image
+            .get_or_init(|| {
+                let Ok(bytes) = STANDARD.decode(&icon.encoded) else {
+                    return slint::Image::default();
+                };
+                if bytes.len() != 32 * 32 * 4 {
+                    return slint::Image::default();
+                }
+                let pixels =
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&bytes, 32, 32);
+                slint::Image::from_rgba8(pixels)
+            })
+            .clone()
+    }
+
     pub fn missing(&self) -> bool {
         self.icon.borrow().is_none()
     }
@@ -73,15 +95,14 @@ impl TabIcon {
     // Direct2D bitmaps are tied to the old render target. Reuse the
     // decoded icon data without making another request to the website.
     pub(super) fn recreate(&self, painter: &crate::chrome::Painter) {
-        if let Some(mut icon) = self.icon.take() {
-            if let Some(bitmap) = STANDARD
+        if let Some(mut icon) = self.icon.take()
+            && let Some(bitmap) = STANDARD
                 .decode(&icon.encoded)
                 .ok()
                 .and_then(|pixels| painter.favicon(&pixels))
-            {
-                icon.bitmap = bitmap;
-                self.icon.replace(Some(icon));
-            }
+        {
+            icon.bitmap = bitmap;
+            self.icon.replace(Some(icon));
         }
     }
 
@@ -167,6 +188,7 @@ impl Tab {
                         site,
                         encoded,
                         bitmap,
+                        image: Default::default(),
                     }));
                     if bar_changed && a.bar_visible() {
                         a.layout_bar();

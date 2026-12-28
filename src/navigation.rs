@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::{Host, Url};
 
+#[cfg(test)]
 const SETTINGS_FILE: &str = "settings.json";
 
 pub(super) use crate::routing::web_url;
@@ -195,7 +196,7 @@ pub fn host(url: &str) -> Option<String> {
     host_key(web_url(url)?.host_str()?)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bookmark {
     #[serde(default)]
     pub title: String,
@@ -204,8 +205,7 @@ pub struct Bookmark {
     pub folder: String,
 }
 
-/// Keep unvalidated profile entries out of the UI until the browser has
-/// started its first controller. Routing needs preferences, never bookmarks.
+/// The disk worker validates profile entries before publishing a snapshot.
 pub(super) struct PendingBookmarks(Vec<Bookmark>);
 
 impl PendingBookmarks {
@@ -270,9 +270,12 @@ impl Bookmark {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    // Legacy settings.json included these. The database and native bookmark
+    // editor now read their own rows. Avoid serializing them on every change.
+    #[serde(skip_serializing)]
     pub bookmarks: Vec<Bookmark>,
     pub exceptions: Vec<String>,
     pub blocked: u64,
@@ -294,6 +297,10 @@ pub struct Settings {
     pub color_scheme: String,
     /// The browser's own chrome and internal pages, independent of sites.
     pub ui_theme: String,
+    pub vertical_tabs: bool,
+    pub sidebar: bool,
+    pub accent: String,
+    pub translucency: bool,
     pub language: String,
     pub default_zoom: u32,
     pub download_dir: String,
@@ -301,6 +308,7 @@ pub struct Settings {
     pub sleep_after: u32,
     /// Minutes before a sleeping tab gives its memory back. 0 is off.
     pub discard_after: u32,
+    pub discard_pressure: bool,
     pub filter_updates: bool,
     pub filter_ublock: bool,
     pub filter_swedish: bool,
@@ -337,12 +345,17 @@ impl Default for Settings {
             suggestions: true,
             color_scheme: "auto".into(),
             ui_theme: "dark".into(),
+            vertical_tabs: false,
+            sidebar: true,
+            accent: "#AD9AFF".into(),
+            translucency: true,
             language: "sv".into(),
             default_zoom: 100,
             download_dir: String::new(),
             download_ask: false,
             sleep_after: 30,
             discard_after: 0,
+            discard_pressure: true,
             filter_updates: true,
             filter_ublock: true,
             filter_swedish: true,
@@ -399,6 +412,7 @@ impl Settings {
         };
         match key {
             "sleep_tabs" => self.sleep_tabs = flag()?,
+            "discard_pressure" => self.discard_pressure = flag()?,
             "auto_accept_cookies" => self.auto_accept_cookies = flag()?,
             "bookmark_bar" => self.bookmark_bar = flag()?,
             "suggestions" => self.suggestions = flag()?,
@@ -429,6 +443,16 @@ impl Settings {
             }
             "color_scheme" => self.color_scheme = one_of(&["auto", "light", "dark"])?,
             "ui_theme" => self.ui_theme = one_of(&["dark", "light"])?,
+            "vertical_tabs" => self.vertical_tabs = flag()?,
+            "sidebar" => self.sidebar = flag()?,
+            "translucency" => self.translucency = flag()?,
+            "accent" => {
+                let value = text()?;
+                if crate::interface::parse_accent(value).is_none() {
+                    return Err(BAD);
+                }
+                self.accent = value.to_ascii_uppercase();
+            }
             "language" => self.language = one_of(&crate::i18n::LANGUAGES)?,
             "default_zoom" => {
                 self.default_zoom = number(&[75, 80, 90, 100, 110, 125, 150, 175, 200])?;
@@ -508,17 +532,20 @@ impl Settings {
         })
     }
 
-    fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.bookmarks = PendingBookmarks(std::mem::take(&mut self.bookmarks)).validate();
         self.normalize_preferences();
     }
 
-    fn normalize_preferences(&mut self) {
+    pub(crate) fn normalize_preferences(&mut self) {
         if !crate::i18n::LANGUAGES.contains(&self.language.as_str()) {
             self.language = "sv".into();
         }
         if !matches!(self.ui_theme.as_str(), "dark" | "light") {
             self.ui_theme = "dark".into();
+        }
+        if crate::interface::parse_accent(&self.accent).is_none() {
+            self.accent = "#AD9AFF".into();
         }
         let mut seen = HashSet::new();
         self.exceptions.retain_mut(|name| {
@@ -543,31 +570,13 @@ impl Settings {
         crate::start::normalize(self);
     }
 
+    #[cfg(test)]
     pub fn load(dir: &Path) -> Self {
-        let (mut settings, pending) = Self::load_for_startup(dir);
-        settings.bookmarks = pending.validate();
-        settings
+        crate::database::preferences::load(dir).expect("open test profile")
     }
 
-    pub(super) fn load_for_startup(dir: &Path) -> (Self, PendingBookmarks) {
-        let mut settings: Self = fs::read(dir.join(SETTINGS_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let pending = PendingBookmarks(std::mem::take(&mut settings.bookmarks));
-        settings.normalize_preferences();
-        (settings, pending)
-    }
-
-    pub fn modified(dir: &Path) -> Option<std::time::SystemTime> {
-        fs::metadata(dir.join(SETTINGS_FILE)).ok()?.modified().ok()
-    }
-
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let mut clean = self.clone();
-        clean.normalize();
-        let bytes = serde_json::to_vec_pretty(&clean).map_err(io::Error::other)?;
-        Self::write_profile_file(dir, SETTINGS_FILE, &bytes)
+    pub fn save(&self, dir: &Path) {
+        crate::database::preferences::save(dir, self.clone());
     }
 
     pub(super) fn write_profile_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -767,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_validates_preferences_before_bookmarks_and_keeps_folder_order() {
+    fn startup_validates_imported_preferences_and_keeps_folder_order() {
         let dir = std::env::temp_dir().join(format!(
             "norr-start-{}-{}",
             std::process::id(),
@@ -791,12 +800,10 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let (mut settings, pending) = Settings::load_for_startup(&dir);
-        assert!(settings.bookmarks.is_empty());
+        let settings = Settings::load(&dir);
         assert!(settings.home_url.is_empty());
         assert_eq!(settings.default_zoom, 300);
         assert_eq!(settings.engine(), "https://www.google.com/search?q=%s");
-        settings.bookmarks = pending.validate();
         assert_eq!(settings.bookmarks.len(), 4);
         assert_eq!(settings.bookmarks[0].title, "First");
         assert_eq!(settings.bookmarks[0].url, "https://example.org/");
@@ -808,8 +815,9 @@ mod tests {
             settings.bar_entries().skip(1).collect::<Vec<_>>(),
             [Ok(1), Err("B")]
         );
-        fs::remove_file(file).unwrap();
-        fs::remove_dir(dir).unwrap();
+        assert!(file.is_file());
+        crate::database::release(&dir);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1002,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_and_replaces_settings_and_recovers_from_bad_json() {
+    fn saves_and_replaces_settings_and_ignores_stale_legacy_json() {
         let dir = std::env::temp_dir().join(format!(
             "norr-test-{}-{}",
             std::process::id(),
@@ -1017,7 +1025,7 @@ mod tests {
         settings.toggle_bookmark("https://EXAMPLE.COM", "Min sida");
         settings.toggle_bookmark("file:///C:/test", "Ignored");
         settings.exceptions = vec!["Example.com".into(), "*.org".into(), "a/b".into()];
-        settings.save(&dir).unwrap();
+        settings.save(&dir);
         settings = Settings::load(&dir);
         assert_eq!(settings.bookmarks.len(), 1);
         assert!(settings.is_bookmarked("https://example.com/"));
@@ -1025,17 +1033,17 @@ mod tests {
         settings.toggle_bookmark("https://example.com/", "");
         settings.sleep_tabs = false;
         settings.blocked = 42;
-        settings.save(&dir).unwrap();
+        settings.save(&dir);
         settings = Settings::load(&dir);
         assert!(settings.bookmarks.is_empty());
         assert!(!settings.sleep_tabs);
         assert_eq!(settings.blocked, 42);
         fs::write(&path, br#"{"unknown":true, "blocked":3}"#).unwrap();
-        assert_eq!(Settings::load(&dir).blocked, 3);
-        assert!(Settings::load(&dir).sleep_tabs);
+        assert_eq!(Settings::load(&dir).blocked, 42);
+        assert!(!Settings::load(&dir).sleep_tabs);
         fs::write(&path, b"{").unwrap();
-        assert_eq!(Settings::load(&dir).blocked, 0);
-        fs::remove_file(path).unwrap();
-        fs::remove_dir(dir).unwrap();
+        assert_eq!(Settings::load(&dir).blocked, 42);
+        crate::database::release(&dir);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

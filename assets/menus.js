@@ -274,7 +274,7 @@ function renderMenu() {
     h('div', {}, menuItem('plus', tr('Ny flik'), tr('Ctrl+T'), () => action('new')),
       menuItem('eyeOff', tr('Ny inkognitoflik'), tr('Ctrl+Skift+N'), () => action('private')),
       restore, menuItem('close', tr('Stäng flik'), tr('Ctrl+W'), () => action('closeTab', state.active))),
-    h('div', {class: 'tools'}, state.url ? star : null,
+    h('div', {class: 'tools'}, state.url && !state.private ? star : null,
       menuLink('bookmark', tr('Bokmärken'), tr('Ctrl+Skift+B'), 'bookmarks'),
       menuLink('history', tr('Historik'), tr('Ctrl+H'), 'history'),
       menuLink('key', tr('Lösenord'), tr('Ctrl+Skift+P'), 'vault'),
@@ -608,6 +608,7 @@ function editBookmark(index) {
   show('star');
 }
 function quickBookmark() {
+  if (state.private) return;
   if (!state.url) return editBookmark(-1);
   const existing = currentBookmark();
   if (existing >= 0) return editBookmark(existing);
@@ -717,7 +718,7 @@ function renderBookmarks() {
       : emptyList('bookmark', tr('Spara en sida med stjärnan eller Ctrl+D.')));
   }
   root.replaceChildren();
-  if (state.url) {
+  if (state.url && !state.private) {
     const saved = currentBookmark() >= 0;
     const text = saved ? tr('Redigera sidans bokmärke') : tr('Spara den här sidan');
     root.append(h('button', {class: 'quick row' + (saved ? ' saved' : ''),
@@ -731,7 +732,7 @@ function renderBookmarks() {
 
 function renderBookmarkEditor() {
   const existing = state.bookmarks[editIndex];
-  const usePage = state.url && currentBookmark() < 0;
+  const usePage = !state.private && state.url && currentBookmark() < 0;
   const back = () => show('bookmarks');
   header(existing ? tr('Redigera bokmärke') : tr('Nytt bokmärke'), back);
   const title = h('input', {value: existing?.title ?? (usePage ? state.title : ''), maxlength: 2048,

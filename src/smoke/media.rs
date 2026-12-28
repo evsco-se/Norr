@@ -35,6 +35,12 @@ document.addEventListener('toggle', event => {
 }, true);
 v.srcObject = canvas.captureStream(10);
 v.play().then(() => report('Embedded'));
+addEventListener('message', event => {
+    if (event.source === parent && event.data === 'pause-for-sleep') {
+        v.pause();
+        report('Embedded paused');
+    }
+});
 v.onenterpictureinpicture = () => report('Frame floating');
 v.onleavepictureinpicture = () => report('Frame restored');
 Object.defineProperty(v, 'remote', {value: {
@@ -113,11 +119,28 @@ pub(super) fn step(a: &App, stage: usize, server: &str) -> bool {
             }
         }
         13 if profile().join("source.png").is_file() => {
-            a.tabs.borrow()[0].simulate_idle();
+            let first = a.tabs.borrow()[0].clone();
+            first.simulate_idle();
             a.tick();
+            // A muted, embedded video is still playing after the picker.
+            // Pause it explicitly before expecting the tab to suspend.
+            assert!(!first.ready_for_sleep(Duration::ZERO));
+            unsafe {
+                first.engine().ExecuteScript(
+                    w!("document.querySelector('iframe').contentWindow.postMessage('pause-for-sleep', '*')"),
+                    None,
+                ).unwrap();
+            }
         }
         14 if a.tabs.borrow()[0].sleeping.get() => {
             a.act(Action::Refresh);
+        }
+        14 => {
+            let first = a.tabs.borrow()[0].clone();
+            if *first.title.borrow() == "Embedded paused" && first.ready_for_sleep(Duration::ZERO) {
+                a.tick();
+            }
+            return false;
         }
         15 => {
             assert!(t.is_source());
@@ -127,7 +150,7 @@ pub(super) fn step(a: &App, stage: usize, server: &str) -> bool {
         17 if t.is_source() => {
             assert_eq!(t.url.borrow().as_str(), format!("view-source:{URL}"));
             a.close_tab(1);
-            assert_eq!(*a.current().unwrap().title.borrow(), "Video picker");
+            assert_eq!(*a.current().unwrap().title.borrow(), "Embedded paused");
             a.navigate(YOUTUBE.into());
         }
         18 if title == "Playing" => {

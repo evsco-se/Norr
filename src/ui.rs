@@ -69,12 +69,19 @@ impl App {
     /// Height of everything above the page, in 96-dpi units.
     pub(super) fn top(&self) -> f32 {
         if self.fullscreen.get() {
-            0.
-        } else if self.bar_visible() {
-            chrome::HEIGHT + chrome::BAR_HEIGHT
-        } else {
-            chrome::HEIGHT
+            return 0.;
         }
+        self.toolbar_height()
+            + if self.bar_visible() {
+                chrome::BAR_HEIGHT
+            } else {
+                0.
+            }
+            + if self.interface.about.get() {
+                interface::CREDITS
+            } else {
+                0.
+            }
     }
 
     /// Measure the bookmarks bar. Called when bookmarks, icons or width change.
@@ -85,7 +92,7 @@ impl App {
         let mut slots = Vec::new();
         if self.bar_visible() {
             let settings = self.settings.borrow();
-            let limit = self.client().right as f32 / self.scale.get() - 46.;
+            let limit = self.client().right as f32 / self.scale.get() - self.rail_width() - 46.;
             let mut x = 10.;
             // Stop at the first overflow. Only the More menu needs the rest.
             for (n, entry) in settings.bar_entries().enumerate() {
@@ -148,7 +155,9 @@ impl App {
     }
 
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Action> {
-        if !self.bar_visible() || !(chrome::HEIGHT..self.top()).contains(&y) {
+        let x = x - self.rail_width();
+        let top = self.toolbar_height();
+        if x < 0. || !self.bar_visible() || !(top..top + chrome::BAR_HEIGHT).contains(&y) {
             return None;
         }
         let bar = self.bar.borrow();
@@ -266,13 +275,25 @@ impl App {
             rows.push(Row::Item(line));
         }
         drop(settings);
-        let w = self.layout().w;
+        let (x, width, y) = self.toolbar().map_or_else(
+            || {
+                let (x, width) = self.layout().field();
+                (x, width, 88.)
+            },
+            |bar| {
+                (
+                    bar.left + bar.field().0,
+                    bar.field().1,
+                    interface::HEIGHT - 5.,
+                )
+            },
+        );
         self.show_popup(
             Kind::Suggestions,
             Action::Address,
             rows,
-            (152., 88.),
-            (w - 342.).max(320.),
+            (x, y),
+            width.max(320.),
             false,
         );
     }
@@ -307,6 +328,17 @@ impl App {
             )
             .when(!self.closed.borrow().is_empty()),
         ];
+        if self.settings.borrow().vertical_tabs {
+            rows.insert(
+                1,
+                row(
+                    "\u{e700}",
+                    tr("Sidofält"),
+                    "Alt+Shift+B",
+                    act(Action::ToggleSidebar),
+                ),
+            );
+        }
         if self
             .previous
             .borrow()
@@ -400,7 +432,12 @@ impl App {
             row("\u{e7e8}", tr("Avsluta Norr"), "Alt+F4", act(Action::Quit)),
         ]);
         let w = self.layout().w;
-        self.show_popup(Kind::Menu, Action::Menu, rows, (w - 8., 90.), 330., true);
+        let at = if self.rail_width() > 0. {
+            (w - 148., interface::HEIGHT - 4.)
+        } else {
+            (w - 8., 90.)
+        };
+        self.show_popup(Kind::Menu, Action::Menu, rows, at, 330., true);
     }
 
     pub(super) fn tab_menu(&self, index: usize, x: f32) {
@@ -481,7 +518,10 @@ impl App {
             )
             .when(!self.closed.borrow().is_empty()),
         ];
-        self.show_popup(Kind::Menu, Action::Tab(index), rows, (x, 44.), 300., false);
+        let at = self
+            .rail()
+            .map_or((x, 44.), |side| (x, side.row_y(index) + 20.));
+        self.show_popup(Kind::Menu, Action::Tab(index), rows, at, 300., false);
     }
 
     fn bookmark_rows(&self, indexes: impl Iterator<Item = usize>) -> Vec<Row> {
@@ -514,7 +554,8 @@ impl App {
         let Some(BarSlot { x, kind, .. }) = self.bar.borrow().get(slot).cloned() else {
             return;
         };
-        let at = (x, self.top() - 2.);
+        let x = x + self.rail_width();
+        let at = (x, self.toolbar_height() + chrome::BAR_HEIGHT - 2.);
         match kind {
             BarKind::Bookmark(i) => {
                 let url = self
@@ -718,7 +759,10 @@ impl App {
                 ),
             ),
         ];
-        self.show_popup(Kind::Menu, Action::SiteIcon, rows, (152., 90.), 370., false);
+        let at = self.toolbar().map_or((152., 90.), |b| {
+            (b.left + b.field().0, interface::HEIGHT - 4.)
+        });
+        self.show_popup(Kind::Menu, Action::SiteIcon, rows, at, 370., false);
     }
 
     /// Open in the current tab, or in a new one when focus is Background.
@@ -823,6 +867,7 @@ impl App {
         let index = |t: &Rc<Tab>| self.tabs.borrow().iter().position(|o| Rc::ptr_eq(o, t));
         let Some(i) = index(tab) else { return };
         match command {
+            TabCommand::Reload if tab.lazy.get() => tab.awaken(),
             TabCommand::Reload => tab.action(Action::Refresh),
             TabCommand::Duplicate => {
                 let url = tab.url.borrow().clone();
@@ -889,6 +934,7 @@ impl App {
                 .position(|t| Rc::ptr_eq(t, &current));
             if let Some(index) = index {
                 self.active.set(index);
+                self.interface.follow_active.set(true);
             }
         }
         self.redraw();
@@ -906,13 +952,18 @@ impl App {
         if self.fullscreen.get() || y < 0. || x < 0. || x > self.layout().w {
             return None;
         }
-        if y < chrome::TAB_ROW_HEIGHT {
-            return Some(Place::Tabs(self.layout().slot(x)));
+        if let Some(side) = self.rail() {
+            if x < side.width {
+                return side.slot(x, y).map(Place::Tabs);
+            }
+        } else if y < chrome::TAB_ROW_HEIGHT {
+            return self.layout().drop_slot(x).map(Place::Tabs);
         }
-        if y < chrome::HEIGHT {
+        if y < self.toolbar_height() {
             return Some(Place::Address);
         }
-        if !self.bar_visible() || y >= self.top() {
+        let x = x - self.rail_width();
+        if !self.bar_visible() || y >= self.toolbar_height() + chrome::BAR_HEIGHT {
             return None;
         }
         let bar = self.bar.borrow();
@@ -931,7 +982,11 @@ impl App {
 
     fn mark(&self, place: Option<Place>, detach: Option<(usize, &'static str)>) {
         let mark = place.and_then(|place| match place {
-            Place::Tabs(slot) => Some((self.layout().slot_x(slot), false)),
+            Place::Tabs(slot) => Some((
+                self.rail()
+                    .map_or_else(|| self.layout().slot_x(slot), |r| r.row_y(slot)),
+                false,
+            )),
             Place::Bar(n) => {
                 let bar = self.bar.borrow();
                 let slot = bar.iter().find(|s| s.kind == BarKind::Bookmark(n));
@@ -1047,6 +1102,15 @@ impl App {
     }
 
     fn should_detach(&self, p: POINT, place: Option<Place>) -> bool {
+        if let Some(side) = self.rail() {
+            return !matches!(
+                place,
+                Some(Place::Tabs(_) | Place::Bar(_) | Place::Folder(_))
+            ) && (p.x < -self.px(16.)
+                || p.x > self.px(side.width + 16.)
+                || p.y < -self.px(16.)
+                || p.y > self.client().bottom + self.px(16.));
+        }
         !self.fullscreen.get() && detach_zone(p, self.scale.get(), self.client().right, place)
     }
 
@@ -1085,12 +1149,17 @@ impl App {
         let layout = dest.layout();
         let scale = dest.scale.get();
         let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
+        if let Some(side) = dest.rail() {
+            let requested = side.slot(x, y)?;
+            let slot = tab_slot(requested, pinned, dest.pins(), side.count);
+            return Some((dest, slot));
+        }
         // Keep the tabs menu and the three system buttons out of the drop zone.
-        if !(0. ..chrome::TAB_ROW_HEIGHT).contains(&y) || !(0. ..layout.w - 178.).contains(&x) {
+        if !(0. ..chrome::TAB_ROW_HEIGHT).contains(&y) {
             return None;
         }
         let slot = tab_slot(
-            layout.slot(x),
+            layout.drop_slot(x)?,
             pinned,
             dest.pins(),
             dest.tabs.borrow().len(),
@@ -1202,6 +1271,7 @@ impl App {
                             && *t.url.borrow() != HOME
                             && !t.own_page()
                     })
+                    .filter(|t| !t.private)
                     .map(|t| Drag::Link(t.url.borrow().clone(), t.title.borrow().clone())),
                 _ => None,
             };
@@ -1274,7 +1344,7 @@ impl App {
             (Drag::Tab(t), Place::Tabs(slot)) => self.move_tab(&t, slot),
             (Drag::Tab(t), Place::Bar(_) | Place::Folder(_)) => {
                 let (url, title) = (t.url.borrow().clone(), t.title.borrow().clone());
-                if url != HOME && !t.own_page() && !t.is_source() {
+                if !t.private && url != HOME && !t.own_page() && !t.is_source() {
                     self.save_dropped(place, &url, &title);
                 }
             }

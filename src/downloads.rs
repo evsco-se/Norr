@@ -9,8 +9,7 @@ use windows::{
     core::{Interface, PCWSTR, Result},
 };
 
-const FILE: &str = "downloads.dpapi";
-const MAX: usize = 200;
+pub(crate) const MAX: usize = 200;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,7 +28,10 @@ pub struct List {
     entries: Vec<Entry>,
     live: Vec<(u64, ICoreWebView2DownloadOperation)>,
     private: Vec<u64>,
+    requested: bool,
     loaded: bool,
+    clear_pending: bool,
+    removed: Vec<u64>,
     next: u64,
 }
 
@@ -64,33 +66,45 @@ fn now() -> u64 {
 }
 
 impl List {
-    fn load(&mut self, dir: &Path) {
-        if self.loaded {
+    pub(crate) fn hydrate(&mut self, dir: &Path, mut old: Vec<Entry>) {
+        self.loaded = true;
+        // The user may have finished, removed or cleared downloads while
+        // previous records were being decrypted on the disk worker.
+        old.retain(|entry| {
+            !self.removed.contains(&entry.id)
+                && !self.entries.iter().any(|live| live.id == entry.id)
+        });
+        self.removed.clear();
+        if self.clear_pending {
+            database::activity::remove_downloads(
+                dir,
+                old.into_iter().map(|item| item.id).collect(),
+            );
             return;
         }
-        self.loaded = true;
-        let mut old: Vec<Entry> = vault::read_json(dir, FILE).unwrap_or_default();
         for entry in &mut old {
             if entry.state == "active" {
                 entry.state = "stopped".into();
             }
         }
-        self.next = old.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        self.next = self.next.max(
+            old.iter()
+                .map(|e| e.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
+        );
         self.entries.extend(old);
     }
-    fn save(&self, dir: &Path) {
-        let entries: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| !self.private.contains(&e.id))
-            .take(MAX)
-            .cloned()
-            .collect();
-        let dir = dir.to_owned();
-        disk::queue(move || {
-            let _ = vault::write_json(&dir, FILE, &entries);
-        });
+
+    fn save(&self, dir: &Path, id: u64) {
+        if !self.private.contains(&id)
+            && let Some(entry) = self.entries.iter().find(|e| e.id == id)
+        {
+            database::activity::update_download(dir, entry.clone());
+        }
     }
+
     pub fn active(&self) -> bool {
         self.entries.iter().any(|e| e.state == "active")
     }
@@ -154,8 +168,13 @@ impl App {
         let op = unsafe { args.DownloadOperation()? };
         let id = {
             let mut list = self.downloads.borrow_mut();
-            list.load(&self.profile);
-            let id = list.next.max(1);
+            // Allocate an id without waiting for the saved list to decrypt.
+            // Unix microseconds fit exactly in JavaScript's integer range.
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros() as u64;
+            let id = list.next.max(stamp).max(1);
             list.next = id + 1;
             list.entries.insert(
                 0,
@@ -197,6 +216,8 @@ impl App {
                 args: args.clone(),
                 deferral: Some(deferral),
             }));
+        } else {
+            self.downloads.borrow().save(&self.profile, id);
         }
         Ok(())
     }
@@ -225,7 +246,7 @@ impl App {
         if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
             list.live.retain(|(n, _)| *n != id);
         }
-        list.save(&shared.profile);
+        list.save(&shared.profile, id);
     }
 
     /// Runs from the message loop, because the dialog has a loop of its own.
@@ -248,6 +269,7 @@ impl App {
         if let Some(entry) = list.entries.iter_mut().find(|e| e.id == pending.id) {
             entry.path = path.to_string_lossy().into_owned();
         }
+        list.save(&self.profile, pending.id);
         drop(list);
         if let Some(deferral) = pending.deferral.take() {
             let _ = unsafe { deferral.Complete() };
@@ -256,7 +278,10 @@ impl App {
 
     pub(super) fn downloads_message(&self, data: &Value) -> std::result::Result<Value, String> {
         let mut list = self.downloads.borrow_mut();
-        list.load(&self.profile);
+        if !list.requested {
+            list.requested = true;
+            self.load_downloads();
+        }
         let op = data["op"].as_str().unwrap_or("list");
         let entry = || {
             let id = data["id"].as_u64()?;
@@ -265,8 +290,15 @@ impl App {
         match op {
             "list" => {}
             "clear" => {
+                list.clear_pending = !list.loaded;
+                let ids = list
+                    .entries
+                    .iter()
+                    .filter(|e| e.state != "active" && !list.private.contains(&e.id))
+                    .map(|e| e.id)
+                    .collect();
                 list.entries.retain(|e| e.state == "active");
-                list.save(&self.profile);
+                database::activity::remove_downloads(&self.profile, ids);
             }
             "remove" | "cancel" => {
                 let entry = entry().ok_or("Filen finns inte i listan.")?;
@@ -278,9 +310,16 @@ impl App {
                 }
                 list = self.downloads.borrow_mut();
                 if op == "remove" {
+                    if !list.private.contains(&entry.id) {
+                        if !list.loaded {
+                            list.removed.push(entry.id);
+                        }
+                        database::activity::remove_downloads(&self.profile, vec![entry.id]);
+                    }
                     list.remove(entry.id);
+                } else {
+                    list.save(&self.profile, entry.id);
                 }
-                list.save(&self.profile);
             }
             "open" | "show" => {
                 let entry = entry().ok_or("Filen finns inte i listan.")?;

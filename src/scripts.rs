@@ -399,7 +399,22 @@ pub fn pick(site: &str, token: &str, kind: &str) -> Result<String, String> {
     if kind != "inspect" && !action(kind) {
         return Err("Välj en giltig åtgärd först.".into());
     }
-    inject(PICK, &site, token, &[serde_json::json!({"kind":kind})])
+    // Only the requested control label crosses into the page. The picker
+    // receives it as a JSON string, separate from the step and selector.
+    let prompt = match kind {
+        "click" => "Välj en knapp",
+        "fill" => "Välj ett textfält",
+        "select" => "Välj en rullista",
+        "focus" => "Välj ett fält eller en knapp",
+        _ => "Klicka för att välja",
+    };
+    let label = serde_json::json!(format!(
+        "{}  ·  {}",
+        crate::i18n::tr(prompt),
+        crate::i18n::tr("Esc avbryter")
+    ));
+    let picker = format!("({PICK})({label})");
+    inject(&picker, &site, token, &[serde_json::json!({"kind":kind})])
 }
 
 #[cfg(test)]

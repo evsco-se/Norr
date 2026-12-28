@@ -3,6 +3,7 @@
 use super::*;
 use crate::chromecast::{Candidate, youtube_id};
 use std::rc::Weak;
+mod idle;
 
 const SCRIPT: &str = include_str!("../../assets/media.js");
 const MISSING: &str = "Hittade ingen video som är redo att spelas. Starta videon och försök igen.";
@@ -23,6 +24,8 @@ struct Frame {
     pending: Cell<Option<(Action, Instant)>>,
     pip: Cell<bool>,
     casting: Cell<bool>,
+    playing: Cell<bool>,
+    retained: Cell<bool>,
 }
 
 impl Frame {
@@ -31,10 +34,12 @@ impl Frame {
         self.pending.take();
         self.pip.set(false);
         self.casting.set(false);
+        self.playing.set(false);
+        self.retained.set(false);
     }
 
     fn active(&self) -> bool {
-        self.pip.get() || self.casting.get()
+        self.pip.get() || self.casting.get() || self.playing.get() || self.retained.get()
     }
 
     fn execute(
@@ -61,6 +66,18 @@ impl Frame {
             (start.elapsed() < Duration::from_secs(60)).then_some(action)
         });
         match status {
+            "retain" => {
+                self.retained.set(true);
+                tab.wake();
+            }
+            "playing" => {
+                self.playing.set(true);
+                tab.wake();
+            }
+            "paused" => {
+                self.playing.set(false);
+                tab.trim_hidden();
+            }
             "pip" if requested == Some(Action::PictureInPicture) => {
                 self.pip.set(true);
                 // The user may have hidden this tab after requesting PiP.
@@ -156,6 +173,10 @@ impl Tab {
     }
 
     fn watch_frame(self: &Rc<Self>, child: ICoreWebView2Frame) {
+        if self.pending_sleep.get() || self.sleeping.get() {
+            self.sleep_veto.set(true);
+            self.wake();
+        }
         let Ok(engine) = child.cast::<ICoreWebView2Frame2>() else {
             return;
         };
@@ -304,7 +325,16 @@ impl Search {
             Request::Player(Action::CastVideo) => "cast",
             _ => "pip",
         };
-        HSTRING::from(format!("({SCRIPT})('{command}',{probe})"))
+        if probe || command == "chromecast" {
+            return HSTRING::from(format!("({SCRIPT})('{command}',{probe})"));
+        }
+        let label = crate::i18n::tr(if command == "pip" {
+            "Öppna bild-i-bild"
+        } else {
+            "Casta video"
+        });
+        let caption = serde_json::json!(label);
+        HSTRING::from(format!("({SCRIPT})('{command}',false,null,{caption})"))
     }
 
     fn current(&self) -> Option<Rc<Tab>> {
@@ -420,6 +450,29 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_calls_and_muted_video_in_a_child_block_retirement() {
+        let tab = Tab::new("https://media.test/".into(), false);
+        tab.simulate_idle();
+        tab.loading.set(false);
+        tab.reloadable.set(true);
+        tab.sleeping.set(true);
+        let child = Rc::new(Frame::default());
+        tab.media.children.borrow_mut().push(child.clone());
+        assert!(tab.can_discard(Duration::ZERO));
+        child.message(&tab, "playing");
+        assert!(!tab.sleeping.get());
+        assert!(!tab.ready_for_sleep(Duration::ZERO));
+        child.message(&tab, "paused");
+        assert!(tab.ready_for_sleep(Duration::ZERO));
+        child.message(&tab, "retain");
+        child.message(&tab, "paused");
+        child.message(&tab, "done");
+        assert!(!tab.ready_for_sleep(Duration::ZERO));
+        child.reset();
+        assert!(tab.ready_for_sleep(Duration::ZERO));
+    }
 
     #[test]
     fn only_a_requested_session_keeps_the_tab_awake() {

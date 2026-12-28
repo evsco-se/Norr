@@ -1,6 +1,6 @@
 // Executed on a user command, in the document that owns each player. No
 // cloning, fetching URLs or replacing players (including MSE and live video).
-function media(action, probe, expected) {
+function media(action, probe, expected, confirmLabel) {
   const pip = action === 'pip';
   const exiting = pip && document.pictureInPictureElement;
   let best, score = 0;
@@ -61,7 +61,7 @@ function media(action, probe, expected) {
     return new Promise(resolve => {
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = pip ? 'Öppna bild-i-bild' : 'Casta video';
+      button.textContent = confirmLabel;
       button.popover = 'auto';
       button.style.cssText = 'all:initial;position:fixed;inset:0;margin:auto;box-sizing:border-box;' +
         'width:max-content;max-width:100%;height:max-content;padding:10px 18px;cursor:pointer;' +

@@ -116,35 +116,35 @@ function codeBlocks(insert, pick, selection) {
   let waiting;
   // Remember what the user wrote, so switching blocks keeps the target.
   const shared = {css: ''};
-  const groups = h('div', {class: 'block-groups', role: 'tablist', 'aria-label': 'Typ av block'}, blockGroups.map(([id, label, symbol]) =>
-    h('button', {role: 'tab', 'data-group': id, onClick: () => open(id)}, icon(symbol, 14), label)));
-  const list = h('div', {class: 'block-list', role: 'listbox', 'aria-label': 'Block'});
+  const groups = h('div', {class: 'block-groups', role: 'tablist', 'aria-label': tr('Typ av block')}, blockGroups.map(([id, label, symbol]) =>
+    h('button', {role: 'tab', 'data-group': id, onClick: () => open(id)}, icon(symbol, 14), tr(label))));
+  const list = h('div', {class: 'block-list', role: 'listbox', 'aria-label': tr('Block')});
   const form = h('div', {class: 'block-form'});
-  const code = h('pre', {class: 'block-code', 'aria-label': 'Koden som infogas'});
-  const add = btn([icon('plus', 14), 'Infoga'], () => finish(false), 'btn primary');
+  const code = h('pre', {class: 'block-code', 'aria-label': tr('Koden som infogas')});
+  const add = btn([icon('plus', 14), tr('Infoga')], () => finish(false), 'btn primary');
   add.dataset.block = 'insert';
-  const wrap = btn('Lägg runt markerad kod', () => finish(true));
+  const wrap = btn(tr('Lägg runt markerad kod'), () => finish(true));
   wrap.dataset.block = 'wrap';
   const problem = h('span', {class: 'hint grow'});
 
   const controls = {
     target(field, set) {
       const input = h('input', {type: 'text', value: values.css, maxlength: 512, spellcheck: 'false', autocomplete: 'off',
-        placeholder: '#visa-mer, h1 eller .pris', 'aria-label': field.label, onInput: () => { shared.css = input.value; set(input.value); }});
-      const choose = btn([icon('target', 15), 'Välj på sidan'], () => { waiting = block; pick(); });
+        placeholder: tr('#visa-mer, h1 eller .pris'), 'aria-label': tr(field.label), onInput: () => { shared.css = input.value; set(input.value); }});
+      const choose = btn([icon('target', 15), tr('Välj på sidan')], () => { waiting = block; pick(); });
       choose.dataset.block = 'pick';
       return h('div', {class: 'row'}, input, choose);
     },
-    text: (field, set) => h('input', {type: 'text', value: values[field.id], maxlength: 1000, autocomplete: 'off', 'aria-label': field.label,
+    text: (field, set) => h('input', {type: 'text', value: values[field.id], maxlength: 1000, autocomplete: 'off', 'aria-label': tr(field.label),
       onInput: event => set(event.target.value)}),
     name: (field, set) => h('input', {type: 'text', class: 'mono', value: values[field.id], maxlength: 40, spellcheck: 'false', autocomplete: 'off',
-      'aria-label': field.label, onInput: event => set(event.target.value)}),
-    number: (field, set) => h('input', {type: 'number', value: values[field.id], min: field.min, max: field.max, 'aria-label': field.label,
+      'aria-label': tr(field.label), onInput: event => set(event.target.value)}),
+    number: (field, set) => h('input', {type: 'number', value: values[field.id], min: field.min, max: field.max, 'aria-label': tr(field.label),
       onInput: event => set(event.target.value)}),
-    check: (field, set) => h('input', {type: 'checkbox', checked: values[field.id], 'aria-label': field.label, onChange: event => set(event.target.checked)}),
+    check: (field, set) => h('input', {type: 'checkbox', checked: values[field.id], 'aria-label': tr(field.label), onChange: event => set(event.target.checked)}),
     choice(field, set) {
-      const select = h('select', {'aria-label': field.label, onChange: () => set(field.options[select.selectedIndex][0])},
-        field.options.map(([, label]) => h('option', {}, label)));
+      const select = h('select', {'aria-label': tr(field.label), onChange: () => set(field.options[select.selectedIndex][0])},
+        field.options.map(([, label]) => h('option', {value: label}, tr(label))));
       select.selectedIndex = field.options.findIndex(([value]) => value === values[field.id]);
       return select;
     },
@@ -154,21 +154,21 @@ function codeBlocks(insert, pick, selection) {
       const box = h('div', {class: 'field-rows'});
       const draw = () => {
         box.replaceChildren(...values.fields.map((item, i) => {
-          const label = h('input', {type: 'text', value: item.label, placeholder: 'Ledtext', maxlength: 80, 'aria-label': 'Ledtext för fält ' + (i + 1),
+          const label = h('input', {type: 'text', value: item.label, placeholder: tr('Ledtext'), maxlength: 80, 'aria-label': tr('Ledtext för fält {}').replace('{}', i + 1),
             onInput: () => { item.label = label.value; set(values.fields); }});
-          const kind = h('select', {'aria-label': 'Typ för fält ' + (i + 1), onChange: () => {
+          const kind = h('select', {'aria-label': tr('Typ för fält {}').replace('{}', i + 1), onChange: () => {
             item.type = kinds[kind.selectedIndex][0];
             set(values.fields);
             draw();
-          }}, kinds.map(([, name]) => h('option', {}, name)));
+          }}, kinds.map(([, name]) => h('option', {value: name}, tr(name))));
           kind.selectedIndex = kinds.findIndex(([id]) => id === item.type);
-          const options = item.type === 'select' && h('input', {type: 'text', value: item.options, placeholder: 'Ett, Två, Tre', 'aria-label': 'Alternativ för fält ' + (i + 1),
+          const options = item.type === 'select' && h('input', {type: 'text', value: item.options, placeholder: tr('Ett, Två, Tre'), 'aria-label': tr('Alternativ för fält {}').replace('{}', i + 1),
             onInput: () => { item.options = options.value; set(values.fields); }});
-          const remove = iconBtn('close', 'Ta bort fältet', () => { values.fields.splice(i, 1); set(values.fields); draw(); });
+          const remove = iconBtn('close', tr('Ta bort fältet'), () => { values.fields.splice(i, 1); set(values.fields); draw(); });
           remove.disabled = values.fields.length === 1;
           return h('div', {class: 'row'}, label, kind, options, remove);
         }));
-        const more = btn([icon('plus', 13), 'Lägg till fält'], () => {
+        const more = btn([icon('plus', 13), tr('Lägg till fält')], () => {
           values.fields.push({label: 'Fält ' + (values.fields.length + 1), type: 'text', options: 'Ett, Två'});
           set(values.fields);
           draw();
@@ -191,10 +191,14 @@ function codeBlocks(insert, pick, selection) {
       else if (field.type === 'name') v[field.id] = word(raw, field.value);
       else if (field.type === 'target' || field.type === 'text') {
         v[field.id] = String(raw).trim();
-        if (field.required && !v[field.id]) return {error: field.type === 'target' ? 'Välj ett mål på sidan eller skriv en CSS-väljare.' : 'Fyll i ' + field.label.toLowerCase() + '.'};
+        if (field.required && !v[field.id]) {
+          if (field.type === 'target') return {error: tr('Välj ett mål på sidan eller skriv en CSS-väljare.')};
+          const label = document.documentElement.lang === 'sv' ? field.label.toLowerCase() : tr(field.label);
+          return {error: tr('Fyll i {}.').replace('{}', () => label)};
+        }
         if (field.type === 'target') {
           try { document.createDocumentFragment().querySelector(v[field.id]); }
-          catch { return {error: 'Kontrollera CSS-väljaren.'}; }
+          catch { return {error: tr('Kontrollera CSS-väljaren.')}; }
         }
       } else if (field.type === 'fields') {
         const used = new Set();
@@ -205,7 +209,7 @@ function codeBlocks(insert, pick, selection) {
           return {name, label: item.label.trim() || 'Fält ' + (i + 1), type: item.type,
             options: item.options.split(',').map(s => s.trim()).filter(Boolean).slice(0, 50)};
         });
-        if (v.fields.some(f => f.type === 'select' && !f.options.length)) return {error: 'Skriv alternativen med komma emellan.'};
+        if (v.fields.some(f => f.type === 'select' && !f.options.length)) return {error: tr('Skriv alternativen med komma emellan.')};
       } else v[field.id] = raw;
     }
     return {code: block.build(v)};
@@ -215,7 +219,7 @@ function codeBlocks(insert, pick, selection) {
     add.disabled = !text;
     wrap.hidden = !block.wraps;
     wrap.disabled = !text || !selection();
-    problem.textContent = error || block.hint;
+    problem.textContent = error || tr(block.hint);
     problem.classList.toggle('warn', !!error);
     code.hidden = !text;
     if (text) paintCode(code, text);
@@ -230,7 +234,7 @@ function codeBlocks(insert, pick, selection) {
     for (const node of list.children) node.setAttribute('aria-selected', String(node.dataset.id === block.id));
     form.replaceChildren(...block.fields.map(field => {
       const control = controls[field.type](field, value => { values[field.id] = value; preview(); });
-      return h(field.type === 'fields' ? 'div' : 'label', {class: 'block-field ' + field.type}, h('span', {class: 'label'}, field.label), control);
+      return h(field.type === 'fields' ? 'div' : 'label', {class: 'block-field ' + field.type}, h('span', {class: 'label'}, tr(field.label)), control);
     }));
     preview();
   }
@@ -238,7 +242,7 @@ function codeBlocks(insert, pick, selection) {
     group = id;
     for (const node of groups.children) node.setAttribute('aria-selected', String(node.dataset.group === id));
     const items = codeBlockList.filter(item => item.group === id);
-    list.replaceChildren(...items.map(item => h('button', {role: 'option', 'data-id': item.id, title: item.hint, onClick: () => choose(item)}, item.name)));
+    list.replaceChildren(...items.map(item => h('button', {role: 'option', 'data-id': item.id, title: tr(item.hint), onClick: () => choose(item)}, tr(item.name))));
     choose(items[0]);
   }
   function finish(around) {

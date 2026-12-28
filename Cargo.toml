@@ -6,13 +6,17 @@ crate-type = ["cdylib"]
 [package]
 autobins = false
 name = "norr"
-version = "0.7.10"
+version = "0.8.1"
 edition = "2024"
 publish = false
 license-file = "LICENSE"
 description = "En resurssnål webbläsare för Windows med annonsblockering"
 
 [dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+# SVG support for the embedded AboutSlint widget without a second window backend.
+i-slint-core = { version = "1.19", default-features = false, features = ["svg", "image-decoders"] }
 adblock = "0.14"
 base64 = "0.23"
 mdns-sd = { version = "0.23.1", default-features = false }
@@ -60,6 +64,7 @@ windows-future = "0.3"
 windows-numerics = "0.3"
 
 [build-dependencies]
+slint-build = "1.19"
 adblock = "0.14"
 windows = { version = "0.62", features = ["Win32_Storage_Compression"] }
 

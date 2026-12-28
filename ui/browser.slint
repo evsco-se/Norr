@@ -1,0 +1,126 @@
+import { AboutSlint, Palette } from "std-widgets.slint";
+import { ToolButton, Tool, Symbol, Mark } from "controls.slint";
+import { TabRow, TabItem } from "tab.slint";
+import { Tokens } from "tokens.slint";
+export { Tool, TabItem, Tokens }
+
+// Only the two thin surfaces around WebView2 get pixel buffers. The optional
+// credits band exists only on the About page. The host owns input capture.
+export component Frame inherits Window {
+    in property <bool> rail;
+    in property <bool> credits;
+    in property <bool> compact;
+    in property <bool> incognito;
+    in property <bool> editing;
+    in property <bool> adding;
+    in property <bool> moving;
+    in property <string> private-label;
+    in property <string> new-tab;
+    in property <string> tabs-title;
+    in property <string> version;
+    in property <int> count;
+    in property <int> offset;
+    in property <length> list-top;
+    in property <length> row-height;
+    in property <length> address-left;
+    in property <length> address-width;
+    in property <length> insertion: -1px;
+    in property <[TabItem]> rows;
+    in property <[Tool]> tools;
+    private property <color> tint: incognito ? Tokens.private-ink : Tokens.accent;
+    default-font-family: Tokens.family;
+    default-font-size: Tokens.body;
+    background: rail ? Tokens.canvas : Tokens.surface;
+    changed credits => { Palette.color-scheme = Tokens.light ? ColorScheme.light : ColorScheme.dark; }
+    in property <bool> daylight;
+    changed daylight => { Palette.color-scheme = root.daylight ? ColorScheme.light : ColorScheme.dark; }
+
+    if credits: Rectangle {
+        background: Tokens.surface;
+        Mark { x: 24px; width: 40px; height: 28px; }
+        Text { x: 78px; text: "Norr  " + root.version; font-size: 19px; font-weight: 600; color: Tokens.ink; }
+        AboutSlint { x: parent.width - 256px; width: 248px; height: parent.height; }
+    }
+    if !credits && !rail: Rectangle {
+        Rectangle {
+            x: root.address-left; width: root.address-width;
+            height: 36px;
+            border-radius: Tokens.radius;
+            background: Tokens.well;
+            border-width: root.editing ? 1.5px : 1px;
+            border-color: root.editing || root.incognito ? root.tint : Tokens.rule;
+            animate border-color { duration: Tokens.fade; }
+            drop-shadow-blur: 4px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: #0000000c;
+            if root.incognito && parent.width > 245px: Rectangle {
+                x: parent.width - 125px; width: 86px; height: 22px;
+                border-radius: Tokens.small; background: Tokens.private-ink.with-alpha(0.13);
+                Text { text: root.private-label; font-size: Tokens.caption; color: Tokens.private-ink; }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.rule; }
+    }
+    if rail: Rectangle {
+        if Tokens.glass: Rectangle {
+            background: @linear-gradient(158deg, root.tint.with-alpha(0.15), root.tint.with-alpha(0.015) 46%, Tokens.private-ink.with-alpha(0.055));
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Tokens.rule; }
+        if !root.compact: Rectangle {
+            height: 56px; y: 0px;
+            Mark { x: 19px; }
+            Text { x: 51px; text: "Norr"; font-size: 19px; font-weight: 650; color: Tokens.ink; }
+        }
+        Rectangle {
+            x: Tokens.gutter;
+            y: 59px;
+            width: parent.width - 2 * Tokens.gutter - (root.compact ? 0px : 42px);
+            height: 36px; border-radius: Tokens.radius;
+            background: root.adding ? root.tint.with-alpha(0.24) : root.tint.with-alpha(0.11);
+            animate background { duration: Tokens.fade; }
+            Symbol { width: 36px; x: 0px; text: "\u{e710}"; color: root.tint; }
+            if !root.compact: Text {
+                x: 38px; width: parent.width - 94px; text: root.new-tab;
+                color: Tokens.ink; font-weight: 600; overflow: elide;
+            }
+            if !root.compact: Text {
+                x: parent.width - 51px; width: 44px; horizontal-alignment: center;
+                text: "Ctrl T"; font-size: Tokens.caption; color: Tokens.secondary;
+            }
+        }
+        if !root.compact: Text {
+            x: 18px; y: root.list-top - 31px; height: 26px; width: parent.width - 70px;
+            text: root.tabs-title + "   " + root.count; color: Tokens.quiet;
+            font-size: Tokens.caption; font-weight: 600; letter-spacing: 0.6px;
+            vertical-alignment: center; overflow: elide;
+        }
+        if root.moving: Rectangle { x: 0; width: 3px; background: root.tint; }
+        for tab[i] in root.rows: TabRow {
+            item: tab;
+            x: Tokens.gutter;
+            y: root.list-top + i * root.row-height;
+            height: root.row-height - 4px;
+            width: root.width - 2 * Tokens.gutter;
+            compact: root.compact;
+        }
+        if root.count > root.rows.length: Rectangle {
+            x: parent.width - 6px; width: 3px; y: root.list-top;
+            height: root.rows.length * root.row-height;
+            Rectangle {
+                height: max(14px, parent.height * root.rows.length / max(1, root.count));
+                y: (parent.height - self.height) * root.offset / max(1, root.count - root.rows.length);
+                border-radius: 2px; background: Tokens.quiet.with-alpha(0.52);
+            }
+        }
+        if root.insertion >= 0px: Rectangle {
+            x: Tokens.gutter; width: parent.width - 2 * Tokens.gutter;
+            y: root.insertion - 2px; height: 2px; background: root.tint;
+        }
+        Rectangle {
+            x: Tokens.gutter; y: parent.height - 58px;
+            width: parent.width - 2 * Tokens.gutter; height: 1px;
+            background: Tokens.rule;
+        }
+    }
+    for button in tools: ToolButton { item: button; }
+}

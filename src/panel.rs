@@ -397,7 +397,7 @@ impl App {
         if !self.panel.docked() {
             return 0;
         }
-        let w = self.client().right;
+        let w = self.client().right - self.px(self.rail_width());
         // Keep both tools usable without closing an unsaved script.
         let reserve = if self.current().is_some_and(|t| t.inspector.docked()) {
             560.
@@ -424,6 +424,8 @@ impl App {
         let margin = if dock { 0 } else { self.px(8.) };
         let y = self.px(if dock {
             self.top()
+        } else if self.rail_width() > 0. {
+            interface::HEIGHT
         } else if p.action.get() == Action::Tabs {
             41.
         } else {
@@ -686,6 +688,14 @@ impl App {
                 let n = next.bookmarks.len();
                 match cmd {
                     "bookmarkSave" => {
+                        let source = self
+                            .panel
+                            .answering()
+                            .and_then(|tab| tab.upgrade())
+                            .or_else(|| self.current());
+                        if source.is_none_or(|t| t.private) {
+                            return Err(BAD.into());
+                        }
                         next.set_bookmark(
                             if data["index"] == -1 {
                                 None
@@ -707,10 +717,8 @@ impl App {
                     }
                     _ => return Err(BAD.into()),
                 }
-                next.save(dir)
-                    .map_err(|_| "Det gick inte att spara bokmärkena.")?;
                 self.settings.replace(next);
-                self.settings_time.set(Settings::modified(dir));
+                self.save();
                 self.bookmarks_changed();
                 self.panel_state("update");
             }
@@ -1003,6 +1011,7 @@ impl App {
         if pick {
             self.reveal_panel();
         }
+        let text = if ok { text } else { i18n::tr(text) };
         self.panel
             .send(json!({"event":"scriptResult","pick":pick,"ok":ok,"text":text,"by":by}));
     }

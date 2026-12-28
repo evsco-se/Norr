@@ -42,7 +42,9 @@ function chatMessage(text, actions = {}) {
       .chat-markdown .chat-fence-tools [data-chat=insert] { color: var(--accent) }
       .chat-markdown .chat-fence-tools .icon-btn { width: 27px; color: var(--muted) }
       .chat-markdown .chat-fence-tools .icon-btn svg { width: 15px; height: 15px }
-      @container (max-width: 277px) {
+      .chat-markdown .chat-short-label { display: none }
+      @container (max-width: 330px) {
+        .chat-markdown .chat-short-label { display: inline }
         .chat-markdown .chat-long-label { display: none }
       }
       .chat-markdown .chat-source {
@@ -76,29 +78,30 @@ function chatMessage(text, actions = {}) {
   function fence(source, info) {
     const language = info.trim().split(/\s+/, 1)[0];
     const js = /^(js|javascript|mjs|ecmascript)$/i.test(language);
-    const label = js ? 'JavaScript' : language || 'Kod';
+    const label = js ? 'JavaScript' : language || tr('Kod');
     const tools = h('div', {class: 'chat-fence-tools'},
       h('span', {class: 'truncate chat-language'}, label));
     const pre = h('pre', {class: 'chat-source', tabindex: 0, dir: 'ltr', 'aria-label': label});
     if (js || !language) {
       paintCode(pre, source);
       if (actions.insert) {
-        const insert = btn([icon('plus', 13), 'Infoga'], () => actions.insert(source));
+        const insert = btn([icon('plus', 13), tr('Infoga')], () => actions.insert(source));
         insert.dataset.chat = 'insert';
-        insert.title = 'Infoga koden vid markören';
+        insert.title = tr('Infoga koden vid markören');
         tools.append(insert);
       }
       if (actions.replace) {
-        const replace = btn(h('span', {}, 'Ersätt', h('span', {class: 'chat-long-label'}, ' markering')),
+        const replace = btn([h('span', {class: 'chat-short-label'}, tr('Ersätt')),
+          h('span', {class: 'chat-long-label'}, tr('Ersätt markering'))],
           () => actions.replace(source));
         replace.dataset.chat = 'replace';
-        replace.title = 'Ersätt markering';
+        replace.title = tr('Ersätt markering');
         replace.setAttribute('aria-label', replace.title);
         tools.append(replace);
       }
     } else pre.textContent = source;
     if (actions.copy) {
-      const copy = iconBtn('copy', 'Kopiera kod', () => actions.copy(source));
+      const copy = iconBtn('copy', tr('Kopiera kod'), () => actions.copy(source));
       copy.dataset.chat = 'copy';
       tools.append(copy);
     }

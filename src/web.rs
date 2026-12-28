@@ -34,7 +34,9 @@ static PRIVATE_START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
 const COOKIE_SCRIPT: &str = include_str!("../assets/cookies.js");
 // NewWindowRequested doesn't identify the mouse button. This hint can change
 // focus only for a matching, user-initiated request that WebView2 allows.
-const MIDDLE_LINK: &str = r#"
+static DOCUMENT_EVENTS: std::sync::LazyLock<HSTRING> = std::sync::LazyLock::new(|| {
+    HSTRING::from(concat!(
+        r#"
 if (window === window.top && !document[Symbol.for("norr.middle")]) {
   document[Symbol.for("norr.middle")] = true;
   addEventListener("auxclick", event => {
@@ -44,7 +46,10 @@ if (window === window.top && !document[Symbol.for("norr.middle")]) {
         window.chrome.webview.postMessage("norr:middle:" + link.href);
   }, {capture: true, passive: true});
 }
-"#;
+"#,
+        include_str!("../assets/activity.js")
+    ))
+});
 #[cfg(test)]
 const IDLE: Duration = Duration::from_secs(30);
 const AD_SCAN: &str = include_str!("../assets/ad-scan.js");
@@ -161,17 +166,17 @@ pub fn start(profile: &std::path::Path, pending: Option<crate::BootstrapBind>) -
 
 /// Parsed once for all requests from a page. An exception can change while a
 /// page is open, so only cache the host, never the protection decision.
+#[derive(Default)]
 struct RequestSource {
-    parsed: Option<adblock::url_parser::RequestUrl>,
+    parsed: OnceCell<Option<adblock::url_parser::RequestUrl>>,
     host: OnceCell<Option<String>>,
 }
 
 impl RequestSource {
-    fn new(url: &str) -> Self {
-        Self {
-            parsed: adblock::url_parser::parse_url(url),
-            host: OnceCell::new(),
-        }
+    fn parsed(&self, page: &str) -> Option<&adblock::url_parser::RequestUrl> {
+        self.parsed
+            .get_or_init(|| adblock::url_parser::parse_url(page))
+            .as_ref()
     }
 
     fn protected(&self, page: &str, settings: &navigation::Settings) -> bool {
@@ -195,6 +200,8 @@ pub struct Tab {
     source: source::State,
     media: media::Media,
     navigation: Cell<u64>,
+    /// The browser-owned document that completed the trusted ready handshake.
+    pub(crate) ready_document: Cell<Option<u64>>,
     middle_link: Cell<Option<(Instant, String)>>,
     pub blocked: Cell<u32>,
     pub loading: Cell<bool>,
@@ -211,6 +218,9 @@ pub struct Tab {
     file: RefCell<String>,
     hidden: Cell<Option<Instant>>,
     pending_sleep: Cell<bool>,
+    checking_sleep: Cell<bool>,
+    sleep_veto: Cell<bool>,
+    reloadable: Cell<bool>,
     background_memory: Cell<bool>,
     video: youtube::Registration,
     controller: OnceCell<ICoreWebView2Controller>,
@@ -267,33 +277,49 @@ impl Tab {
     }
 
     pub fn new(url: String, private: bool) -> Rc<Self> {
+        let title = label(&url);
+        Self::create(url, title, private, false, false)
+    }
+
+    /// Do not parse the request host or duplicate the provisional URL until
+    /// selection. Restores also reuse titles instead of generating new labels.
+    pub fn dormant(url: String, title: String, private: bool, pinned: bool) -> Rc<Self> {
+        let title = if title.is_empty() { label(&url) } else { title };
+        Self::create(url, title, private, pinned, true)
+    }
+
+    fn create(url: String, title: String, private: bool, pinned: bool, lazy: bool) -> Rc<Self> {
         Rc::new(Self {
             owner: RefCell::default(),
             private,
-            title: RefCell::new(label(&url)),
+            title: RefCell::new(title),
             inspector: Default::default(),
             favicon: Default::default(),
-            page: RefCell::new(url.clone()),
-            request_source: RefCell::new(RequestSource::new(&url)),
+            page: RefCell::new(if lazy { String::new() } else { url.clone() }),
+            request_source: Default::default(),
             cosmetics: RefCell::default(),
             source: source::State::new(&url),
             media: Default::default(),
             url: RefCell::new(url),
             blocked: Cell::new(0),
             navigation: Cell::new(0),
+            ready_document: Cell::default(),
             middle_link: Cell::default(),
-            loading: Cell::new(true),
+            loading: Cell::new(!lazy),
             back: Cell::new(false),
             forward: Cell::new(false),
-            sleeping: Cell::new(false),
+            sleeping: Cell::new(lazy),
             audio: Cell::new(false),
             muted: Cell::new(false),
-            pinned: Cell::new(false),
-            lazy: Cell::new(false),
+            pinned: Cell::new(pinned),
+            lazy: Cell::new(lazy),
             opener: RefCell::default(),
             file: RefCell::default(),
             hidden: Cell::new(None),
             pending_sleep: Cell::new(false),
+            checking_sleep: Cell::default(),
+            sleep_veto: Cell::default(),
+            reloadable: Cell::default(),
             background_memory: Cell::new(false),
             video: youtube::Registration::default(),
             controller: OnceCell::new(),
@@ -316,22 +342,44 @@ impl Tab {
     /// Load a restored or unloaded tab when the user switches to it.
     pub fn awaken(self: &Rc<Self>) {
         if self.lazy.replace(false) {
+            self.page.replace(self.url.borrow().clone());
             self.sleeping.set(false);
             self.loading.set(true);
             self.connect();
         }
     }
 
-    /// Unloading is only safe for a page that can simply be loaded again.
-    pub fn can_discard(&self, after: Duration) -> bool {
-        self.sleeping.get()
-            && !self.lazy.get()
-            && !self.private
+    pub fn ready_for_sleep(&self, after: Duration) -> bool {
+        !self.lazy.get()
+            && !self.loading.get()
+            && !self.pending_sleep.get()
+            && !self.checking_sleep.get()
+            && !self.sleep_veto.get()
+            && self.hidden.get().is_some_and(|t| t.elapsed() >= after)
             && !self.audio.get()
             && !self.media.active()
+    }
+
+    /// Unloading is only safe for a suspended GET page that can be reloaded.
+    pub fn can_discard(&self, after: Duration) -> bool {
+        self.sleeping.get()
+            && self.ready_for_sleep(after)
+            && !self.private
+            && self.reloadable.get()
             && !self.source.blocked()
+            && !self.url.borrow().starts_with(HOME)
             && navigation::web_url(&self.url.borrow()).is_some()
-            && self.hidden.get().is_some_and(|t| t.elapsed() >= after)
+    }
+
+    /// Chromium may resume a page independently, e.g. for navigation. Never
+    /// retire the controller solely on the strength of an earlier callback.
+    pub fn confirmed_suspended(&self) -> bool {
+        let mut suspended = BOOL::default();
+        self.page()
+            .and_then(|w| w.cast::<ICoreWebView2_3>().ok())
+            .is_some_and(|s| {
+                unsafe { s.IsSuspended(&mut suspended) }.is_ok() && suspended.as_bool()
+            })
     }
 
     fn allowed(&self, url: &str) -> bool {
@@ -499,7 +547,7 @@ impl Tab {
                 web,
                 add_PermissionRequested,
                 PermissionRequestedEventHandler,
-                |a, _t, _src, args| {
+                |a, t, _src, args| {
                     let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                     args.PermissionKind(&mut kind)?;
                     let blocked = navigation::PERMISSIONS.iter().any(|(name, id)| {
@@ -517,6 +565,12 @@ impl Tab {
                             args.SetSavesInProfile(false)?;
                         }
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    } else if matches!(
+                        kind,
+                        COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                            | COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                    ) {
+                        t.main_media_message("retain");
                     }
                 }
             );
@@ -541,9 +595,10 @@ impl Tab {
                         return Ok(());
                     }
                     // The initial navigation may overlap script registration.
-                    // Ensure the first page also handles trusted middle clicks.
+                    // Install the document observers on the first page too.
+                    t.sleep_veto.set(false);
                     if t.video.early_navigation.replace(false) {
-                        let _ = src.ExecuteScript(&HSTRING::from(MIDDLE_LINK), None);
+                        let _ = src.ExecuteScript(&*DOCUMENT_EVENTS, None);
                     }
                     let page = t.page.borrow().clone();
                     if page.starts_with(HOME)
@@ -613,7 +668,7 @@ impl Tab {
                     }
                 }
             );
-            let _ = web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(MIDDLE_LINK), None);
+            let _ = web.AddScriptToExecuteOnDocumentCreated(&*DOCUMENT_EVENTS, None);
             // Web pages never share the privileged panel message handler.
             hook!(
                 web,
@@ -711,6 +766,10 @@ impl Tab {
                     let mut id = 0;
                     args.NavigationId(&mut id)?;
                     if t.navigation.replace(id) != id {
+                        if t.sleeping.get() || t.pending_sleep.get() {
+                            t.wake();
+                        }
+                        t.reloadable.set(false);
                         t.middle_link.take();
                         if a.is_current(&t) {
                             a.panel_navigation();
@@ -816,6 +875,8 @@ impl Tab {
                         let mut success = BOOL::default();
                         if args.IsSuccess(&mut success).is_ok() && success.as_bool() {
                             a.record_visit(&t);
+                        } else {
+                            t.reloadable.set(false);
                         }
                         // WebView2 can reuse a cached icon without a change event.
                         if t.favicon.missing() {
@@ -824,6 +885,10 @@ impl Tab {
                         if a.is_current(&t) {
                             a.panel_loaded();
                             a.sync(false);
+                        } else {
+                            // A tab opened in the background was still loading
+                            // when first hidden. Trim it once it is ready.
+                            t.trim_hidden();
                         }
                     }
                 }
@@ -898,8 +963,10 @@ impl Tab {
                         src.cast::<ICoreWebView2_8>()?
                             .IsDocumentPlayingAudio(&mut playing)?;
                         t.audio.set(playing.as_bool());
-                        if playing.as_bool() && t.background_memory.get() {
+                        if playing.as_bool() {
                             t.wake();
+                        } else {
+                            t.trim_hidden();
                         }
                         a.redraw();
                     }
@@ -932,6 +999,10 @@ impl Tab {
                         return Ok(());
                     }
                     if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                        if uri.split('#').next() == t.page.borrow().split('#').next() {
+                            let method = string(|p| args.Request()?.Method(p));
+                            t.reloadable.set(method.is_ok_and(|value| value == "GET"));
+                        }
                         t.video.wait_if_needed(&uri, &args)?;
                     }
                     if let Some((mime, body)) = local_resource(&uri, t.private) {
@@ -960,7 +1031,7 @@ impl Tab {
                             source.protected(&page, &a.shield(t.private).borrow())
                                 && a.blocker.borrow().blocks_resource(
                                     &uri,
-                                    source.parsed.as_ref(),
+                                    source.parsed(&page),
                                     resource_type(kind),
                                 )
                         }
@@ -1051,7 +1122,7 @@ impl Tab {
     fn set_page(&self, url: &str) {
         if *self.page.borrow() != url {
             self.page.replace(url.to_owned());
-            self.request_source.replace(RequestSource::new(url));
+            self.request_source.take();
             self.cosmetics.take();
         }
     }
@@ -1133,6 +1204,7 @@ impl Tab {
     fn set_visible(&self, visible: bool, bounds: RECT) -> Result<()> {
         if visible {
             self.hidden.set(None);
+            self.sleep_veto.set(false);
             self.wake();
         } else if self.hidden.get().is_none() {
             self.hidden.set(Some(Instant::now()));
@@ -1143,22 +1215,8 @@ impl Tab {
                 self.resized(bounds);
             }
             unsafe { c.SetIsVisible(visible)? };
-            // Only trim after switching away from a fully loaded, silent page.
-            // Keep the user's existing sleep policy and all media exemptions.
-            if !visible
-                && !self.loading.get()
-                && !self.audio.get()
-                && !self.media.active()
-                && !self.background_memory.get()
-                && self.owner().is_some_and(|a| a.settings.borrow().sleep_tabs)
-                && let Some(w) = self.web.get()
-                && let Ok(m) = w.cast::<ICoreWebView2_19>()
-                && unsafe {
-                    m.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
-                }
-                .is_ok()
-            {
-                self.background_memory.set(true);
+            if !visible {
+                self.trim_hidden();
             }
             if self
                 .owner()
@@ -1169,6 +1227,23 @@ impl Tab {
         }
         Ok(())
     }
+
+    // The memory hint is reversible, unlike closing a controller. Apply it
+    // even before the sleep deadline, but only to quiet, fully loaded tabs.
+    fn trim_hidden(&self) {
+        if self.hidden.get().is_some()
+            && !self.background_memory.get()
+            && self.ready_for_sleep(Duration::ZERO)
+            && self.owner().is_some_and(|a| a.settings.borrow().sleep_tabs)
+            && let Some(w) = self.web.get()
+            && let Ok(m) = w.cast::<ICoreWebView2_19>()
+            && unsafe { m.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW) }
+                .is_ok()
+        {
+            self.background_memory.set(true);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn assert_memory_target(&self, expected: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
         let w = self.web.get().expect("connected tab");
@@ -1182,6 +1257,9 @@ impl Tab {
     }
 
     pub fn wake(&self) {
+        if self.lazy.get() {
+            return;
+        }
         let resume = self.sleeping.get() || self.pending_sleep.get();
         if !resume && !self.background_memory.get() {
             return;
@@ -1202,16 +1280,24 @@ impl Tab {
         }
         self.sleeping.set(false);
     }
-    pub fn maybe_sleep(self: &Rc<Self>) {
-        if self.sleeping.get()
-            || self.pending_sleep.get()
-            || self.loading.get()
-            || self.audio.get()
-            || self.media.active()
-            || !self.hidden.get().is_some_and(|t| {
-                let idle = self.owner().map_or(30, |a| a.settings.borrow().sleep_after);
-                t.elapsed() >= Duration::from_secs(idle.into())
-            })
+    pub fn maybe_sleep(self: &Rc<Self>, idle: Duration) {
+        if self.sleeping.get() || !self.ready_for_sleep(idle) {
+            return;
+        }
+        if self.url.borrow().starts_with(HOME) || self.source.blocked() {
+            // These have no external content and are never unloaded.
+            self.suspend(idle);
+        } else {
+            self.check_activity(idle);
+        }
+    }
+
+    fn suspend(self: &Rc<Self>, idle: Duration) {
+        if !self.ready_for_sleep(idle)
+            || self.sleeping.get()
+            || !self
+                .owner()
+                .is_some_and(|a| !a.is_current(self) && a.settings.borrow().sleep_tabs)
         {
             return;
         }
@@ -1219,6 +1305,8 @@ impl Tab {
         unsafe {
             if let Ok(s) = web.cast::<ICoreWebView2_3>() {
                 let weak = Rc::downgrade(self);
+                let document = self.document();
+                let hidden = self.hidden.get();
                 self.pending_sleep.set(true);
                 let result = s.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(
                     move |hr, ok| {
@@ -1229,19 +1317,21 @@ impl Tab {
                             if hr.is_ok() && ok {
                                 // The tab may have become visible while TrySuspend was pending.
                                 t.sleeping.set(true);
-                                if t.hidden.get().is_none()
-                                    || t.media.active()
+                                if !t.ready_for_sleep(idle)
+                                    || t.document() != document
+                                    || t.hidden.get() != hidden
+                                    || a.is_current(&t)
                                     || !a.settings.borrow().sleep_tabs
                                 {
                                     t.wake();
-                                } else if let Some(w) = t.web.get()
-                                    && let Ok(m) = w.cast::<ICoreWebView2_19>()
-                                {
-                                    let _ = m.SetMemoryUsageTargetLevel(
-                                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-                                    );
+                                } else {
+                                    t.trim_hidden();
                                 }
-                                a.redraw();
+                                a.redraw_page();
+                            } else if t.document() == document && t.hidden.get() == hidden {
+                                // Don't probe a renderer that has declined to
+                                // suspend again every maintenance tick.
+                                t.sleep_veto.set(true);
                             }
                         }
                         Ok(())
@@ -1249,7 +1339,10 @@ impl Tab {
                 )));
                 if result.is_err() {
                     self.pending_sleep.set(false);
+                    self.sleep_veto.set(true);
                 }
+            } else {
+                self.sleep_veto.set(true);
             }
         }
     }
@@ -1325,6 +1418,51 @@ impl Tab {
         self.video.release_requests();
     }
 }
+#[cfg(test)]
+#[test]
+fn discard_requires_a_safe_suspended_regular_page() {
+    let url = "https://example.test/";
+    for (url, private) in [
+        (HOME, false),
+        ("https://norr.invalid/historik", false),
+        ("file:///file.html", false),
+        ("view-source:https://example.test/", false),
+        (url, true),
+    ] {
+        let tab = Tab::new(url.into(), private);
+        tab.simulate_idle();
+        tab.loading.set(false);
+        tab.reloadable.set(true);
+        tab.sleeping.set(true);
+        assert!(!tab.can_discard(Duration::ZERO));
+    }
+    let tab = Tab::new(url.into(), false);
+    tab.simulate_idle();
+    assert!(!tab.can_discard(Duration::ZERO));
+    tab.loading.set(false);
+    assert!(!tab.can_discard(Duration::ZERO));
+    tab.sleeping.set(true);
+    assert!(!tab.can_discard(Duration::ZERO));
+    tab.reloadable.set(true);
+    assert!(tab.can_discard(Duration::ZERO));
+    assert!(!tab.can_discard(Duration::from_secs(60)));
+    for flag in [
+        &tab.audio,
+        &tab.sleep_veto,
+        &tab.pending_sleep,
+        &tab.checking_sleep,
+    ] {
+        flag.set(true);
+        assert!(!tab.can_discard(Duration::ZERO));
+        flag.set(false);
+    }
+    let lazy = Tab::dormant(url.into(), "Norr".into(), false, true);
+    lazy.wake();
+    assert!(lazy.lazy.get() && lazy.sleeping.get() && lazy.pinned.get());
+    assert!(lazy.request_source.borrow().parsed.get().is_none());
+    assert!(lazy.page.borrow().is_empty());
+}
+
 #[cfg(test)]
 #[test]
 fn request_source_keeps_live_exceptions_and_follows_redirects() {

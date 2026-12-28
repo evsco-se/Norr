@@ -136,7 +136,12 @@ impl App {
         self.panel.answer_to(Some(&tab));
         let result = panel::panel_data(message)
             .map_err(String::from)
-            .and_then(|data| self.handle_page(name, data));
+            .and_then(|data| {
+                if data["cmd"] == "ready" {
+                    tab.ready_document.set(Some(document));
+                }
+                self.handle_page(name, data)
+            });
         if let Err(error) = result {
             self.panel
                 .send(json!({"event":"error", "text":i18n::tr(&error)}));
@@ -265,8 +270,16 @@ impl App {
 
     fn settings_applied(&self, key: &str) {
         let all = key.is_empty();
-        if all || matches!(key, "ui_theme" | "language") {
+        if all || matches!(key, "ui_theme" | "language" | "accent") {
             self.refresh_appearance();
+        }
+        if all || matches!(key, "vertical_tabs" | "sidebar" | "translucency") {
+            if all || key == "sidebar" {
+                self.interface
+                    .expand_narrow
+                    .set(!all && self.settings.borrow().sidebar);
+            }
+            self.reflow_chrome();
         }
         if (all || matches!(key, "color_scheme" | "download_dir"))
             && let Some(web) = self.tab_list().iter().find_map(|t| t.page().cloned())
@@ -314,6 +327,7 @@ impl App {
         }
         self.panel.send(json!({
             "event":"settings", "values":values, "engines":engines, "browsers":browsers,
+            "tint": format!("#{:06x}", i18n::palette(chrome::ACCENT)),
             "version":env!("CARGO_PKG_VERSION"), "engine":engine,
             "profile":self.profile.to_string_lossy(),
             "filters":{"updated":status.updated,"names":status.names,"error":status.error,"busy":filters::busy()}

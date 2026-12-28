@@ -1,6 +1,7 @@
 mod blocker;
 mod chrome;
 mod chromecast;
+mod database;
 mod disk;
 mod downloads;
 mod drop;
@@ -10,6 +11,7 @@ mod hello;
 mod history;
 mod i18n;
 mod inspector;
+mod interface;
 mod motion;
 mod navigation;
 mod pages;
@@ -18,6 +20,7 @@ mod panel;
 mod performance;
 mod popup;
 mod privacy;
+mod resources;
 mod routing;
 mod scripts;
 mod session;
@@ -30,7 +33,7 @@ mod ui;
 mod vault;
 mod web;
 
-use chrome::{Action, Layout, Painter, TabLabel, View};
+use chrome::{Action, Layout, Painter, StripView, TabLabel};
 use navigation::Settings;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -126,14 +129,16 @@ struct Shared {
     settings: RefCell<Settings>,
     domains: RefCell<privacy::Domains>,
     history: RefCell<history::History>,
-    history_error: Cell<bool>,
+    profile_error: Cell<bool>,
     dirty: Cell<bool>,
     blocker: RefCell<blocker::Blocker>,
     filter_status: RefCell<filters::Status>,
     downloads: RefCell<downloads::List>,
     previous: RefCell<Option<session::Session>>,
     session: session::Saver,
-    settings_time: Cell<Option<std::time::SystemTime>>,
+    settings_revision: Cell<u64>,
+    mailbox: database::Mailbox,
+    closed: RefCell<VecDeque<String>>,
 }
 
 impl std::ops::Deref for App {
@@ -153,10 +158,12 @@ struct App {
     brush: Cell<HBRUSH>,
     font: Cell<HFONT>,
     painter: OnceCell<Painter>,
+    interface: interface::Chrome,
     scale: Cell<f32>,
     hover: Cell<Action>,
     pressed: Cell<Option<(u32, Action)>>,
     minimized: Cell<bool>,
+    pressure: Option<resources::Pressure>,
     page_paint_pending: Cell<bool>,
     caption: RefCell<String>,
     private_shield: RefCell<Settings>,
@@ -187,7 +194,6 @@ struct App {
     ticks: Cell<u32>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     active: Cell<usize>,
-    closed: RefCell<VecDeque<String>>,
     tasks: RefCell<VecDeque<Command>>,
 }
 
@@ -403,6 +409,7 @@ impl App {
             old.show(false, self.bounds());
         }
         self.active.set(index);
+        self.interface.follow_active.set(true);
         t.awaken();
         self.place_address();
         t.show(!self.minimized.get(), self.bounds());
@@ -429,10 +436,14 @@ impl App {
         }
         let active = self.active.get();
         let t = self.tabs.borrow_mut().remove(i);
-        if !t.private && *t.url.borrow() != HOME && !self.requires_private(&t.url.borrow()) {
+        if !t.private
+            && session::restorable(&t.url.borrow())
+            && !self.requires_private(&t.url.borrow())
+        {
             let mut closed = self.closed.borrow_mut();
             closed.push_front(t.url.borrow().clone());
             closed.truncate(15);
+            database::activity::save_closed(&self.profile, &closed);
         }
         self.active.set(if i < active {
             active - 1
@@ -498,6 +509,7 @@ impl App {
         self.redraw();
     }
     fn sync(&self, force: bool) {
+        self.sync_about();
         if (force || !self.focused())
             && let Some(t) = self.current()
         {
@@ -543,6 +555,12 @@ impl App {
             area.bottom += self.px(chrome::INSPECTOR_BAR);
         }
         let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&area), false) };
+        let width = self.rail_width();
+        if width > 0. {
+            let mut side = self.client();
+            side.right = self.px(width);
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&side), false) };
+        }
     }
     fn layout(&self) -> Layout {
         Layout::new(
@@ -552,20 +570,15 @@ impl App {
             self.active.get(),
         )
     }
-    fn view(&self, layout: &Layout) -> View {
-        let t = self.current();
-        let url = t
-            .as_ref()
-            .map(|t| t.url.borrow().clone())
-            .unwrap_or_default();
-        let settings = self.settings.borrow();
-        let private = t.as_ref().is_some_and(|t| t.private);
-        View {
-            bar: self.bar_visible().then(|| self.bar.borrow().clone()),
-            drop: self.drop_mark.get(),
+    fn strip_view(&self, layout: &Layout) -> StripView {
+        StripView {
+            insertion: self
+                .drop_mark
+                .get()
+                .filter(|(_, in_bar)| !in_bar)
+                .map(|(x, _)| x),
             animation: self.motion.animation(),
             floating: self.floating.get().map(|_| self.motion.dock.get()),
-            own_page: t.as_ref().is_some_and(|t| t.own_page() || t.is_source()),
             labels: layout
                 .visible(self.tabs.borrow().as_slice())
                 .map(|t| TabLabel {
@@ -579,28 +592,20 @@ impl App {
                 })
                 .collect(),
             active: self.active.get(),
-            active_home: t.is_none() || url == HOME,
-            active_private: private,
+            active_private: self.current().is_some_and(|tab| tab.private),
             hover: self.hover.get(),
             panel: match self.panel.anchor() {
                 Action::None => self.popup.anchor(),
                 action => action,
             },
             maximized: unsafe { IsZoomed(self.hwnd).as_bool() },
-            focused: self.focused(),
-            bookmarked: settings.is_bookmarked(&url),
-            protected: self.shield(private).borrow().protected(&url),
-            blocked: t.as_ref().map_or(0, |t| t.blocked.get()),
-            loading: t.as_ref().is_some_and(|t| t.loading.get()),
-            back: t.as_ref().is_some_and(|t| t.back.get()),
-            forward: t.as_ref().is_some_and(|t| t.forward.get()),
-            http: url.starts_with("http://"),
         }
     }
     fn save(&self) {
-        self.dirty
-            .set(self.settings.borrow().save(&self.profile).is_err());
-        self.settings_time.set(Settings::modified(&self.profile));
+        self.settings_revision
+            .set(self.settings_revision.get().wrapping_add(1));
+        self.settings.borrow().save(&self.profile);
+        self.dirty.set(false);
         WINDOWS.with(|list| {
             for other in list.borrow().iter().filter(|w| w.hwnd != self.hwnd) {
                 let _ = unsafe {
@@ -608,23 +613,6 @@ impl App {
                 };
             }
         });
-    }
-    /// Explicit new windows can run in a separate process. Pick up changes
-    /// before changing anything, so that neither overwrites the other.
-    fn refresh_settings(&self) {
-        let time = Settings::modified(&self.profile);
-        if time.is_none() || time == self.settings_time.get() {
-            return;
-        }
-        let mut fresh = Settings::load(&self.profile);
-        fresh.blocked = fresh.blocked.max(self.settings.borrow().blocked);
-        self.settings_time.set(time);
-        let previous = self.settings.replace(fresh);
-        if previous.start_page != self.settings.borrow().start_page {
-            self.update_start_tabs();
-        }
-        self.refresh_appearance();
-        self.bookmarks_changed();
     }
     fn edit_settings(&self, change: impl FnOnce(&mut Settings)) {
         self.refresh_settings();
@@ -646,52 +634,19 @@ impl App {
         self.cast_tick();
         self.panel_tick();
         self.history.borrow_mut().flush_later(&self.profile);
-        if !self.history_error.get()
-            && let Some(error) = history::take_error()
-        {
-            self.history_error.set(true);
-            self.post(Command::Notice(error));
-        }
+        // Also receive replies sent to a sibling that closed in the meantime.
+        self.mailbox.drain(self);
         self.save_session();
         if n.is_multiple_of(2) {
             self.icons.flush(&self.profile);
         }
-        let (sleep, discard) = {
-            let s = self.settings.borrow();
-            (s.sleep_tabs, s.discard_after)
-        };
-        if sleep {
-            for t in self.tab_list() {
-                t.maybe_sleep();
-            }
-            if discard > 0 {
-                self.discard_tabs(std::time::Duration::from_secs(u64::from(discard) * 60));
-            }
-        }
+        self.manage_idle_tabs();
         // Only the counter of blocked requests waits here.
         if self.dirty.get() && n.is_multiple_of(12) {
             self.save();
         }
         if n == 3 || n.is_multiple_of(720) {
             self.update_filters(false);
-        }
-    }
-    fn discard_tabs(&self, after: std::time::Duration) {
-        for (i, t) in self.tab_list().into_iter().enumerate() {
-            if i == self.active.get() || !t.can_discard(after) {
-                continue;
-            }
-            let fresh = Tab::new(t.url.borrow().clone(), false);
-            fresh.title.replace(t.title.borrow().clone());
-            fresh.favicon.adopt(&t.favicon);
-            fresh.pinned.set(t.pinned.get());
-            fresh.muted.set(t.muted.get());
-            fresh.lazy.set(true);
-            fresh.sleeping.set(true);
-            fresh.loading.set(false);
-            self.tabs.borrow_mut()[i] = fresh;
-            t.close();
-            self.redraw();
         }
     }
     fn act(&self, a: Action) {
@@ -706,6 +661,7 @@ impl App {
                 self.refresh_domains();
                 let url = self.closed.borrow_mut().pop_front();
                 if let Some(url) = url {
+                    database::activity::save_closed(&self.profile, &self.closed.borrow());
                     self.open_mode(url, TabFocus::Foreground, false);
                 }
             }
@@ -729,6 +685,15 @@ impl App {
             },
             Home => self.navigate(self.home()),
             Page(name) => self.open_page(name),
+            SlintSite => self.open("https://slint.dev/".into()),
+            ToggleSidebar => {
+                let expand = self.rail_width() < 100.;
+                self.interface
+                    .expand_narrow
+                    .set(expand && self.client().right < self.px(860.));
+                self.edit_settings(|s| s.sidebar = expand);
+                self.reflow_chrome();
+            }
             Bar(i) => self.bar_click(i, TabFocus::Foreground),
             SiteIcon => self.act_site(),
             NewWindow => self.new_window(false),
@@ -761,6 +726,7 @@ impl App {
             UndockInspector => self.undock_inspector(),
             Star => {
                 if let Some(t) = self.current()
+                    && !t.private
                     && navigation::web_url(&t.url.borrow()).is_some()
                     && *t.url.borrow() != HOME
                     && !t.own_page()
@@ -898,6 +864,7 @@ fn shortcut(key: u16, i: usize) -> Option<Action> {
         (true, false, false, VK_U) => ViewSource,
         (false, true, false, VK_P) => PictureInPicture,
         (true, false, true, VK_B) => ToggleBar,
+        (false, true, true, VK_B) if app()?.settings.borrow().vertical_tabs => ToggleSidebar,
         (true, false, true, VK_P) => Vault,
         (true, false, true, VK_K) => Scripts,
         (false, false, false, VK_F12) | (true, false, true, VK_I) => Inspect,
@@ -949,9 +916,7 @@ pub unsafe extern "system" fn norr_entry(
             eprintln!("Windows-meny: {e}");
             std::process::exit(1);
         }
-        let message = format!(
-            "Norr kunde inte starta. Kontrollera att Microsoft Edge WebView2 Runtime är installerat.\n\n{e}"
-        );
+        let message = format!("Norr kunde inte starta.\n\n{e}");
         unsafe {
             MessageBoxW(
                 None,

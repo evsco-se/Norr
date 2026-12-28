@@ -1,0 +1,54 @@
+import { Tokens } from "tokens.slint";
+
+export component Symbol inherits Text {
+    font-family: Tokens.symbols;
+    color: Tokens.ink;
+    font-size: 15px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+export component Mark inherits Path {
+    width: 23px;
+    height: 16px;
+    viewbox-width: 65;
+    viewbox-height: 45;
+    fill: Tokens.accent;
+    commands: "M0 44 L22 5 L31 21 L24 33 L22 29 L13.5 44 Z M19 44 L42 3 L65 44 L50 44 L42 29 L33.5 44 Z";
+}
+
+export struct Tool {
+    left: float, top: float, span: float, glyph: string, label: string,
+    selected: bool, hot: bool, disabled: bool, danger: bool, system: bool,
+}
+export component ToolButton inherits Rectangle {
+    in property <Tool> item;
+    x: item.left * 1px;
+    y: item.top * 1px;
+    width: item.span * 1px;
+    height: 34px;
+    border-radius: Tokens.small;
+    background: item.hot && item.danger ? Tokens.danger :
+        item.hot ? Tokens.hover : item.selected ? Tokens.accent.with-alpha(0.13) : transparent;
+    animate background { duration: Tokens.fade; easing: ease-out; }
+    private property <color> tone: item.disabled ? Tokens.quiet :
+        item.hot && item.danger ? white : item.selected ? Tokens.accent : Tokens.ink;
+    Symbol {
+        x: 0px;
+        text: root.item.glyph;
+        color: root.tone;
+        font-size: root.item.system ? 12px : 15px;
+        width: root.item.label == "" ? parent.width : 31px;
+        height: parent.height;
+    }
+    if item.label != "": Text {
+        x: 28px;
+        width: parent.width - 30px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.item.label;
+        font-size: Tokens.caption;
+        font-weight: 600;
+        color: root.tone;
+    }
+}

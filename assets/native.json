@@ -1,4 +1,6 @@
 {
+  "Flikar": ["Tabs","Tabs","Pestañas","Onglets"],
+  "Sidofält": ["Sidebar","Seitenleiste","Barra lateral","Barre latérale"],
   "Om Norr": ["About Norr", "Über Norr", "Acerca de Norr", "À propos de Norr"],
   "Dra länkar hit eller tryck på stjärnan för att spara bokmärken.": ["Drag links here or select the star to save bookmarks.","Ziehe Links hierher oder klicke auf den Stern, um Lesezeichen zu speichern.","Arrastra enlaces aquí o pulsa la estrella para guardar marcadores.","Faites glisser des liens ici ou cliquez sur l’étoile pour enregistrer des favoris."],
   "Sök med {}": ["Search with {}","Mit {} suchen","Buscar con {}","Rechercher avec {}"],

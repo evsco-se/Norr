@@ -282,8 +282,27 @@ pub(crate) fn read_json<T: DeserializeOwned + Default>(
     if encrypted.is_empty() || encrypted.len() > MAX_FILE {
         return Err(ERROR);
     }
-    let mut data = unprotect(&encrypted).map_err(|_| ERROR)?;
+    decode(&encrypted)
+}
+
+/// SQLite stores these same account-bound DPAPI envelopes, never vault keys.
+pub(crate) fn decode<T: DeserializeOwned>(encrypted: &[u8]) -> Result<T, &'static str> {
+    const ERROR: &str = "Det gick inte att läsa filen med det här Windows-kontot.";
+    if encrypted.is_empty() || encrypted.len() > MAX_FILE {
+        return Err(ERROR);
+    }
+    let mut data = unprotect(encrypted).map_err(|_| ERROR)?;
     serde_json::from_slice(data.bytes()).map_err(|_| ERROR)
+}
+
+pub(crate) fn encode<T: Serialize + ?Sized>(data: &T) -> Result<Vec<u8>, &'static str> {
+    const ERROR: &str = "Det gick inte att spara filen.";
+    let bytes = Zeroizing::new(serde_json::to_vec(data).map_err(|_| ERROR)?);
+    let encrypted = protect(&bytes).map_err(|_| ERROR)?;
+    if encrypted.len() > MAX_FILE {
+        return Err("Filen är för stor.");
+    }
+    Ok(encrypted)
 }
 
 pub(crate) fn write_json<T: Serialize + ?Sized>(
@@ -291,13 +310,8 @@ pub(crate) fn write_json<T: Serialize + ?Sized>(
     name: &str,
     data: &T,
 ) -> Result<(), &'static str> {
-    const ERROR: &str = "Det gick inte att spara filen.";
-    let bytes = Zeroizing::new(serde_json::to_vec(data).map_err(|_| ERROR)?);
-    let encrypted = protect(&bytes).map_err(|_| ERROR)?;
-    if encrypted.len() > MAX_FILE {
-        return Err("Filen är för stor.");
-    }
-    Settings::write_profile_file(dir, name, &encrypted).map_err(|_| ERROR)
+    Settings::write_profile_file(dir, name, &encode(data)?)
+        .map_err(|_| "Det gick inte att spara filen.")
 }
 
 fn load(dir: &Path) -> Result<Vec<Login>, String> {

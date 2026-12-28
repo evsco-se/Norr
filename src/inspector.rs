@@ -231,7 +231,13 @@ impl App {
         let mut area = self.client();
         area.top = self.px(self.top());
         area.right -= self.dock_width();
-        area.left = page_width(area.right, self.scale.get(), self.inspector.width.get());
+        let left = self.px(self.rail_width());
+        area.left = left
+            + page_width(
+                (area.right - left).max(0),
+                self.scale.get(),
+                self.inspector.width.get(),
+            );
         Some(area)
     }
 

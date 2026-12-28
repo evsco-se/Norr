@@ -12,49 +12,49 @@ function pickedCss(by, text) {
       css = '[' + attr + '=' + quote + text + quote + ']';
     }
   }
-  if (!css) toast('Det valda attributet innehåller specialtecken. Ange en annan CSS-väljare.');
+  if (!css) toast(tr('Det valda attributet innehåller specialtecken. Ange en annan CSS-väljare.'));
   return css;
 }
 
 // Build a snippet from a locator. The drawer never executes the preview.
 function codeInspect(insert, pick) {
   const actions = [
-    ['one', 'Läs första', 'eye', 'Första synliga träffen'],
-    ['all', 'Läs alla', 'tabs', 'Upp till 100 träffar'],
-    ['highlight', 'Markera', 'target', 'Rulla fram och markera ett element i några sekunder.'],
-    ['click', 'Klicka', 'bolt', 'Klicka på en unik knapp. Länkar och skicka-knappar är spärrade.'],
-    ['wait', 'Vänta', 'moon', 'Vänta tills elementet syns'],
-    ['fill', 'Fyll i', 'edit', 'Text till ett vanligt text- eller sökfält'],
-    ['select', 'Välj i lista', 'chevronDown', 'Alternativets text eller värde'],
-    ['scroll', 'Rulla till', 'down', 'Rulla tills ett unikt element hamnar mitt på sidan.']
+    ['one', tr('Läs första'), 'eye', tr('Första synliga träffen')],
+    ['all', tr('Läs alla'), 'tabs', tr('Upp till 100 träffar')],
+    ['highlight', tr('Markera'), 'target', tr('Rulla fram och markera ett element i några sekunder.')],
+    ['click', tr('Klicka'), 'bolt', tr('Klicka på en unik knapp. Länkar och skicka-knappar är spärrade.')],
+    ['wait', tr('Vänta'), 'moon', tr('Vänta tills elementet syns')],
+    ['fill', tr('Fyll i'), 'edit', tr('Text till ett vanligt text- eller sökfält')],
+    ['select', tr('Välj i lista'), 'chevronDown', tr('Alternativets text eller värde')],
+    ['scroll', tr('Rulla till'), 'down', tr('Rulla tills ett unikt element hamnar mitt på sidan.')]
   ];
   let method = 'one';
   let source = '';
-  const pickButton = btn([icon('target', 15), 'Välj på sidan'], () => pick());
+  const pickButton = btn([icon('target', 15), tr('Välj på sidan')], () => pick());
   pickButton.dataset.inspect = 'pick';
   const selector = h('input', {type: 'text', maxlength: 512, autocomplete: 'off', spellcheck: 'false',
-    placeholder: '#visa-mer, h1, .pris', 'aria-label': 'CSS-väljare', onInput: preview});
-  const methods = h('div', {class: 'inspect-methods', role: 'group', 'aria-label': 'Åtgärd'},
+    placeholder: '#visa-mer, h1, .pris', 'aria-label': tr('CSS-väljare'), onInput: preview});
+  const methods = h('div', {class: 'inspect-methods', role: 'group', 'aria-label': tr('Åtgärd')},
     actions.map(([op, title, symbol, hint]) => {
       const button = btn([icon(symbol, 14), title], () => choose(op), 'inspect-method');
       button.dataset.method = op;
       button.title = hint;
       return button;
     }));
-  const prop = h('select', {'aria-label': 'Vad ska läsas?', onChange: preview},
-    [['', 'Alla egenskaper'], ['text', 'Text'], ['href', 'Länkadress'], ['id', 'ID'], ['tag', 'Taggnamn']]
+  const prop = h('select', {'aria-label': tr('Vad ska läsas?'), onChange: preview},
+    [['', tr('Alla egenskaper')], ['text', tr('Text')], ['href', tr('Länkadress')], ['id', 'ID'], ['tag', tr('Taggnamn')]]
       .map(([value, name]) => h('option', {value}, name)));
   const timeout = h('input', {type: 'number', min: 0, max: 120000, step: 1, value: '5000',
-    'aria-label': 'Väntetid i millisekunder', onInput: preview});
+    'aria-label': tr('Väntetid i millisekunder'), onInput: preview});
   const values = {
-    fill: h('input', {maxlength: 2000, autocomplete: 'off', placeholder: 'Text att fylla i. Lämna tomt för att rensa.',
-      'aria-label': 'Text att fylla i', onInput: preview}),
-    select: h('input', {maxlength: 256, autocomplete: 'off', placeholder: 'Alternativets text eller värde',
-      'aria-label': 'Alternativets text eller värde', onInput: preview})
+    fill: h('input', {maxlength: 2000, autocomplete: 'off', placeholder: tr('Text att fylla i. Lämna tomt för att rensa.'),
+      'aria-label': tr('Text att fylla i'), onInput: preview}),
+    select: h('input', {maxlength: 256, autocomplete: 'off', placeholder: tr('Alternativets text eller värde'),
+      'aria-label': tr('Alternativets text eller värde'), onInput: preview})
   };
   const options = h('div', {class: 'inspect-options row'});
-  const code = h('code', {'aria-label': 'Förhandsvisning av kod', dir: 'ltr'});
-  const add = btn([icon('plus', 14), 'Infoga'], () => { if (source) insert(source); }, 'btn primary');
+  const code = h('code', {'aria-label': tr('Förhandsvisning av kod'), dir: 'ltr'});
+  const add = btn([icon('plus', 14), tr('Infoga')], () => { if (source) insert(source); }, 'btn primary');
   add.dataset.inspect = 'insert';
   const node = h('div', {class: 'code-inspect'},
     h('style', {}, `
@@ -87,6 +87,11 @@ function codeInspect(insert, pick) {
       .code-inspect .fn { color: #8ed3ff }
       .code-inspect .string { color: #a4e7c6 }
       .code-inspect .number { color: #ffc98f; display: inline; font: inherit; letter-spacing: inherit }
+      /* Leave room for longer localized action names. */
+      .code-inspect:not(:lang(sv)) .inspect-method { height: auto; min-height: 27px; white-space: normal }
+      @container (max-width: 470px) {
+        .code-inspect:is(:lang(de), :lang(es), :lang(fr)) .inspect-methods { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+      }
       @container (max-width: 368px) {
         .code-inspect .inspect-method svg { display: none }
         .code-inspect .inspect-options { flex-wrap: wrap }
@@ -119,19 +124,19 @@ function codeInspect(insert, pick) {
       code.className = 'hint';
       code.textContent = message;
     };
-    if (!css) return notice('Välj ett element på sidan eller ange en CSS-väljare.');
+    if (!css) return notice(tr('Välj ett element på sidan eller ange en CSS-väljare.'));
     try {
       document.createDocumentFragment().querySelector(css);
     } catch {
-      return notice('Kontrollera CSS-väljaren.');
+      return notice(tr('Kontrollera CSS-väljaren.'));
     }
     const args = [JSON.stringify(css)];
     if (method === 'wait') {
-      if (!timeout.value || !timeout.validity.valid) return notice('Ange 0–120 000 ms i hela tal.');
+      if (!timeout.value || !timeout.validity.valid) return notice(tr('Ange 0–120 000 ms i hela tal.'));
       args.push(String(timeout.valueAsNumber));
     } else if (method === 'fill' || method === 'select') {
       const value = values[method].value;
-      if (method === 'select' && !value.trim()) return notice('Välj vilket alternativ som ska användas.');
+      if (method === 'select' && !value.trim()) return notice(tr('Välj vilket alternativ som ska användas.'));
       args.push(JSON.stringify(value));
     }
     const call = 'await page.' + method + '(' + args.join(', ') + ')';

@@ -88,6 +88,22 @@ function flag(title, hint, key) {
   control.dataset.key = key;
   return control;
 }
+function accentOption() {
+  const title = tr('Accentfärg');
+  const current = config.values.accent.toLowerCase();
+  const samples = ['#ad9aff', '#7eb7ff', '#58ccbb', '#f4ad76', '#ee87ad'];
+  const palette = h('div', {class:'swatches', role:'group', 'aria-label':title});
+  for (const color of samples) {
+    const swatch = h('button', {type:'button', 'aria-label':color,
+      'aria-pressed':String(color === current), onClick:() => set('accent',color)});
+    swatch.style.backgroundColor = color;
+    palette.append(swatch);
+  }
+  const custom = h('input', {type:'color', value:current, title, 'aria-label':title, 'data-key':'accent',
+      onChange:() => set('accent',custom.value)});
+  palette.append(custom);
+  return option(title,tr('Anpassas för kontrast i ljust och mörkt läge.'),palette);
+}
 function textOption(title, hint, key, placeholder) {
   const input = h('input', {type: 'text', value: config.values[key], placeholder, spellcheck: 'false',
     autocomplete: 'off', 'aria-label': title, onChange: () => set(key, input.value.trim())});
@@ -257,6 +273,10 @@ function renderSettings() {
     ...group('utseende', tr('Utseende'),
       choice(tr('Tema i Norr'), tr('Ändrar färgerna i menyer, verktygsfält och på Norrs egna sidor.'), 'ui_theme',
         [['dark', tr('Mörkt')], ['light', tr('Ljust')]]),
+      accentOption(),
+      flag(tr('Lodräta flikar'), null, 'vertical_tabs'),
+      v.vertical_tabs && flag(tr('Visa fliknamn i sidofältet'), shortcutText('Alt+Skift+B'), 'sidebar'),
+      v.vertical_tabs && flag(tr('Genomskinliga ytor i sidofältet'), null, 'translucency'),
       choice(tr('Språk i Norr'), null, 'language',
         [['sv', 'Svenska'], ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'], ['fr', 'Français']]),
       flag(tr('Visa bokmärkesfältet'), shortcutText('Ctrl+Skift+B'), 'bookmark_bar'),
@@ -270,9 +290,10 @@ function renderSettings() {
         btn(tr('Öppna'), () => { location.href = '/skydd'; })),
       flag(tr('Godkänn alla cookies automatiskt'), tr('Klickar på knappen åt dig. Webbplatser kan då använda cookies för statistik och marknadsföring.'), 'auto_accept_cookies')),
     ...group('prestanda', tr('Prestanda'),
-      flag(tr('Låt inaktiva flikar vila'), tr('Vilande flikar använder ingen processor och mindre minne. Flikar som spelar ljud eller castar vilar inte.'), 'sleep_tabs'),
+      flag(tr('Låt inaktiva flikar vila'), tr('Norr håller flikar vakna när det upptäcker uppspelning, samtal eller ändrade formulär.'), 'sleep_tabs'),
       choice(tr('Vila efter'), null, 'sleep_after', [[30, tr('30 sekunder')], [60, tr('1 minut')], [300, tr('5 minuter')], [900, tr('15 minuter')]]),
-      choice(tr('Frigör allt minne efter'), tr('Fliken läses in på nytt när du går tillbaka. Text i formulär som inte har skickats försvinner.'), 'discard_after',
+      flag(tr('Frigör minne vid minnesbrist'), tr('När Windows har ont om minne kan Norr ladda ur vilande flikar efter 30 sekunders inaktivitet. Inkognitoflikar undantas.'), 'discard_pressure'),
+      choice(tr('Ladda ur flikar efter'), tr('Den här timern är separat från minnesbrist. Sidan laddas om när du återvänder.'), 'discard_after',
         [[0, tr('Aldrig')], [15, tr('15 minuter')], [30, tr('30 minuter')], [60, tr('1 timme')], [120, tr('2 timmar')], [240, tr('4 timmar')]])),
     ...group('hamtningar', tr('Hämtningar'),
       option(tr('Mapp'), v.download_dir || tr('Windows vanliga hämtningsmapp'),
@@ -623,6 +644,7 @@ function receivePage(event) {
   }
   if (data?.event === 'settings') {
     config = data;
+    if (/^#[0-9a-f]{6}$/i.test(data.tint)) document.documentElement.style.setProperty('--accent', data.tint);
     if (onSettings && ['settings', 'protection'].includes(currentScreen)) onSettings();
     else if (['settings', 'protection'].includes(currentScreen)) renderScreen();
     return;

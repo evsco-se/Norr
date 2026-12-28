@@ -2,6 +2,10 @@
 mod filters;
 
 fn main() {
+    let ui = slint_build::CompilerConfiguration::new()
+        .with_style("fluent".into())
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
+    slint_build::compile_with_config("ui/browser.slint", ui).expect("Compile Norr's interface");
     println!("cargo:rerun-if-changed=filters/compile.rs");
     println!("cargo:rerun-if-changed=assets/norr.ico");
     println!("cargo:rerun-if-changed=assets/norr.rc");

@@ -103,7 +103,7 @@ fn managed_target(path: &Path, id: &HSTRING) -> Result<Option<PathBuf>> {
             .cast::<IPersistFile>()?
             .Load(&HSTRING::from(path), STGM_READ)?;
         let store: IPropertyStore = shortcut.cast()?;
-        if store.GetValue(&PKEY_AppUserModel_ID)?.to_string() != id.to_string()
+        if store.GetValue(&PKEY_AppUserModel_ID)?.to_string() != *id
             || shortcut.GetHotkey()? != 0
             || shortcut.GetShowCmd()? != windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
             || shortcut.cast::<IShellLinkDataList>()?.GetFlags()? & SLDF_RUNAS_USER.0 as u32 != 0

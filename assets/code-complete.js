@@ -64,7 +64,7 @@ function codeComplete(editor, layer) {
     }
     .code-suggest-ruler { visibility: hidden; position: fixed; top: 0; left: 0; white-space: pre }
   `);
-  const list = h('div', {id: 'code-options', role: 'listbox', 'aria-label': 'Kodförslag'});
+  const list = h('div', {id: 'code-options', role: 'listbox', 'aria-label': tr('Kodförslag')});
   const hint = h('div', {class: 'hint'});
   const popup = h('div', {class: 'code-suggest', hidden: true}, list, hint);
   const ruler = h('span', {class: 'code-suggest-ruler', 'aria-hidden': 'true'});
@@ -110,7 +110,7 @@ function codeComplete(editor, layer) {
     list.children[active].setAttribute('aria-selected', false);
     list.children[i].setAttribute('aria-selected', true);
     editor.setAttribute('aria-activedescendant', list.children[i].id);
-    hint.textContent = options[i][3];
+    hint.textContent = tr(options[i][3]);
     place();
   }
   function suggest(manual) {
@@ -144,7 +144,7 @@ function codeComplete(editor, layer) {
     current = {scope, pos, left, options, active: 0, row: before.split('\n').length - 1, column};
     const base = scope ? scope + '.' : '';
     list.replaceChildren(...options.map(([key, signature, , description], i) =>
-      h('div', {id: 'code-option-' + i, role: 'option', title: description},
+      h('div', {id: 'code-option-' + i, role: 'option', title: tr(description)},
         icon(signature === '.' ? 'folder' : 'code', 14),
         h('span', {class: 'truncate'}, base, h('b', {}, key.slice(0, prefix.length)),
           key.slice(prefix.length), h('span', {}, signature)))));

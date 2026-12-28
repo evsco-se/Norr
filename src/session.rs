@@ -3,7 +3,25 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "session.dpapi";
+/// Session restore and undo accept web documents, including source views,
+/// but never credentials, internal start pages or local file paths.
+pub(crate) fn restorable(url: &str) -> bool {
+    if url == HOME || url.len() > 16_384 {
+        return false;
+    }
+    let raw = match url.strip_prefix("view-source:") {
+        Some(inner) if web::source::valid(url) => inner,
+        _ => url,
+    };
+    navigation::web_url(raw).is_some_and(|page| {
+        !page.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "password" | "passwd" | "pwd" | "access_token" | "refresh_token"
+            )
+        })
+    })
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -26,32 +44,13 @@ pub struct Saver {
     last: RefCell<Session>,
 }
 
-impl Session {
-    fn load(dir: &std::path::Path) -> Self {
-        let mut session: Self = vault::read_json(dir, FILE).unwrap_or_default();
-        session.tabs.retain(|t| {
-            t.url.len() <= 16_384
-                && (navigation::web_url(&t.url).is_some() || web::source::valid(&t.url))
-        });
-        session.tabs.truncate(300);
-        session
-    }
-}
-
 // Put restored pins after the existing pins. Non-pinned tabs keep their
 // relative order, including any tabs already open in this window.
 fn append_sleeping(current: &mut Vec<Rc<Tab>>, entries: Vec<Saved>) {
     current.reserve(entries.len());
     let mut pinned = Vec::new();
     for saved in entries {
-        let t = Tab::new(saved.url, false);
-        if !saved.title.is_empty() {
-            t.title.replace(saved.title);
-        }
-        t.pinned.set(saved.pinned);
-        t.lazy.set(true);
-        t.sleeping.set(true);
-        t.loading.set(false);
+        let t = Tab::dormant(saved.url, saved.title, false, saved.pinned);
         if saved.pinned {
             pinned.push(t);
         } else {
@@ -104,14 +103,28 @@ impl App {
         }
     }
 
-    pub(super) fn start_session(&self, start: Option<String>, alone: bool) {
+    pub(super) fn start_session(
+        &self,
+        start: Option<String>,
+        alone: bool,
+    ) -> windows::core::Result<()> {
         self.ensure_session_writer();
         let first = self.session.lock.borrow().is_some();
-        let old = if first && !alone {
-            Session::load(&self.profile)
-        } else {
-            Session::default()
-        };
+        let mut old = Session::default();
+        if first {
+            let (mut saved, mut closed) = database::activity::session(&self.profile)?;
+            let rules = self.domains.borrow();
+            closed.retain(|url| restorable(url) && !rules.matches(url));
+            closed.truncate(15);
+            self.closed.replace(closed);
+            if !alone {
+                saved
+                    .tabs
+                    .retain(|t| restorable(&t.url) && !rules.matches(&t.url));
+                saved.tabs.truncate(300);
+                old = saved;
+            }
+        }
         let restore = self.settings.borrow().startup == "restore" && !old.tabs.is_empty();
         if restore {
             if let Some(url) = start {
@@ -122,7 +135,7 @@ impl App {
             } else {
                 self.restore_tabs(old);
             }
-            return;
+            return Ok(());
         }
         // Pinned tabs always come back.
         let (mut pinned, rest): (Vec<_>, Vec<_>) = old.tabs.into_iter().partition(|t| t.pinned);
@@ -148,17 +161,20 @@ impl App {
             Some(StartupTab::Pin(index)) => self.select(index),
             Some(StartupTab::Open(url)) => self.open_mode(url, TabFocus::Foreground, false),
         }
-        // add_tab inserts background tabs immediately after the active tab
-        // or the last pin. Insert back to front to preserve the user's order.
-        for page in pages.rev() {
-            match page {
-                StartupTab::Pin(index) => {
-                    let pin = self.tabs.borrow()[index].clone();
-                    pin.awaken();
+        // Unlike a click that keeps an opener alive, configured pages have
+        // no controller to bind. Keep them dormant until first selection.
+        for page in pages {
+            if let StartupTab::Open(url) = page {
+                let private = self.requires_private(&url);
+                if private && !self.tabs.borrow().iter().any(|t| t.private) {
+                    self.private_shield.borrow_mut().exceptions =
+                        self.settings.borrow().exceptions.clone();
                 }
-                StartupTab::Open(url) => self.open_mode(url, TabFocus::Background, false),
+                let tab = Tab::dormant(url, String::new(), private, false);
+                self.tabs.borrow_mut().push(tab);
             }
         }
+        Ok(())
     }
 
     fn add_sleeping(&self, tabs: Vec<Saved>) {
@@ -197,7 +213,12 @@ impl App {
         if self.session.lock.borrow().is_none() {
             return;
         }
-        let mut now = Session::default();
+        // Most timer ticks see an unchanged session. Compare against borrowed
+        // strings first and only allocate a snapshot on the first change.
+        let last = self.session.last.borrow();
+        let mut updated = None;
+        let mut count = 0;
+        let mut selected = 0;
         // Check the rules file once per snapshot, only if there are external tabs.
         let mut domains = None;
         // A detached window is part of the same session. Persist one
@@ -222,7 +243,11 @@ impl App {
         {
             for (i, t) in window.tabs.borrow().iter().enumerate() {
                 let url = t.url.borrow();
-                if t.private || *url == HOME || url.len() > 16_384 {
+                if t.private || *url == HOME {
+                    continue;
+                }
+                let same_url = last.tabs.get(count).filter(|old| old.url == *url);
+                if same_url.is_none() && !restorable(&url) {
                     continue;
                 }
                 if !url.starts_with(HOME) {
@@ -235,18 +260,31 @@ impl App {
                     }
                 }
                 if active == Some(window.hwnd) && i <= window.active.get() {
-                    now.active = now.tabs.len();
+                    selected = count;
                 }
-                now.tabs.push(Saved {
-                    url: url.clone(),
-                    title: t.title.borrow().clone(),
-                    pinned: t.pinned.get(),
-                });
+                let title = t.title.borrow();
+                let pinned = t.pinned.get();
+                if updated.is_some()
+                    || !same_url.is_some_and(|old| old.title == *title && old.pinned == pinned)
+                {
+                    let tabs = updated.get_or_insert_with(|| last.tabs[..count].to_vec());
+                    tabs.push(Saved {
+                        url: url.clone(),
+                        title: title.clone(),
+                        pinned,
+                    });
+                }
+                count += 1;
             }
         }
-        if *self.session.last.borrow() == now {
+        if updated.is_none() && last.tabs.len() == count && last.active == selected {
             return;
         }
+        let now = Session {
+            active: selected,
+            tabs: updated.unwrap_or_else(|| last.tabs[..count].to_vec()),
+        };
+        drop(last);
         // Keep what can still be restored until there is something newer.
         if now.tabs.is_empty()
             && self
@@ -258,20 +296,30 @@ impl App {
             return;
         }
         self.session.last.replace(now.clone());
-        let dir = self.profile.clone();
-        disk::queue(move || {
-            let _ = vault::write_json(&dir, FILE, &now);
-        });
+        database::activity::update_session(&self.profile, now);
     }
 
     pub(super) fn forget_session(&self) {
         self.previous.take();
         self.session.last.replace(Session::default());
-        let file = self.profile.join(FILE);
-        disk::queue(move || {
-            let _ = std::fs::remove_file(file);
-        });
+        database::activity::forget_session(&self.profile);
     }
+}
+
+#[test]
+fn session_and_undo_reject_credentials_and_untrusted_schemes() {
+    for url in [
+        HOME,
+        "https://user:pass@example.org/",
+        "https://example.org/?PaSsWoRd=test",
+        "view-source:https://example.org/?access_token=test",
+        "javascript:alert(1)",
+        "file:///C:/test",
+    ] {
+        assert!(!restorable(url));
+    }
+    assert!(restorable("https://example.org/docs"));
+    assert!(restorable("view-source:https://example.org/docs"));
 }
 
 #[test]

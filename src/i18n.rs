@@ -5,11 +5,12 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::{
     LazyLock, OnceLock,
-    atomic::{AtomicU8, Ordering::Relaxed},
+    atomic::{AtomicU8, AtomicU32, Ordering::Relaxed},
 };
 
 pub const LANGUAGES: [&str; 5] = ["sv", "en", "de", "es", "fr"];
 static STYLE: AtomicU8 = AtomicU8::new(0);
+static TINT: AtomicU32 = AtomicU32::new(0xad9aff);
 const LIGHT: u8 = 8;
 type Dictionary = HashMap<String, [String; 4]>;
 static NATIVE: LazyLock<Dictionary> = LazyLock::new(|| {
@@ -24,7 +25,9 @@ static NATIVE: LazyLock<Dictionary> = LazyLock::new(|| {
 pub fn set(s: &Settings) -> bool {
     let n = LANGUAGES.iter().position(|v| *v == s.language).unwrap_or(0) as u8;
     let new = n | if s.ui_theme == "light" { LIGHT } else { 0 };
-    STYLE.swap(new, Relaxed) != new
+    let accent = interface::accent(&s.accent, new & LIGHT != 0);
+    let changed = TINT.swap(accent, Relaxed) != accent;
+    STYLE.swap(new, Relaxed) != new || changed
 }
 pub fn light() -> bool {
     STYLE.load(Relaxed) & LIGHT != 0
@@ -40,6 +43,9 @@ pub fn tr(s: &str) -> &str {
     NATIVE.get(s).map_or(s, |words| words[lang - 1].as_str())
 }
 pub fn palette(rgb: u32) -> u32 {
+    if rgb == chrome::ACCENT {
+        return TINT.load(Relaxed);
+    }
     if !light() {
         return rgb;
     }
@@ -47,7 +53,6 @@ pub fn palette(rgb: u32) -> u32 {
         0x171821 => 0xf1eff9,
         0x252733 | 0x20222d => 0xfcfbff,
         0x171923 => 0xeeedf5,
-        0xc3acff => 0x6441ad,
         0x8fe6d7 => 0x07675f,
         0xf2f1fc | 0xe5e4f2 => 0x202235,
         0xbfbfce => 0x515368,
@@ -71,6 +76,9 @@ const MENUS: &str = include_str!("../assets/menus-i18n.json");
 const PAGES: &str = include_str!("../assets/pages-i18n.json");
 const START: &str = include_str!("../assets/start-i18n.json");
 const STUDIO: &str = include_str!("../assets/studio-i18n.json");
+const BLOCKS: &str = include_str!("../assets/blocks-i18n.json");
+const FUNCTIONS: &str = include_str!("../assets/functions-i18n.json");
+const HELP: &str = include_str!("../assets/help-i18n.json");
 const CHAT: &str = include_str!("../assets/chat-i18n.json");
 
 // Never insert profile or site content into executable HTML. These are
@@ -81,7 +89,7 @@ pub fn document(template: &str, screen: Screen) -> String {
     let strings = match screen {
         Screen::Start => START.to_owned(),
         Screen::Page => [MENUS, PAGES].join(","),
-        Screen::Panel => [MENUS, STUDIO, CHAT].join(","),
+        Screen::Panel => [MENUS, STUDIO, CHAT, BLOCKS, FUNCTIONS, HELP].join(","),
     };
     let js = include_str!("../assets/interface.js")
         .replace("/*NORR_STRINGS*/", &strings.replace('<', "\\u003c"));
@@ -122,6 +130,7 @@ impl App {
         }
         let data = HSTRING::from(
             serde_json::json!({"event":"norrAppearance","language":LANGUAGES[language()],
+            "accent": format!("#{:06x}", palette(chrome::ACCENT)),
             "ui_theme": if light() {"light"} else {"dark"}})
             .to_string(),
         );
@@ -160,6 +169,9 @@ mod tests {
             MENUS,
             STUDIO,
             CHAT,
+            BLOCKS,
+            FUNCTIONS,
+            HELP,
             include_str!("../assets/native.json"),
             include_str!("../assets/errors-i18n.json"),
         ] {

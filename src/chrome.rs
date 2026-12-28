@@ -21,7 +21,7 @@ pub const PIN_WIDTH: f32 = 42.;
 pub const INSPECTOR_BAR: f32 = 34.;
 pub const DIVIDER: f32 = 6.;
 pub const FIELD: u32 = 0x171923;
-const BAR: u32 = 0x252733;
+const BAR: u32 = 0x20222d;
 const TOP: u32 = 0x171821;
 pub const ACCENT: u32 = 0xc3acff;
 pub const PRIVATE: u32 = 0x8fe6d7;
@@ -67,6 +67,8 @@ pub enum Action {
     Print,
     Fullscreen,
     NewWindow,
+    ToggleSidebar,
+    SlintSite,
     ToggleBar,
     ViewSource,
     PictureInPicture,
@@ -117,7 +119,7 @@ impl StripAnimation {
     fn tab(&self, i: usize, x: f32, width: f32) -> (f32, f32) {
         if let Some((old, removed)) = self.removal {
             let from = if i < removed { i } else { i + 1 };
-            if from < old.pins || (old.first..old.end).contains(&from) {
+            if old.shown_pins().contains(&from) || (old.first..old.end).contains(&from) {
                 return (
                     self.interpolate(old.tab_x(from), x),
                     self.interpolate(old.tab_width(from), width),
@@ -132,17 +134,27 @@ impl StripAnimation {
 pub struct Layout {
     pub w: f32,
     pins: usize,
+    first_pin: usize,
+    pin_count: usize,
     first: usize,
     end: usize,
     tab_w: f32,
     add_x: f32,
 }
 impl Layout {
-    /// Pinned tabs come first and are always visible.
+    /// Reserve room for the active tab, new-tab button and window controls
+    /// even if a large restored session has more pins than fit on screen.
     pub fn new(w: f32, pins: usize, count: usize, active: usize) -> Self {
-        let pinned = pins as f32 * PIN_WIDTH;
-        let room = (w - 248. - pinned).max(95.);
         let normal = count.saturating_sub(pins);
+        let reserve = if normal > 0 { 118. } else { 0. };
+        let pin_count = pins.min(((w - 248. - reserve) / PIN_WIDTH).floor().max(1.) as usize);
+        let first_pin = if active < pins {
+            (active + 1).saturating_sub(pin_count)
+        } else {
+            0
+        };
+        let pinned = pin_count as f32 * PIN_WIDTH;
+        let room = (w - 248. - pinned).max(95.);
         let visible = normal.min((room / 118.).max(1.) as usize);
         let first = pins
             + active
@@ -152,45 +164,81 @@ impl Layout {
         Self {
             w,
             pins,
+            first_pin,
+            pin_count,
             first,
             end: first + visible,
             tab_w,
             add_x: 30. + pinned + visible as f32 * tab_w,
         }
     }
+    fn shown_pins(&self) -> std::ops::Range<usize> {
+        self.first_pin..self.first_pin + self.pin_count
+    }
     /// The visible tabs with their left edge and width.
     pub fn tabs(&self) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
-        (0..self.pins)
+        self.shown_pins()
             .chain(self.first..self.end)
             .map(|i| (i, self.tab_x(i), self.tab_width(i)))
     }
     /// Only snapshot the two runs that the painter will actually draw.
     pub fn visible<'a, T>(&self, tabs: &'a [T]) -> impl Iterator<Item = &'a T> {
-        tabs[..self.pins].iter().chain(&tabs[self.first..self.end])
+        tabs[self.shown_pins()]
+            .iter()
+            .chain(&tabs[self.first..self.end])
     }
     fn tab_width(&self, i: usize) -> f32 {
         if i < self.pins { PIN_WIDTH } else { self.tab_w }
     }
     /// Where a dragged tab, or a new one, would be placed.
     pub fn slot(&self, x: f32) -> usize {
-        self.tabs()
-            .find(|(_, left, width)| x < left + width / 2.)
-            .map_or(self.end.max(self.pins), |(i, _, _)| i)
+        let mut next = 0;
+        for (i, left, width) in self.tabs() {
+            if x < left + width / 2. {
+                return i;
+            }
+            next = i + 1;
+        }
+        next
+    }
+    pub fn drop_slot(&self, x: f32) -> Option<usize> {
+        (0. ..self.w - 178.).contains(&x).then(|| self.slot(x))
     }
     pub fn slot_x(&self, slot: usize) -> f32 {
         self.tabs()
             .find(|(i, _, _)| *i == slot)
             .map_or(self.add_x - 20., |(_, x, _)| x)
     }
+    pub fn field(&self) -> (f32, f32) {
+        (152., self.w - 342.)
+    }
     pub fn edit(&self, private: bool) -> (f32, f32, f32, f32) {
-        let badge = if private { 90. } else { 0. };
-        (195., 59., (self.w - 428. - badge).max(20.), 21.)
+        let (left, width) = self.field();
+        let badge = if private && width > 245. { 90. } else { 0. };
+        (left + 43., 59., (width - 86. - badge).max(20.), 21.)
     }
     fn tab_x(&self, i: usize) -> f32 {
         if i < self.pins {
-            return 10. + i as f32 * PIN_WIDTH;
+            return 10. + (i - self.first_pin) as f32 * PIN_WIDTH;
         }
-        10. + self.pins as f32 * PIN_WIDTH + (i - self.first) as f32 * self.tab_w
+        10. + self.pin_count as f32 * PIN_WIDTH + (i - self.first) as f32 * self.tab_w
+    }
+    /// Centers and half-widths shared by the horizontal toolbar and hit testing.
+    pub fn controls(&self) -> [(Action, f32, f32); 10] {
+        use Action::*;
+        let w = self.w;
+        [
+            (Back, 25., 17.),
+            (Forward, 60., 17.),
+            (Reload, 95., 17.),
+            (Home, 130., 17.),
+            (SiteIcon, 173., 19.),
+            (Star, w - 211., 17.),
+            (Shield, w - 152., 29.),
+            (Bookmarks, w - 97., 17.),
+            (Downloads, w - 61., 17.),
+            (Menu, w - 25., 17.),
+        ]
     }
     pub fn hit(&self, x: f32, y: f32) -> Action {
         use Action::*;
@@ -228,25 +276,10 @@ impl Layout {
             return Caption;
         }
         if (y - 68.).abs() <= 18. {
-            for (cx, a) in [
-                (25., Back),
-                (60., Forward),
-                (95., Reload),
-                (130., Home),
-                (w - 211., Star),
-                (w - 97., Bookmarks),
-                (w - 61., Downloads),
-                (w - 25., Menu),
-            ] {
-                if (x - cx).abs() < 17. {
+            for (a, cx, half_width) in self.controls() {
+                if (x - cx).abs() < half_width {
                     return a;
                 }
-            }
-            if (x - (w - 152.)).abs() < 29. {
-                return Shield;
-            }
-            if (154.0..192.).contains(&x) {
-                return SiteIcon;
             }
             if x >= 152. && x <= w - 190. {
                 return Address;
@@ -265,30 +298,17 @@ pub struct TabLabel {
     pub audio: bool,
     pub muted: bool,
 }
-pub struct View {
-    pub bar: Option<Vec<BarSlot>>,
-    /// Where a dragged tab or link would land: position, and in the bar or not.
-    pub drop: Option<(f32, bool)>,
+pub struct StripView {
+    pub insertion: Option<f32>,
     pub animation: Option<StripAnimation>,
     pub floating: Option<bool>,
-    /// Norr's own pages and the source viewer can't be bookmarked.
-    pub own_page: bool,
     /// In Layout::tabs order. The active index and actions use absolute indices.
     pub labels: Vec<TabLabel>,
     pub active: usize,
-    pub active_home: bool,
     pub active_private: bool,
     pub hover: Action,
     pub panel: Action,
     pub maximized: bool,
-    pub focused: bool,
-    pub bookmarked: bool,
-    pub protected: bool,
-    pub blocked: u32,
-    pub loading: bool,
-    pub back: bool,
-    pub forward: bool,
-    pub http: bool,
 }
 
 fn color(v: u32) -> D2D1_COLOR_F {
@@ -602,8 +622,8 @@ impl Painter {
             false,
         );
     }
-    fn bookmarks_bar(&self, bar: &[BarSlot], hover: Action, scale: f32) {
-        let y = HEIGHT + BAR_HEIGHT / 2. - 2.;
+    pub fn bookmarks_bar(&self, bar: &[BarSlot], hover: Action, scale: f32, top: f32) {
+        let y = top + BAR_HEIGHT / 2. - 2.;
         for (i, slot) in bar.iter().enumerate() {
             if slot.kind == BarKind::Hint {
                 self.label(&slot.text, rect(slot.x, y - 14., slot.w, 28.), MUTED);
@@ -657,7 +677,14 @@ impl Painter {
         unsafe { self.dc.EndDraw(None, None) }
     }
 
-    pub fn paint(&self, hdc: HDC, bounds: RECT, scale: f32, l: &Layout, v: &View) -> Result<()> {
+    pub fn tab_strip(
+        &self,
+        hdc: HDC,
+        bounds: RECT,
+        scale: f32,
+        l: &Layout,
+        v: &StripView,
+    ) -> Result<()> {
         use Action::*;
         let w = l.w;
         let h = v.hover;
@@ -667,17 +694,6 @@ impl Painter {
             self.dc.BeginDraw();
             self.dc.Clear(Some(&color(TOP)));
         }
-        let bar_height = if v.bar.is_some() { BAR_HEIGHT } else { 0. };
-        self.fill(
-            rect(
-                0.,
-                TAB_ROW_HEIGHT,
-                w,
-                HEIGHT + bar_height - TAB_ROW_HEIGHT + 1.,
-            ),
-            0.,
-            BAR,
-        );
         for ((i, x, tw), tab) in l.tabs().zip(&v.labels) {
             let (x, tw) = v.animation.map_or((x, tw), |a| a.tab(i, x, tw));
             let pinned = i < l.pins;
@@ -827,126 +843,6 @@ impl Painter {
             }
             self.glyph(g, x, 21., TEXT, true);
         }
-        let private = v.active_private;
-        if v.focused || private {
-            self.fill(
-                rect(151., 49., w - 340., 38.),
-                19.,
-                if private { PRIVATE } else { ACCENT },
-            )
-        }
-        self.fill(rect(152.5, 50.5, w - 343., 35.), 17.5, FIELD);
-        if private {
-            let badge = rect(w - 316., 56., 80., 24.);
-            self.fill(badge, 12., 0x204342);
-            self.text(crate::i18n::tr("Inkognito"), &self.small, badge, PRIVATE);
-        }
-        if h == SiteIcon {
-            self.fill(rect(158., 54., 32., 28.), 14., HOVER);
-        }
-        if v.own_page {
-            self.logo(174., 68.)
-        } else if v.active_home {
-            self.glyph("\u{e721}", 174., 68., MUTED, false)
-        } else if v.http {
-            self.glyph("\u{e7ba}", 174., 68., 0xf7bb8d, false)
-        } else {
-            self.glyph("\u{e774}", 174., 68., MUTED, false)
-        }
-        for (x, a, g, enabled) in [
-            (25., Back, "\u{e72b}", v.back),
-            (60., Forward, "\u{e72a}", v.forward),
-            (
-                95.,
-                Reload,
-                if v.loading { "\u{e711}" } else { "\u{e72c}" },
-                true,
-            ),
-            (130., Home, "\u{e80f}", true),
-            (
-                w - 211.,
-                Star,
-                if v.bookmarked { "\u{e735}" } else { "\u{e734}" },
-                !v.active_home && !v.own_page,
-            ),
-            (w - 97., Bookmarks, "\u{e8a4}", true),
-            (w - 61., Downloads, "\u{e896}", true),
-            (w - 25., Menu, "\u{e712}", true),
-        ] {
-            if enabled && (h == a || v.panel == a) {
-                self.fill(
-                    rect(x - 15., 53., 30., 30.),
-                    if a == Star { 15. } else { 7. },
-                    HOVER,
-                )
-            }
-            self.glyph(
-                g,
-                x,
-                68.,
-                if !enabled {
-                    FAINT
-                } else if v.panel == a || (a == Star && v.bookmarked) {
-                    ACCENT
-                } else {
-                    TEXT
-                },
-                false,
-            );
-        }
-        let x = w - 152.;
-        let c = if v.protected { ACCENT } else { MUTED };
-        self.fill(
-            rect(x - 28., 52., 56., 32.),
-            10.,
-            if h == Shield || v.panel == Shield {
-                0x49405e
-            } else if v.protected {
-                0x39324f
-            } else {
-                HOVER
-            },
-        );
-        let _ = self.path(
-            x - 19.,
-            59.,
-            1.,
-            &[
-                (8., 0.),
-                (15.5, 3.),
-                (15., 10.),
-                (13., 14.),
-                (8., 18.),
-                (3., 14.),
-                (1., 10.),
-                (0.5, 3.),
-            ],
-            c,
-            false,
-        );
-        let _ = self.path(
-            x - 19.,
-            59.,
-            1.,
-            if v.protected {
-                &[(4.5, 8.), (7., 10.5), (11.5, 5.5)]
-            } else {
-                &[(4., 8.), (12., 8.)]
-            },
-            BAR,
-            true,
-        );
-        let counter = if !v.protected {
-            crate::i18n::tr("Av").into()
-        } else if v.blocked > 99 {
-            "99+".into()
-        } else {
-            v.blocked.to_string()
-        };
-        self.text(&counter, &self.small, rect(x - 1., 53., 26., 30.), c);
-        if let Some(bar) = &v.bar {
-            self.bookmarks_bar(bar, h, scale);
-        }
         if let Some(docking) = v.floating {
             // Leave all tab content, including the title, visible.
             let accent = if v.active_private { PRIVATE } else { ACCENT };
@@ -977,13 +873,10 @@ impl Painter {
             }
             self.fill(rect(0., TAB_ROW_HEIGHT - 2., w, 2.), 0., accent);
         }
-        if let Some((x, in_bar)) = v.drop {
-            let y = if in_bar { HEIGHT + 4. } else { 9. };
-            self.fill(rect(x - 1.5, y, 3., 27.), 1.5, ACCENT);
-            if !in_bar {
-                self.fill(rect(x - 3.5, y - 2., 7., 7.), 3.5, ACCENT);
-                self.fill(rect(x - 3.5, y + 22., 7., 7.), 3.5, ACCENT);
-            }
+        if let Some(x) = v.insertion {
+            self.fill(rect(x - 1.5, 9., 3., 27.), 1.5, ACCENT);
+            self.fill(rect(x - 3.5, 7., 7., 7.), 3.5, ACCENT);
+            self.fill(rect(x - 3.5, 31., 7., 7.), 3.5, ACCENT);
         }
         unsafe { self.dc.EndDraw(Option::None, Option::None) }
     }
@@ -1142,7 +1035,7 @@ mod tests {
                 assert_eq!(painter.glyphs.borrow().len(), PER_FRAME);
             }
             // Exclude warm-up and pixel reads. Alternate which path goes first.
-            let mut timings = [[0_u128; SAMPLES]; 2];
+            let mut timings = [Vec::with_capacity(SAMPLES), Vec::with_capacity(SAMPLES)];
             for i in 0..SAMPLES {
                 for cached in [i % 2 == 0, i % 2 != 0] {
                     let start = Instant::now();
@@ -1150,7 +1043,7 @@ mod tests {
                         draw(cached, frame);
                     }
                     assert!(unsafe { GdiFlush() }.as_bool());
-                    timings[usize::from(cached)][i] = start.elapsed().as_nanos();
+                    timings[usize::from(cached)].push(start.elapsed().as_nanos());
                 }
             }
             let [original, cached] = timings.map(|mut block| {
@@ -1168,6 +1061,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn overflowing_pins_keep_the_active_tab_and_new_tab_button_reachable() {
+        for active in [0, 7, 120, 299] {
+            let layout = Layout::new(620., 299, 300, active);
+            assert!(layout.tabs().any(|(i, _, _)| i == active));
+            assert_eq!(layout.hit(layout.add_x, 23.), Action::Add);
+            assert_eq!(layout.drop_slot(610.), None);
+            for (i, x, width) in layout.tabs() {
+                assert_eq!(layout.hit(x + width / 2., 24.), Action::Tab(i));
+                assert!(x + width <= layout.add_x - 17.);
+            }
+        }
+    }
     #[test]
     fn pinned_tabs_stay_visible_and_have_no_close_button() {
         let l = Layout::new(1000., 2, 30, 29);

@@ -92,6 +92,52 @@ fn run(attempted: bool) -> Option<()> {
     drop(locked);
     Some(())
 }
+
+enum Shortcut {
+    Frame(bool),
+    Link(url::Url),
+}
+
+// Keep searches, files and combinations like --incognito URL in the core.
+// A frame request never sends a command line or address to another process.
+fn shortcut(mut args: impl Iterator<Item = OsString>) -> Option<Shortcut> {
+    let arg = args.next();
+    if args.next().is_some() {
+        return None;
+    }
+    match arg.as_deref() {
+        None => Some(Shortcut::Frame(false)),
+        Some(a) if a == "--new-window" => Some(Shortcut::Frame(false)),
+        Some(a) if a == "--incognito" => Some(Shortcut::Frame(true)),
+        Some(a) => routing::web_url(a.to_str()?.trim()).map(Shortcut::Link),
+    }
+}
+
+fn main() {
+    let delivery = match shortcut(std::env::args_os().skip(1)) {
+        Some(Shortcut::Frame(private)) => routing::hand_over_frame(&routing::profile(), private),
+        Some(Shortcut::Link(url)) => routing::hand_over(&routing::profile(), url.as_str()),
+        None => routing::Delivery::NoRecipient,
+    };
+    if delivery == routing::Delivery::Accepted {
+        return;
+    }
+    if run(delivery == routing::Delivery::Attempted).is_none() {
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                wide(OsStr::new(
+                    "Installationen av Norr är skadad eller ofullständig.",
+                ))
+                .as_ptr(),
+                wide(OsStr::new("Norr")).as_ptr(),
+                16,
+            );
+        }
+        std::process::exit(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,50 +196,5 @@ mod tests {
         ] {
             assert!(parse(&[flag]).is_none());
         }
-    }
-}
-
-enum Shortcut {
-    Frame(bool),
-    Link(url::Url),
-}
-
-// Keep searches, files and combinations like --incognito URL in the core.
-// A frame request never sends a command line or address to another process.
-fn shortcut(mut args: impl Iterator<Item = OsString>) -> Option<Shortcut> {
-    let arg = args.next();
-    if args.next().is_some() {
-        return None;
-    }
-    match arg.as_deref() {
-        None => Some(Shortcut::Frame(false)),
-        Some(a) if a == "--new-window" => Some(Shortcut::Frame(false)),
-        Some(a) if a == "--incognito" => Some(Shortcut::Frame(true)),
-        Some(a) => routing::web_url(a.to_str()?.trim()).map(Shortcut::Link),
-    }
-}
-
-fn main() {
-    let delivery = match shortcut(std::env::args_os().skip(1)) {
-        Some(Shortcut::Frame(private)) => routing::hand_over_frame(&routing::profile(), private),
-        Some(Shortcut::Link(url)) => routing::hand_over(&routing::profile(), url.as_str()),
-        None => routing::Delivery::NoRecipient,
-    };
-    if delivery == routing::Delivery::Accepted {
-        return;
-    }
-    if run(delivery == routing::Delivery::Attempted).is_none() {
-        unsafe {
-            MessageBoxW(
-                null_mut(),
-                wide(OsStr::new(
-                    "Installationen av Norr är skadad eller ofullständig.",
-                ))
-                .as_ptr(),
-                wide(OsStr::new("Norr")).as_ptr(),
-                16,
-            );
-        }
-        std::process::exit(1)
     }
 }

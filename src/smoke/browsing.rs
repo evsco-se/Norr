@@ -34,7 +34,7 @@ pub(super) fn step(a: &App, scenario: &Scenario) -> bool {
     let site = &scenario.server;
     let visits = || {
         // Visits are batched on a five-second timer. Exercise that same write
-        // path and wait for it before checking the encrypted file.
+        // path and wait for it before reopening the encrypted SQLite rows.
         a.history.borrow_mut().flush_later(&a.profile);
         disk::finish();
         history::History::load(&a.profile)

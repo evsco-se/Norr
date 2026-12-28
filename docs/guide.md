@@ -1,12 +1,22 @@
 # Norr – användarguide
 
-En svensk webbläsare för Windows 11 x64. Gränssnittet är skrivet i Rust med Win32 och Direct2D. [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) visar webbplatserna. [Braves adblock-rust](https://github.com/brave/adblock-rust) filtrerar annonser och spårning med EasyList och EasyPrivacy.
+Norr är en svensk webbläsare för Windows 11 x64. Slint ritar navigeringsfältet i båda fliklägena och det valfria sidofältet. Norr behåller sin befintliga horisontella flikrad i Win32-fönstret. [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) visar webbplatserna. [Braves adblock-rust](https://github.com/brave/adblock-rust) filtrerar annonser och spårning med EasyList och EasyPrivacy.
 
 ## Kom igång
 
-Packa upp hela zip-filen i en egen mapp och dubbelklicka på **norr.exe**. Låt **norr_core.dll** från samma bygge ligga bredvid startprogrammet. Stäng tidigare Norr-fönster innan du byter version eftersom de använder samma profil som standard. Norr ändrar inte Windows standardwebbläsare.
+**Innan du uppgraderar till 0.8.1** stänger du alla Norr-fönster och säkerhetskopierar hela profilmappen, normalt `%LOCALAPPDATA%\Norr`. Version 0.8.1 använder samma databasformat som 0.8.0.
 
-## Startsidan och flikarna vid start i 0.7.10
+Packa upp hela zip-filen i en egen mapp och dubbelklicka på **norr.exe**. Låt **norr_core.dll** från samma bygge ligga bredvid startprogrammet. Norr ändrar inte Windows standardwebbläsare.
+
+## Flikraden och sidofältet i 0.8.1
+
+Som standard visas flikarna på en horisontell rad högst upp i fönstret, med adressfältet direkt under. Även profiler från 0.8.0 får den här layouten första gången de öppnas i 0.8.1. Ändringen görs bara en gång.
+
+Vill du ha flikarna i ett sidofält till vänster väljer du **Inställningar → Utseende → Lodräta flikar**. I det läget kan du fälla ihop sidofältet till en smal ikonlist eller visa fliknamnen igen med **Alt + Skift + B** eller knappen högst upp. I smala fönster visas ikoner automatiskt. Rulla i listan för att se fler flikar. Knappen ovanför listan visar alla flikar. Stäng av **Lodräta flikar** för att återgå till flikraden.
+
+Under **Inställningar → Utseende** kan du också byta accentfärg och slå på eller av genomskinliga ytor. Norr anpassar färgens ljushet till temat.
+
+## Startsidan och flikarna vid start
 
 Öppna en ny flik med **Ctrl + T** och välj **Anpassa** nere till höger. Prova en bakgrund eller en egen färg, visa eller dölj logotypen, sökfältet och snabblänkarna. Under **Mina länkar** kan du lägga till, ändra, ordna och ta bort upp till tio länkar. **Spara** gäller alla vanliga nya flikar i profilen. **Avbryt** lämnar allt som det var. Välj **Återställ** och sedan **Spara** för att få tillbaka Norrs ursprungliga sida. Inkognitoflikar har en egen sida utan dina länkar.
 
@@ -17,7 +27,7 @@ Packa upp hela zip-filen i en egen mapp och dubbelklicka på **norr.exe**. Låt 
 - **Öppna en ny flik** visar alltid Norrs egen sida, även om hemknappen har en annan adress.
 - **Öppna valda sidor** öppnar upp till 20 webbadresser i den ordning du väljer. Den första fliken blir aktiv. Lägg till adresser en i taget eller välj **Använd öppna flikar** för att hämta vanliga webbsidor från det här fönstret. Fästa flikar, inkognitoflikar och interna sidor tas inte med. Om listan är tom visas Norrs egen sida.
 
-Fästa flikar ligger kvar längst till vänster. En fäst sida som finns i listan öppnas bara en gång. Startlistan gäller när Norr startas på vanligt sätt. En länk som du öppnar utifrån, ett nytt fönster eller en inkognitostart öppnar inte hela listan. Egna länkar och startadresser som du själv lägger till sparas lokalt i `settings.json`.
+Fästa flikar visas först. En fäst sida som finns i listan öppnas bara en gång. Startlistan gäller när Norr startas på vanligt sätt. En länk som du öppnar utifrån, ett nytt fönster eller en inkognitostart öppnar inte hela listan. Egna länkar och startadresser som du själv lägger till sparas i profilens lokala SQLite-databas.
 
 In English, open a new tab and select **Customize**. Choose what opens at launch under **Settings → Startup and home page → When Norr starts**.
 
@@ -29,9 +39,9 @@ In English, open **Inställningar → Utseende → Språk i Norr** and select **
 
 ## Flytta flikar mellan fönster
 
-Dra en flik bort från flikraden och förbi bokmärkesfältet. Håll kvar musknappen så följer ett helt fönster med pekaren. En inläst sida behåller historik, rullningsläge och formulär. Inkognitoflikar förblir privata. En återställd flik som ännu inte laddats öppnas när du släpper. Du kan också högerklicka och välja **Flytta flik till eget fönster**.
+Dra en flik utanför sidofältet eller flikraden och förbi bokmärkesfältet. Håll kvar musknappen så följer ett helt fönster med pekaren. En inläst sida behåller historik, rullningsläge och formulär. Inkognitoflikar förblir privata. En återställd flik som ännu inte laddats öppnas när du släpper. Du kan också högerklicka och välja **Flytta flik till eget fönster**.
 
-Dra tillbaka fliken till den synliga flikraden i ett annat Norr-fönster. Släpp vid markeringen för att infoga fliken. Den blir aktiv och ett tomt källfönster stängs automatiskt. Fästa flikar stannar bland andra fästa flikar till vänster.
+Dra tillbaka fliken till sidofältet eller den synliga flikraden i ett annat Norr-fönster. Släpp vid markeringen för att infoga fliken. Den blir aktiv och ett tomt källfönster stängs automatiskt. Fästa flikar stannar bland andra fästa flikar.
 
 - Dra längs raden för att sortera om flikar. Tryck **Esc** för att avbryta. Drar du den enda fliken flyttas det befintliga fönstret.
 - Animationerna följer Windows inställning för animationseffekter.
@@ -67,7 +77,8 @@ Skriv en webbadress eller sök i adressfältet eller på startsidan. Sökningar 
 - **Stjärnan** sparar sidan och öppnar en redigerare för namn, adress och mapp. Klicka igen för att ändra ett befintligt bokmärke. **Ta bort** följs av en knapp för att ångra.
 - **Bokmärken** öppnas som en egen sida med knappen till höger om skölden. Sök, filtrera på mapp, dra rader för att ändra ordningen eller släpp dem på en mapp. Mittklick eller Ctrl+klick öppnar i en ny flik.
 - **Webbplatsikoner** visas i flikarna, fliklistan, bokmärkena och sköldmenyn. Öppna ett äldre bokmärke en gång för att hämta ikonen. Om webbplatsen saknar ikon visas en standardsymbol.
-- **Flikar** som är dolda en stund, från början 30 sekunder, kan försättas i vila. Norr väntar om fliken läser in en sida, spelar ljud eller använder Norrs bild-i-bild eller videocasting. Du ändrar tiden eller stänger av funktionen under **Inställningar → Prestanda**. Där kan du också låta Norr frigöra allt minne från flikar som har vilat länge. Flikarnas innehåll ligger kvar och återupptas när du växlar tillbaka.
+- **Vilande flikar** pausas normalt efter 30 sekunder i bakgrunden. Under **Inställningar → Prestanda** kan du ändra tiden eller stänga av viloläget. Norr försöker upptäcka ändrade formulär, uppspelning och samtal även i inbäddade ramar. Formulärvärden skickas aldrig från sidan för den här kontrollen. Efter redigering eller ett anrop till kameran, mikrofonen eller WebRTC kan fliken förbli aktiv tills du öppnar en ny sida.
+- **Frigör minne vid minnesbrist** låter Norr ladda ur en vilande flik som har varit inaktiv i minst 30 sekunder när Windows får ont om minne. Du kan också ställa in en separat tidsgräns. Båda kräver att viloläget är på. Inkognitoflikar och interna sidor laddas aldrig ur. En vilande flik återupptas där du var, men en urladdad flik läses in på nytt när du väljer den. Rullningsläge och annan tillfällig information kan då försvinna.
 - **Hämtade filer** öppnas med nedåtpilen. Sidan visar förlopp och låter dig öppna filen, visa den i mappen eller avbryta.
 - **Granska** öppnar utvecklarverktygen i en panel till höger i den aktuella fliken. Högerklicka på ett element och välj **Granska** för att markera det. Dra i panelens vänsterkant för att ändra bredden. Knappen bredvid krysset öppnar verktygen i ett eget fönster.
 - **Visa sidans källkod** i menyn med tre punkter eller **Ctrl + U** öppnar källkoden i en ny flik med radnummer och färgmarkering. Markera **Radbyte** för att läsa långa rader. WebView2 kan hämta sidan på nytt. Använd **Granska** om du vill se hur skript har ändrat sidan efter inläsningen.
@@ -80,19 +91,19 @@ Tryck **Ctrl + ,** eller välj **Inställningar** i menyn med tre punkter. Inst�
 
 Du kan bland annat välja sökmotor, startsida, om flikar ska återställas, standardzoom, hämtningsmapp och vad webbplatser får använda. Under **Importera bokmärken** hämtar Norr bokmärken från Chrome, Brave eller Edge utan att ändra dem. **Rensa webbläsardata** tar bort historik, cookies och cachade filer för en vald tidsperiod.
 
-Norr sparar öppna flikar krypterat i `session.dpapi`. Återställda flikar läses in först när du öppnar dem. Inkognitoflikar sparas aldrig.
+Norr sparar öppna flikar och upp till 15 nyligen stängda flikar krypterat i `norr.sqlite3`. **Ctrl + Skift + T** öppnar den senast stängda sidan även efter en omstart. Bakgrundsflikar i startlistan och återställda flikar läses in först när du väljer dem. Inkognitoflikar sparas aldrig.
 
 ## Historik
 
-Tryck **Ctrl + H** eller välj **Historik** i menyn med tre punkter. Sidan öppnas i en egen flik. Sök på sidtitel eller adress. Klicka på en träff för att öppna den, använd mittklick för en bakgrundsflik eller papperskorgen för att ta bort adressen ur Norrs lista. Norr visar det senaste besöket per adress och sparar upp till 1 000 unika adresser från vanliga flikar. Historiken börjar när du använder den här versionen.
+Tryck **Ctrl + H** eller välj **Historik** i menyn med tre punkter. Sidan öppnas i en egen flik. Sök på sidtitel eller adress. Klicka på en träff för att öppna den, använd mittklick för en bakgrundsflik eller papperskorgen för att ta bort adressen ur Norrs lista. Norr visar det senaste besöket per adress och sparar upp till 1 000 unika adresser från vanliga flikar.
 
-**Rensa → Rensa allt** tömmer Norrs historik och listan över nyligen stängda flikar i fönstret. Norr ber även WebView2 att rensa webbhistoriken i den vanliga profilen. Öppna flikar behåller sina bakåt- och framåtknappar. Cookies, annan webbplatsdata, bokmärken och hämtade filer finns kvar.
+**Rensa → Rensa allt** tömmer Norrs historik och listan över nyligen stängda flikar i profilen. Norr ber även WebView2 att rensa webbhistoriken i den vanliga profilen. Öppna flikar behåller sina bakåt- och framåtknappar. Cookies, annan webbplatsdata, bokmärken och hämtade filer finns kvar.
 
 ## Inkognito
 
 Tryck **Ctrl + Skift + N** eller välj **Ny inkognitoflik**. Ett turkost lås på fliken och texten **Inkognito** i adressfältet visar när du surfar privat. Länkar från privata flikar öppnas också privat. **Ctrl + T** öppnar en vanlig flik.
 
-Privata flikar använder [WebView2:s InPrivate-läge](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controlleroptions). De delar cookies och webbplatsdata med varandra, separat från vanliga flikar. Stäng alla inkognitoflikar för att avsluta den privata sessionen. Norr sparar inte de här besöken i historiken eller bland nyligen stängda flikar. Ändringar av sköldens webbplatsundantag i inkognito gäller tillfälligt. Bokmärken, hämtade filer och annat som du aktivt sparar finns kvar. Inkognito gör dig inte anonym för webbplatsen eller nätverket.
+Privata flikar använder [WebView2:s InPrivate-läge](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controlleroptions). De delar cookies och webbplatsdata med varandra, separat från vanliga flikar. Stäng alla inkognitoflikar för att avsluta den privata sessionen. Norr sparar inte de här besöken i historiken eller bland nyligen stängda flikar. Ändringar av sköldens webbplatsundantag i inkognito gäller tillfälligt. I en inkognitoflik öppnar stjärnan din bokmärkessida utan att spara den privata adressen. Filer som du hämtar finns kvar i den mapp du valt. Privata hämtningar skrivs aldrig till Norrs hämtningshistorik. Inkognito gör dig inte anonym för webbplatsen eller nätverket.
 
 ### Öppna vissa domäner privat varje gång
 
@@ -102,7 +113,7 @@ Privata flikar använder [WebView2:s InPrivate-läge](https://learn.microsoft.co
 
 Nästa gång du öppnar en matchande adress från en vanlig flik öppnas en ny inkognitoflik. Redan öppna sidor fortsätter i sitt nuvarande läge. Tidigare träffar tas bort ur Norrs besökslista. Använd **Rensa allt** för att även rensa WebView2:s äldre webbhistorik. Regeln gäller adresser som öppnas som huvudsida. Den ger inget allmänt skydd mot nätverksanrop från andra sidor. Norr överför bara adressen till den nya fliken. Öppna därför formulär och inloggningsflöden i inkognito från början om de skickar uppgifter till en listad domän.
 
-Filerna `history.dpapi` och `private-domains.dpapi` krypteras lokalt med [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) för ditt Windows-konto. Windows Hello krävs för att visa och ändra listan i Norr. Andra program under samma konto kan komma åt filerna. Det går också att sluta sig till en regel genom att öppna en adress och se om fliken blir privat. Om Norr inte kan läsa en befintlig lista går webbplatser till inkognito tills listan kan läsas igen.
+Adresser och sidtitlar i historiken samt domänlistan i `private-domains.dpapi` krypteras lokalt med [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) för ditt Windows-konto. Windows Hello krävs för att visa och ändra listan i Norr. Andra program under samma konto kan komma åt filerna. Det går också att sluta sig till en regel genom att öppna en adress och se om fliken blir privat. Om Norr inte kan läsa en befintlig lista går webbplatser till inkognito tills listan kan läsas igen.
 
 ## Bild-i-bild och casting
 
@@ -297,6 +308,7 @@ Vissa webbplatser kräver ett manuellt val, bland annat när frågan visas i en 
 | Ctrl + R eller F5 | Läs in igen |
 | Ctrl + D | Spara eller redigera ett bokmärke |
 | Ctrl + Skift + B / Ctrl + Skift + O | Visa eller dölj bokmärkesfältet / öppna bokmärken |
+| Alt + Skift + B | Fäll ihop eller ut sidofältet när **Lodräta flikar** är aktiverat |
 | Ctrl + N | Öppna ett nytt fönster |
 | Ctrl + F / Ctrl + P | Sök på sidan / skriv ut |
 | F11 | Helskärm |
@@ -314,7 +326,13 @@ Vissa webbplatser kräver ett manuellt val, bland annat när frågan visas i en 
 
 ## Profil och begränsningar
 
-Norr sparar bokmärken, undantag, antalet blockeringar och dina val för cookies och vilande flikar i `%LOCALAPPDATA%\Norr\settings.json`. WebView2 sparar bland annat kakor och webbplatsdata i undermappen `WebView2`. Din vanliga Edge-profil används inte. Ange miljövariabeln `NORR_PROFILE` före start för att välja en separat profilmapp.
+Norr sparar inställningar, bokmärken med mappar, historik, hämtningar och flikar i `%LOCALAPPDATA%\Norr\norr.sqlite3`. Historikens adresser och sidtitlar, filer i hämtningslistan och sessionsuppgifter skyddas med Windows DPAPI. Inställningar, bokmärken och tidsstämplar kan läsas av den som har tillgång till profilmappen. Lösenord och API-nycklar finns kvar i separata Windows-skyddade valv. Stäng alla Norr-fönster innan du säkerhetskopierar hela profilen. Ta med eventuella `-wal`- och `-shm`-filer.
+
+**När du uppgraderar från 0.8.0** uppdaterar Norr den befintliga SQLite-databasen och sätter `vertical_tabs` till `false` en gång. Om du sedan aktiverar **Lodräta flikar** behåller Norr ditt val vid nästa start. Använd samma version i alla fönster som delar profil.
+
+**När du uppgraderar från en version före 0.8.0** importerar Norr `settings.json`, `history.dpapi`, `session.dpapi` och `downloads.dpapi` tillsammans. Om en fil är skadad eller inte kan låsas upp avbryts importen utan att skriva över den. Originalen finns kvar efter importen. Vid radering av historik, hämtningar eller sessionsdata tar Norr också bort den äldre kopian för den berörda listan.
+
+WebView2 sparar bland annat kakor och webbplatsdata i undermappen `WebView2`. Din vanliga Edge-profil används inte. Ange miljövariabeln `NORR_PROFILE` före start för att välja en separat profilmapp.
 
 Norr använder [ikonen från WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_15) utan att skicka adresser till en extern ikontjänst. I profilens `favicons.json` sparas ikoner för upp till 256 bokmärkta webbplatser. Bokmärken med samma protokoll, värdnamn och port delar ikon. När du tar bort det sista bokmärket för en webbplats tar Norr även bort ikonen ur den filen.
 
