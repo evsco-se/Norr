@@ -1,0 +1,180 @@
+/* New-tab scenery and live preview. */
+[hidden], .private #customize, body:has(#editor[open]) #customize { display: none !important }
+body:not(.private) { --drawer: min(386px, 100vw); --sky: #171b39; background: var(--sky) }
+body[data-sky="aurora"] { --sky: #07192c }
+body[data-sky="moon"] { --sky: #10152e }
+body[data-sky="ink"] { --sky: #181927 }
+body[data-sky="aurora"] .view {
+  background: radial-gradient(ellipse at 82% 55%, #5ccdc6, transparent 38%),
+    linear-gradient(#07192c, #10385b 32%, #198588 50%, #90f3c1 68%, #308f98);
+}
+[data-sky="aurora"] .view::before {
+  content: ""; position: absolute; inset: -26% -15% 23%;
+  background: repeating-linear-gradient(102deg,#aeffe81c 1px, transparent 6px, #74ffc422 12px),
+    linear-gradient(101deg,#8fffcf,#39e2a2 32%,#8fe7ef 66%,#9975e7);
+  mask-image: radial-gradient(ellipse 66% 36% at 47% 34%, transparent 48%, #0002 74%, #000a 96%, transparent 105%);
+  transform: rotate(-12deg); filter: blur(7px);
+}
+[data-sky="aurora"] .land { filter: hue-rotate(-65deg) saturate(.88) brightness(.77) }
+[data-sky="aurora"] .sun { display: none }
+body[data-sky="moon"] .view {
+  background: radial-gradient(ellipse 32% 43% at 78% 45%, #99b5e3, transparent 80%),
+    linear-gradient(#10152e, #273467 40%, #818ec5 65%, #bac5ed 81%);
+}
+[data-sky="moon"] .sun {
+  top: 45%; width: min(6vw, 11vh); background: #e8f3ff;
+  box-shadow: 0 0 25px #cbd9ff99, 0 0 80px #cee8ff77;
+}
+[data-sky="moon"] .land { filter: grayscale(1) brightness(.74); mix-blend-mode: luminosity }
+body:is([data-sky="ink"],[data-sky="solid"]) .view { display: none }
+body[data-sky="ink"] {
+  background: radial-gradient(ellipse at 50% 20%, #282940, #141420 80%);
+}
+body[data-sky="solid"] { background: var(--solid) }
+body:not(.private) main {
+  top: 0; transform: translateX(-50%); min-height: 66vh; padding: 18px 0;
+  display: flex; flex-direction: column; justify-content: center; container-type: inline-size;
+}
+body:not(.private):has(nav:not([hidden]) a:nth-child(7)) main { min-height: 76vh }
+main > * { flex: none }
+main nav { flex-wrap: wrap; row-gap: 13px }
+main nav a { min-width: 0; flex-shrink: 0 }
+main nav:has(a:nth-child(6):last-child) { width: min(576px, 100%) }
+main nav:has(a:nth-child(6):last-child) a { width: calc(100% / 6) }
+main nav:has(a:is(:nth-child(7), :nth-child(8)):last-child) { width: min(384px, 100%) }
+main nav:has(a:is(:nth-child(7), :nth-child(8)):last-child) a { width: 25% }
+@container (max-width: 455px) {
+  main nav:has(a:nth-child(6):last-child) { width: min(288px, 100%) }
+  main nav:has(a:nth-child(6):last-child) a { width: calc(100% / 3) }
+}
+main nav a span {
+  max-width: calc(100% - 6px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  line-height: 1.4; padding: 5px 3px; margin-block: -5px;
+  text-shadow: 0 1px 4px #17142a, 0 1px 6px #160e2dcc;
+}
+body[data-sky]:not([data-sky="sunset"]) main :is(h1, nav a) { color: white }
+body[data-sky]:not([data-sky="sunset"]) h1 svg { fill: #d3c6ff }
+body[data-sky="aurora"] h1 svg { fill: #acffe0 }
+body[data-sky="solid"].bright main :is(h1, nav a) { color: #181827 }
+body[data-sky="solid"].bright main h1 svg { fill: #272239 }
+body[data-sky="solid"].bright main nav a span { text-shadow: none }
+main h1[hidden] + form[hidden] ~ nav { margin-top: 0 }
+main h1:has(~ form[hidden]):has(~ nav[hidden]) { margin-bottom: 0 }
+@media (max-width: 340px) {
+  main nav a { width: 25% }
+}
+@media (min-width: 780px) {
+  body:has(#editor[open]) main {
+    left: calc((100% - var(--drawer)) / 2); width: min(640px, 100% - var(--drawer) - 48px);
+  }
+  body:has(#editor[open]) .view { right: var(--drawer) }
+}
+@media (max-height: 525px), (max-width: 340px) {
+  body:not(.private) main { padding-bottom: 62px }
+}
+
+/* Controls sit outside main, so search field styles stay local to the page. */
+#customize, #editor button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  font: inherit; border: 0; color: inherit; cursor: pointer;
+}
+#customize, #editor { font: 14px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif }
+#customize {
+  position: fixed; bottom: 20px; right: 22px; height: 38px; padding: 0 16px;
+  background: #1a192bd9; border: 1px solid #ffffff36; color: #faf8ff; font-weight: 500;
+  border-radius: 24px; box-shadow: 0 3px 14px #13111f30;
+}
+#customize:hover { background: #383651 }
+#customize svg, #editor svg {
+  display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+#editor {
+  --bg: #1d1e2b; --raised: #2b2c3e; --hover: #37384e; --line: #ffffff19;
+  --text: #f5f4ff; --muted: #bcbbcf; --accent: #c6b0ff; --on-accent: #291d42; --danger: #ffaaa9;
+  width: var(--drawer); height: 100dvh; max-height: 100dvh; max-width: 100%;
+  margin: 0 0 0 auto; padding: 0; background: var(--bg); color: var(--text);
+  border: none; border-left: 1px solid var(--line); box-shadow: -8px 0 42px #12101f38;
+}
+html[data-theme="light"] #editor {
+  --bg: #fcfbff; --raised: #edebf6; --hover: #e3dff1; --line: #27204022;
+  --text: #222336; --muted: #605e76; --accent: #6641b3; --on-accent: white; --danger: #b32235;
+}
+#editor[open] { display: flex; flex-direction: column }
+#editor::backdrop { background: #09091c12 }
+#editor :focus-visible, #customize:focus-visible { outline: 2px solid var(--accent, white); outline-offset: 2px }
+#editor header, #editor footer, .link-head, #solid, .switches label, #startup-link, .actions {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+}
+#editor header { padding: 18px 20px 14px; border-bottom: 1px solid var(--line) }
+#editor h2, #editor h3 { margin: 0; font-weight: 600 }
+#editor h2 { font-size: 19px; letter-spacing: -.3px }
+#editor h3 { font-size: 15px }
+#editor button { min-height: 32px; border-radius: 8px; padding: 5px 12px; background: var(--raised); font-weight: 500 }
+#editor button:disabled { opacity: .38; cursor: default }
+#editor button.icon { padding: 0; width: 28px; min-height: 28px; color: var(--muted); background: transparent }
+#editor button.quiet { color: var(--accent); background: transparent; padding-inline: 8px }
+#editor button:hover:enabled { color: var(--text); background: var(--hover) }
+#editor button.remove:hover { color: var(--danger) }
+#editor button.primary { background: var(--accent); color: var(--on-accent); padding-inline: 17px }
+#editor button.primary:hover:enabled { filter: brightness(1.09) }
+#editor .contents { flex: 1; overflow: auto; scrollbar-width: thin; padding: 0 20px }
+#editor section { padding: 12px 0; border-bottom: 1px solid var(--line) }
+#themes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 13px 0 10px }
+#themes button {
+  padding: 0; min-width: 0; flex-direction: column; font-size: 12px; color: var(--muted);
+  background: transparent; word-break: break-word;
+}
+#themes i {
+  display: block; width: calc(100% - 6px); height: 46px; position: relative; overflow: hidden;
+  border-radius: 7px; border: 1px solid var(--line);
+  background: radial-gradient(circle at 73% 54%, #ffebc5 7%, transparent 8%), linear-gradient(#37315e, #f39896 62%, #ffc395);
+}
+#themes [data-theme="aurora"] i { background: linear-gradient(157deg, #102641, #15696f 42%, #88fcc5 52%, #38869d 65%) }
+#themes [data-theme="moon"] i { background: radial-gradient(circle at 73% 42%, #eef6ff 6%, transparent 7%), linear-gradient(#122044, #98aee4) }
+#themes [data-theme="ink"] i { background: linear-gradient(#2b2b42, #131421); border-color: #676582 }
+#themes button:not([data-theme="ink"]) i::after {
+  content: ""; position: absolute; inset: 0; background: #141735a8;
+  clip-path: polygon(0 60%, 18% 38%, 34% 64%, 41% 55%, 62% 79%, 86% 61%, 100% 53%, 100% 100%, 0 100%);
+}
+#themes [aria-pressed="true"] { color: var(--accent) }
+#themes [aria-pressed="true"] i, #solid.active input { outline: 2px solid var(--accent); outline-offset: 2px }
+#solid, .switches label { min-height: 32px; cursor: pointer }
+#color { width: 36px; height: 21px; border: 1px solid var(--line); padding: 0; border-radius: 7px; cursor: pointer; overflow: hidden }
+#color::-webkit-color-swatch-wrapper { padding: 0 }
+#color::-webkit-color-swatch { border: 0 }
+#editor .switches { display: grid; gap: 3px; padding: 11px 0 }
+.switches input {
+  cursor: pointer; appearance: none; margin: 0; width: 35px; height: 20px;
+  border-radius: 14px; padding: 3px; background: var(--hover); border: 1px solid var(--muted);
+}
+.switches input::before {
+  content: ""; display: block; height: 12px; width: 12px; border-radius: 50%; background: var(--text);
+}
+.switches input:checked { background: var(--accent); border-color: transparent }
+.switches input:checked::before { transform: translateX(15px); background: var(--on-accent) }
+.link-head span#count { color: var(--muted); font-size: 12px; margin-right: auto }
+#link-list { margin: 6px 0 0; padding: 0; list-style: none }
+#link-list li { display: flex; align-items: center; min-height: 34px; gap: 2px; color: var(--muted) }
+#link-list button.link-name { flex: 1; justify-content: flex-start; min-width: 0; background: transparent; padding: 3px 5px; color: var(--text) }
+#link-list button.link-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#link-list button.link-name svg { width: 24px; height: 24px; border-radius: 7px; padding: 4px; background: #303046; stroke: none }
+#link-editor { display: grid; gap: 10px; padding: 12px; border-radius: 12px; background: var(--raised); margin-top: 8px }
+#link-editor label { font-size: 13px; font-weight: 500 }
+#link-editor input {
+  display: block; width: 100%; margin-top: 5px; border: 1px solid var(--line); border-radius: 7px;
+  padding: 8px 10px; background: var(--bg); color: inherit; font: 14px "Segoe UI", sans-serif;
+}
+#link-editor .actions { justify-content: end }
+#startup-link { margin: 15px 0 20px; color: var(--accent); text-decoration: none }
+#startup-link:hover { text-decoration: underline }
+#editor footer { justify-content: end; padding: 14px 18px; border-top: 1px solid var(--line) }
+#editor footer button { min-height: 36px }
+#reset-start { margin-right: auto }
+#problem { padding: 10px 20px; color: var(--danger) }
+@media (max-width: 365px) {
+  #editor .contents { padding: 0 12px }
+  #editor footer { flex-wrap: wrap; padding: 10px; gap: 5px }
+  #editor footer button { padding: 4px 8px }
+  #themes { gap: 4px }
+}

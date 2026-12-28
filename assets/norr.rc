@@ -1,0 +1,23 @@
+1 ICON "assets/norr.ico"
+1 24 "assets/app.manifest"
+1 VERSIONINFO
+FILEVERSION 0,7,10,0
+PRODUCTVERSION 0,7,10,0
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "041D04B0"
+  BEGIN
+   VALUE "FileDescription", "Norr"
+   VALUE "ProductName", "Norr"
+   VALUE "LegalCopyright", "Copyright (c) 2026. All rights reserved for Norr's original code. See LICENSE and THIRD-PARTY.txt."
+   VALUE "FileVersion", "0.7.10"
+   VALUE "ProductVersion", "0.7.10"
+   VALUE "OriginalFilename", "Norr.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x041d, 1200
+ END
+END

@@ -1,0 +1,1400 @@
+{
+  "Inställningar": [
+    "Settings",
+    "Einstellungen",
+    "Configuración",
+    "Paramètres"
+  ],
+  "Annonsblockering": [
+    "Ad blocking",
+    "Werbeblocker",
+    "Bloqueo de anuncios",
+    "Blocage des publicités"
+  ],
+  "Bokmärken": [
+    "Bookmarks",
+    "Lesezeichen",
+    "Marcadores",
+    "Favoris"
+  ],
+  "Historik": [
+    "History",
+    "Verlauf",
+    "Historial",
+    "Historique"
+  ],
+  "Hämtade filer": [
+    "Downloads",
+    "Downloads",
+    "Descargas",
+    "Téléchargements"
+  ],
+  "Lösenord": [
+    "Passwords",
+    "Passwörter",
+    "Contraseñas",
+    "Mots de passe"
+  ],
+  "Alltid inkognito": [
+    "Always incognito",
+    "Immer inkognito",
+    "Siempre en incógnito",
+    "Toujours en navigation privée"
+  ],
+  "Skript": [
+    "Scripts",
+    "Skripte",
+    "Scripts",
+    "Scripts"
+  ],
+  "Tillbaka": [
+    "Back",
+    "Zurück",
+    "Atrás",
+    "Retour"
+  ],
+  "De inbyggda listorna används": [
+    "Using built-in lists",
+    "Integrierte Listen sind aktiv",
+    "Se usan las listas integradas",
+    "Listes intégrées utilisées"
+  ],
+  "Uppdaterades ": [
+    "Updated ",
+    "Aktualisiert am ",
+    "Última actualización el ",
+    "Mis à jour le "
+  ],
+  "Hämtar inställningar…": [
+    "Loading settings…",
+    "Einstellungen werden geladen…",
+    "Cargando la configuración…",
+    "Chargement des paramètres…"
+  ],
+  "Sök bland inställningar": [
+    "Search settings",
+    "Einstellungen durchsuchen",
+    "Buscar en la configuración",
+    "Rechercher dans les paramètres"
+  ],
+  "Egen: ": [
+    "Custom – ",
+    "Eigene Suche – ",
+    "Personalizado – ",
+    "Personnalisé – "
+  ],
+  "Egen sökmotor…": [
+    "Custom search engine…",
+    "Eigene Suchmaschine…",
+    "Buscador personalizado…",
+    "Moteur de recherche personnalisé…"
+  ],
+  "Sökmotorns adress": [
+    "Search engine URL",
+    "Adresse der Suchmaschine",
+    "URL del buscador",
+    "Adresse du moteur de recherche"
+  ],
+  "Egen sökmotor": [
+    "Custom search engine",
+    "Eigene Suchmaschine",
+    "Buscador personalizado",
+    "Moteur de recherche personnalisé"
+  ],
+  "Skriv %s där sökorden ska stå.": [
+    "Use %s in place of the search terms.",
+    "Setze %s an die Stelle der Suchbegriffe.",
+    "Escribe %s en lugar de los términos de búsqueda.",
+    "Insérez %s à la place des termes de recherche."
+  ],
+  "Spara": [
+    "Save",
+    "Speichern",
+    "Guardar",
+    "Enregistrer"
+  ],
+  "Historik och öppna flikar": [
+    "History and open tabs",
+    "Verlauf und offene Tabs",
+    "Historial y pestañas abiertas",
+    "Historique et onglets ouverts"
+  ],
+  "Cookies och webbplatsdata": [
+    "Cookies and site data",
+    "Cookies und Websitedaten",
+    "Cookies y datos de sitios",
+    "Cookies et données des sites"
+  ],
+  "Cachade filer": [
+    "Cached files",
+    "Dateien im Cache",
+    "Archivos en caché",
+    "Fichiers en cache"
+  ],
+  "Tidsperiod": [
+    "Time range",
+    "Zeitraum",
+    "Intervalo de tiempo",
+    "Période"
+  ],
+  "Senaste timmen": [
+    "Last hour",
+    "Letzte Stunde",
+    "Última hora",
+    "Dernière heure"
+  ],
+  "Senaste dygnet": [
+    "Last 24 hours",
+    "Letzte 24 Stunden",
+    "Últimas 24 horas",
+    "Dernières 24 heures"
+  ],
+  "Senaste veckan": [
+    "Last week",
+    "Letzte Woche",
+    "Última semana",
+    "Dernière semaine"
+  ],
+  "Senaste fyra veckorna": [
+    "Last four weeks",
+    "Letzte vier Wochen",
+    "Últimas cuatro semanas",
+    "Quatre dernières semaines"
+  ],
+  "Allt": [
+    "All time",
+    "Gesamter Zeitraum",
+    "Desde siempre",
+    "Depuis toujours"
+  ],
+  "Rensa": [
+    "Clear",
+    "Löschen",
+    "Borrar",
+    "Effacer"
+  ],
+  "Välj vad du vill rensa.": [
+    "Choose what to clear.",
+    "Wähle die zu löschenden Daten aus.",
+    "Elige qué quieres borrar.",
+    "Choisissez les données à effacer."
+  ],
+  " Du loggas ut från webbplatser.": [
+    " You’ll be signed out of websites.",
+    " Du wirst von Websites abgemeldet.",
+    " Se cerrará tu sesión en los sitios web.",
+    " Vous serez déconnecté des sites."
+  ],
+  "Mikrofon": [
+    "Microphone",
+    "Mikrofon",
+    "Micrófono",
+    "Microphone"
+  ],
+  "Kamera": [
+    "Camera",
+    "Kamera",
+    "Cámara",
+    "Caméra"
+  ],
+  "Plats": [
+    "Location",
+    "Standort",
+    "Ubicación",
+    "Position"
+  ],
+  "Aviseringar": [
+    "Notifications",
+    "Benachrichtigungen",
+    "Notificaciones",
+    "Notifications"
+  ],
+  "Rörelsesensorer": [
+    "Motion sensors",
+    "Bewegungssensoren",
+    "Sensores de movimiento",
+    "Capteurs de mouvement"
+  ],
+  "Läsa urklipp": [
+    "Read the clipboard",
+    "Zwischenablage lesen",
+    "Leer el portapapeles",
+    "Lire le presse-papiers"
+  ],
+  "Fråga varje webbplats": [
+    "Ask for each site",
+    "Pro Website fragen",
+    "Preguntar por cada sitio",
+    "Demander pour chaque site"
+  ],
+  "Neka alla": [
+    "Block all",
+    "Alle blockieren",
+    "Bloquear todo",
+    "Tout bloquer"
+  ],
+  "Hämtar webbplatser…": [
+    "Loading sites…",
+    "Websites werden geladen…",
+    "Cargando sitios…",
+    "Chargement des sites…"
+  ],
+  "Start och startsida": [
+    "Startup and home page",
+    "Start und Startseite",
+    "Inicio y página principal",
+    "Démarrage et page d’accueil"
+  ],
+  "När Norr startar": [
+    "When Norr starts",
+    "Beim Start von Norr",
+    "Al iniciar Norr",
+    "Au démarrage de Norr"
+  ],
+  "Fästa flikar öppnas alltid.": [
+    "Pinned tabs always reopen.",
+    "Angeheftete Tabs werden immer geöffnet.",
+    "Las pestañas fijadas siempre se abren.",
+    "Les onglets épinglés se rouvrent toujours."
+  ],
+  "Öppna startsidan": [
+    "Open the home page",
+    "Startseite öffnen",
+    "Abrir la página principal",
+    "Ouvrir la page d’accueil"
+  ],
+  "Fortsätt där jag slutade": [
+    "Continue where I left off",
+    "Letzte Sitzung fortsetzen",
+    "Continuar donde lo dejé",
+    "Reprendre ma session"
+  ],
+  "Startsida": [
+    "Home page",
+    "Startseite",
+    "Página principal",
+    "Page d’accueil"
+  ],
+  "Lämna tomt för Norrs egen startsida.": [
+    "Leave blank to use Norr’s home page.",
+    "Für die Startseite von Norr leer lassen.",
+    "Déjalo en blanco para usar la página principal de Norr.",
+    "Laissez ce champ vide pour utiliser la page d’accueil de Norr."
+  ],
+  "Norrs startsida": [
+    "Norr home page",
+    "Norr-Startseite",
+    "Página principal de Norr",
+    "Page d’accueil de Norr"
+  ],
+  "Sök och adressfält": [
+    "Search and address bar",
+    "Suche und Adressleiste",
+    "Búsqueda y barra de direcciones",
+    "Recherche et barre d’adresse"
+  ],
+  "Sökmotor": [
+    "Search engine",
+    "Suchmaschine",
+    "Buscador",
+    "Moteur de recherche"
+  ],
+  "Används i adressfältet och på startsidan.": [
+    "Used in the address bar and on the home page.",
+    "Für die Adressleiste und die Startseite.",
+    "Se usa en la barra de direcciones y en la página principal.",
+    "Utilisé dans la barre d’adresse et sur la page d’accueil."
+  ],
+  "Förslag i adressfältet": [
+    "Address bar suggestions",
+    "Vorschläge in der Adressleiste",
+    "Sugerencias en la barra de direcciones",
+    "Suggestions dans la barre d’adresse"
+  ],
+  "Från din historik och dina bokmärken på den här datorn. Inget skickas medan du skriver.": [
+    "Suggestions come from your local history and bookmarks. Nothing is sent as you type.",
+    "Vorschläge stammen aus deinem Verlauf und deinen Lesezeichen auf diesem Computer. Beim Tippen wird nichts gesendet.",
+    "Las sugerencias proceden de tu historial y tus marcadores en este equipo. No se envía nada mientras escribes.",
+    "Les suggestions proviennent de l’historique et des favoris de cet ordinateur. Rien n’est envoyé pendant la saisie."
+  ],
+  "Utseende": [
+    "Appearance",
+    "Darstellung",
+    "Aspecto",
+    "Apparence"
+  ],
+  "Visa bokmärkesfältet": [
+    "Show bookmarks bar",
+    "Lesezeichenleiste anzeigen",
+    "Mostrar la barra de marcadores",
+    "Afficher la barre des favoris"
+  ],
+  "Färger på webbplatser": [
+    "Website colors",
+    "Farben von Websites",
+    "Colores de los sitios web",
+    "Couleurs des sites web"
+  ],
+  "För webbplatser som har både ljust och mörkt läge.": [
+    "For websites that support both light and dark modes.",
+    "Für Websites mit hellem und dunklem Modus.",
+    "Para sitios web que admiten los modos claro y oscuro.",
+    "Pour les sites qui prennent en charge les modes clair et sombre."
+  ],
+  "Som i Windows": [
+    "Match Windows",
+    "Wie in Windows",
+    "Igual que en Windows",
+    "Comme dans Windows"
+  ],
+  "Ljust": [
+    "Light",
+    "Hell",
+    "Claro",
+    "Clair"
+  ],
+  "Mörkt": [
+    "Dark",
+    "Dunkel",
+    "Oscuro",
+    "Sombre"
+  ],
+  "Standardzoom": [
+    "Default zoom",
+    "Standardzoom",
+    "Zoom predeterminado",
+    "Zoom par défaut"
+  ],
+  "Gäller nya flikar.": [
+    "Applies to new tabs.",
+    "Gilt für neue Tabs.",
+    "Se aplica a las pestañas nuevas.",
+    "S’applique aux nouveaux onglets."
+  ],
+  "Annonser och cookies": [
+    "Ads and cookies",
+    "Werbung und Cookies",
+    "Anuncios y cookies",
+    "Publicités et cookies"
+  ],
+  "Filterlistor, statistik och webbplatser där skyddet är av.": [
+    "Filter lists, statistics and sites with protection turned off.",
+    "Filterlisten, Statistiken und Websites ohne Schutz.",
+    "Listas de filtros, estadísticas y sitios con la protección desactivada.",
+    "Listes de filtres, statistiques et sites dont la protection est désactivée."
+  ],
+  "Öppna": [
+    "Open",
+    "Öffnen",
+    "Abrir",
+    "Ouvrir"
+  ],
+  "Godkänn alla cookies automatiskt": [
+    "Automatically accept all cookies",
+    "Alle Cookies automatisch akzeptieren",
+    "Aceptar todas las cookies automáticamente",
+    "Accepter automatiquement tous les cookies"
+  ],
+  "Klickar på knappen åt dig. Webbplatser kan då använda cookies för statistik och marknadsföring.": [
+    "Norr clicks the button for you. Sites can then use cookies for analytics and advertising.",
+    "Norr klickt für dich auf die Schaltfläche. Websites können dann Cookies für Statistiken und Werbung verwenden.",
+    "Norr pulsa el botón por ti. Los sitios podrán usar cookies para estadísticas y publicidad.",
+    "Norr clique sur le bouton à votre place. Les sites peuvent alors utiliser des cookies à des fins statistiques et publicitaires."
+  ],
+  "Prestanda": [
+    "Performance",
+    "Leistung",
+    "Rendimiento",
+    "Performances"
+  ],
+  "Låt inaktiva flikar vila": [
+    "Put inactive tabs to sleep",
+    "Inaktive Tabs in den Ruhezustand versetzen",
+    "Suspender las pestañas inactivas",
+    "Mettre les onglets inactifs en veille"
+  ],
+  "Vilande flikar använder ingen processor och mindre minne. Flikar som spelar ljud eller castar vilar inte.": [
+    "Sleeping tabs use less memory and no CPU time. Tabs playing audio or casting stay active.",
+    "Ruhende Tabs sparen Speicher und beanspruchen keine Prozessorzeit. Tabs mit Audiowiedergabe oder laufender Übertragung bleiben aktiv.",
+    "Las pestañas suspendidas usan menos memoria y no consumen CPU. Las que reproducen audio o transmiten contenido siguen activas.",
+    "Les onglets en veille utilisent moins de mémoire et ne sollicitent pas le processeur. Les onglets qui lisent du son ou diffusent du contenu restent actifs."
+  ],
+  "Vila efter": [
+    "Sleep after",
+    "Ruhezustand nach",
+    "Suspender tras",
+    "Mise en veille après"
+  ],
+  "30 sekunder": [
+    "30 seconds",
+    "30 Sekunden",
+    "30 segundos",
+    "30 secondes"
+  ],
+  "1 minut": [
+    "1 minute",
+    "1 Minute",
+    "1 minuto",
+    "1 minute"
+  ],
+  "5 minuter": [
+    "5 minutes",
+    "5 Minuten",
+    "5 minutos",
+    "5 minutes"
+  ],
+  "15 minuter": [
+    "15 minutes",
+    "15 Minuten",
+    "15 minutos",
+    "15 minutes"
+  ],
+  "Frigör allt minne efter": [
+    "Free all memory after",
+    "Speicher vollständig freigeben nach",
+    "Liberar toda la memoria tras",
+    "Libérer toute la mémoire après"
+  ],
+  "Fliken läses in på nytt när du går tillbaka. Text i formulär som inte har skickats försvinner.": [
+    "The tab reloads when you return. Unsubmitted form entries are lost.",
+    "Beim Zurückkehren wird der Tab neu geladen. Nicht gesendete Formulareingaben gehen verloren.",
+    "La pestaña se volverá a cargar al regresar. Se perderán los datos de formularios sin enviar.",
+    "L’onglet se recharge à votre retour. Les données de formulaire non envoyées seront perdues."
+  ],
+  "Aldrig": [
+    "Never",
+    "Nie",
+    "Nunca",
+    "Jamais"
+  ],
+  "30 minuter": [
+    "30 minutes",
+    "30 Minuten",
+    "30 minutos",
+    "30 minutes"
+  ],
+  "1 timme": [
+    "1 hour",
+    "1 Stunde",
+    "1 hora",
+    "1 heure"
+  ],
+  "2 timmar": [
+    "2 hours",
+    "2 Stunden",
+    "2 horas",
+    "2 heures"
+  ],
+  "4 timmar": [
+    "4 hours",
+    "4 Stunden",
+    "4 horas",
+    "4 heures"
+  ],
+  "Hämtningar": [
+    "Downloads",
+    "Downloads",
+    "Descargas",
+    "Téléchargements"
+  ],
+  "Mapp": [
+    "Folder",
+    "Ordner",
+    "Carpeta",
+    "Dossier"
+  ],
+  "Windows vanliga hämtningsmapp": [
+    "Default Windows downloads folder",
+    "Standard-Downloadordner von Windows",
+    "Carpeta de descargas predeterminada de Windows",
+    "Dossier de téléchargement par défaut de Windows"
+  ],
+  "Återställ": [
+    "Reset",
+    "Zurücksetzen",
+    "Restablecer",
+    "Réinitialiser"
+  ],
+  "Ändra…": [
+    "Change…",
+    "Ändern…",
+    "Cambiar…",
+    "Modifier…"
+  ],
+  "Fråga var varje fil ska sparas": [
+    "Ask where to save each file",
+    "Für jede Datei nach dem Speicherort fragen",
+    "Preguntar dónde guardar cada archivo",
+    "Demander où enregistrer chaque fichier"
+  ],
+  "Rensa webbläsardata": [
+    "Clear browsing data",
+    "Browserdaten löschen",
+    "Borrar datos de navegación",
+    "Effacer les données de navigation"
+  ],
+  "Bokmärken, lösenord och hämtade filer finns kvar.": [
+    "Bookmarks, passwords and downloaded files are kept.",
+    "Lesezeichen, Passwörter und heruntergeladene Dateien bleiben erhalten.",
+    "Se conservarán los marcadores, las contraseñas y los archivos descargados.",
+    "Les favoris, les mots de passe et les fichiers téléchargés sont conservés."
+  ],
+  "Behörigheter för webbplatser": [
+    "Site permissions",
+    "Websiteberechtigungen",
+    "Permisos de sitios web",
+    "Autorisations des sites"
+  ],
+  "Importera bokmärken": [
+    "Import bookmarks",
+    "Lesezeichen importieren",
+    "Importar marcadores",
+    "Importer des favoris"
+  ],
+  "Från en annan webbläsare": [
+    "From another browser",
+    "Aus einem anderen Browser",
+    "Desde otro navegador",
+    "Depuis un autre navigateur"
+  ],
+  "Dubbletter hoppas över. Den andra webbläsaren ändras inte.": [
+    "Duplicates are skipped. The other browser stays unchanged.",
+    "Duplikate werden übersprungen. Der andere Browser bleibt unverändert.",
+    "Se omitirán los duplicados. El otro navegador no se modificará.",
+    "Les doublons sont ignorés. L’autre navigateur reste inchangé."
+  ],
+  "Hittade ingen annan webbläsare": [
+    "No other browser found",
+    "Kein anderer Browser gefunden",
+    "No se encontró otro navegador",
+    "Aucun autre navigateur trouvé"
+  ],
+  "Norr kan importera från Chrome, Brave och Edge.": [
+    "Norr can import from Chrome, Brave and Edge.",
+    "Norr kann Lesezeichen aus Chrome, Brave und Edge importieren.",
+    "Norr puede importar marcadores de Chrome, Brave y Edge.",
+    "Norr peut importer les favoris de Chrome, Brave et Edge."
+  ],
+  "Kortkommandon": [
+    "Keyboard shortcuts",
+    "Tastenkombinationen",
+    "Atajos de teclado",
+    "Raccourcis clavier"
+  ],
+  "Adressfältet": [
+    "Address bar",
+    "Adressleiste",
+    "Barra de direcciones",
+    "Barre d’adresse"
+  ],
+  "Ny flik": [
+    "New tab",
+    "Neuer Tab",
+    "Nueva pestaña",
+    "Nouvel onglet"
+  ],
+  "Stäng flik": [
+    "Close tab",
+    "Tab schließen",
+    "Cerrar pestaña",
+    "Fermer l’onglet"
+  ],
+  "Öppna stängd flik": [
+    "Reopen closed tab",
+    "Geschlossenen Tab wieder öffnen",
+    "Volver a abrir la pestaña cerrada",
+    "Rouvrir l’onglet fermé"
+  ],
+  "Nästa flik": [
+    "Next tab",
+    "Nächster Tab",
+    "Pestaña siguiente",
+    "Onglet suivant"
+  ],
+  "Gå till flik 1–8": [
+    "Go to tab 1–8",
+    "Zu Tab 1–8 wechseln",
+    "Ir a la pestaña 1–8",
+    "Accéder à l’onglet 1 à 8"
+  ],
+  "Nytt fönster": [
+    "New window",
+    "Neues Fenster",
+    "Nueva ventana",
+    "Nouvelle fenêtre"
+  ],
+  "Ny inkognitoflik": [
+    "New incognito tab",
+    "Neuer Inkognitotab",
+    "Nueva pestaña de incógnito",
+    "Nouvel onglet de navigation privée"
+  ],
+  "Sök på sidan": [
+    "Find on page",
+    "Auf Seite suchen",
+    "Buscar en la página",
+    "Rechercher dans la page"
+  ],
+  "Skriv ut": [
+    "Print",
+    "Drucken",
+    "Imprimir",
+    "Imprimer"
+  ],
+  "Helskärm": [
+    "Full screen",
+    "Vollbild",
+    "Pantalla completa",
+    "Plein écran"
+  ],
+  "Zooma": [
+    "Zoom",
+    "Zoom",
+    "Zoom",
+    "Zoom"
+  ],
+  "Spara bokmärke": [
+    "Save bookmark",
+    "Lesezeichen speichern",
+    "Guardar marcador",
+    "Enregistrer le favori"
+  ],
+  "Bokmärkesfältet": [
+    "Bookmarks bar",
+    "Lesezeichenleiste",
+    "Barra de marcadores",
+    "Barre des favoris"
+  ],
+  "Webbskript": [
+    "Web scripts",
+    "Webskripte",
+    "Scripts web",
+    "Scripts web"
+  ],
+  "Bild-i-bild": [
+    "Picture in picture",
+    "Bild im Bild",
+    "Imagen en imagen",
+    "Incrustation vidéo"
+  ],
+  "Källkod": [
+    "Source code",
+    "Quelltext",
+    "Código fuente",
+    "Code source"
+  ],
+  "Granska": [
+    "Inspect",
+    "Untersuchen",
+    "Inspeccionar",
+    "Inspecter"
+  ],
+  "Rensa data": [
+    "Clear data",
+    "Daten löschen",
+    "Borrar datos",
+    "Effacer les données"
+  ],
+  "Om Norr": [
+    "About Norr",
+    "Über Norr",
+    "Acerca de Norr",
+    "À propos de Norr"
+  ],
+  "Webbmotor: Microsoft Edge WebView2 ": [
+    "Browser engine – Microsoft Edge WebView2 ",
+    "Browser-Engine – Microsoft Edge WebView2 ",
+    "Motor del navegador – Microsoft Edge WebView2 ",
+    "Moteur du navigateur – Microsoft Edge WebView2 "
+  ],
+  "okänd version": [
+    "unknown version",
+    "unbekannte Version",
+    "versión desconocida",
+    "version inconnue"
+  ],
+  "Profilmapp": [
+    "Profile folder",
+    "Profilordner",
+    "Carpeta del perfil",
+    "Dossier du profil"
+  ],
+  "Återställ inställningar": [
+    "Reset settings",
+    "Einstellungen zurücksetzen",
+    "Restablecer la configuración",
+    "Réinitialiser les paramètres"
+  ],
+  "Bokmärken, historik, lösenord och skript finns kvar.": [
+    "Bookmarks, history, passwords and scripts are kept.",
+    "Lesezeichen, Verlauf, Passwörter und Skripte bleiben erhalten.",
+    "Se conservarán los marcadores, el historial, las contraseñas y los scripts.",
+    "Les favoris, l’historique, les mots de passe et les scripts sont conservés."
+  ],
+  "Återställa alla inställningar?": [
+    "Reset all settings?",
+    "Alle Einstellungen zurücksetzen?",
+    "¿Restablecer toda la configuración?",
+    "Réinitialiser tous les paramètres ?"
+  ],
+  "Ingen inställning matchar sökningen.": [
+    "No settings match your search.",
+    "Keine passenden Einstellungen gefunden.",
+    "No hay ajustes que coincidan con la búsqueda.",
+    "Aucun paramètre ne correspond à la recherche."
+  ],
+  "Webbläsardata har rensats.": [
+    "Browsing data cleared.",
+    "Browserdaten gelöscht.",
+    "Se borraron los datos de navegación.",
+    "Données de navigation effacées."
+  ],
+  "All data kunde inte rensas.": [
+    "Some data could not be cleared.",
+    "Einige Daten konnten nicht gelöscht werden.",
+    "No se pudieron borrar todos los datos.",
+    "Certaines données n’ont pas pu être effacées."
+  ],
+  " bokmärken importerades.": [
+    " bookmarks imported.",
+    " Lesezeichen importiert.",
+    " marcadores importados.",
+    " favoris importés."
+  ],
+  "Alla bokmärken fanns redan.": [
+    "All bookmarks already existed.",
+    "Alle Lesezeichen waren bereits vorhanden.",
+    "Todos los marcadores ya existían.",
+    "Tous les favoris existaient déjà."
+  ],
+  "Flera hämtningar": [
+    "Multiple downloads",
+    "Mehrere Downloads",
+    "Descargas múltiples",
+    "Téléchargements multiples"
+  ],
+  "Filer": [
+    "Files",
+    "Dateien",
+    "Archivos",
+    "Fichiers"
+  ],
+  "Autouppspelning": [
+    "Autoplay",
+    "Automatische Wiedergabe",
+    "Reproducción automática",
+    "Lecture automatique"
+  ],
+  "Typsnitt": [
+    "Fonts",
+    "Schriftarten",
+    "Fuentes",
+    "Polices"
+  ],
+  "Fönster": [
+    "Windows",
+    "Fenster",
+    "Ventanas",
+    "Fenêtres"
+  ],
+  "Annat": [
+    "Other",
+    "Sonstiges",
+    "Otro",
+    "Autre"
+  ],
+  "Tillåts": [
+    "Allowed",
+    "Erlaubt",
+    "Permitido",
+    "Autorisé"
+  ],
+  "Nekas": [
+    "Blocked",
+    "Blockiert",
+    "Bloqueado",
+    "Bloqué"
+  ],
+  "Glöm valet för ": [
+    "Forget choice for ",
+    "Entscheidung zurücksetzen für ",
+    "Olvidar la elección para ",
+    "Oublier le choix pour "
+  ],
+  "Inga webbplatser har egna behörigheter ännu.": [
+    "No sites have custom permissions yet.",
+    "Bisher gibt es keine individuellen Websiteberechtigungen.",
+    "Aún no hay sitios con permisos personalizados.",
+    "Aucun site n’a encore d’autorisations personnalisées."
+  ],
+  "Hämtar status…": [
+    "Loading status…",
+    "Status wird geladen…",
+    "Cargando el estado…",
+    "Chargement de l’état…"
+  ],
+  "Uppdaterar…": [
+    "Updating…",
+    "Wird aktualisiert…",
+    "Actualizando…",
+    "Mise à jour…"
+  ],
+  "Uppdatera nu": [
+    "Update now",
+    "Jetzt aktualisieren",
+    "Actualizar ahora",
+    "Mettre à jour"
+  ],
+  "Blockerade anrop totalt": [
+    "Total requests blocked",
+    "Blockierte Anfragen insgesamt",
+    "Total de solicitudes bloqueadas",
+    "Total des requêtes bloquées"
+  ],
+  "Aktiva filterlistor": [
+    "Active filter lists",
+    "Aktive Filterlisten",
+    "Listas de filtros activas",
+    "Listes de filtres actives"
+  ],
+  "Filterlistor": [
+    "Filter lists",
+    "Filterlisten",
+    "Listas de filtros",
+    "Listes de filtres"
+  ],
+  "Uppdatera automatiskt": [
+    "Update automatically",
+    "Automatisch aktualisieren",
+    "Actualizar automáticamente",
+    "Mettre à jour automatiquement"
+  ],
+  "Norr hämtar nya listor var fjärde dag från listornas egna webbplatser.": [
+    "Norr checks the lists’ own sites for updates every four days.",
+    "Norr lädt alle vier Tage neue Listen von den Websites der Anbieter.",
+    "Norr descarga listas nuevas cada cuatro días desde los sitios de sus proveedores.",
+    "Norr télécharge de nouvelles listes tous les quatre jours depuis les sites des fournisseurs."
+  ],
+  "Svenska annonser": [
+    "Swedish ads",
+    "Schwedische Werbung",
+    "Anuncios suecos",
+    "Publicités suédoises"
+  ],
+  "Frellwits svenska filter för svenska webbplatser och annonsnätverk.": [
+    "Frellwit’s filter for Swedish websites and ad networks.",
+    "Frellwits Filter für schwedische Websites und Werbenetzwerke.",
+    "Filtro de Frellwit para sitios y redes publicitarias de Suecia.",
+    "Filtre de Frellwit pour les sites et les réseaux publicitaires suédois."
+  ],
+  "uBlocks filter": [
+    "uBlock filters",
+    "uBlock-Filter",
+    "Filtros de uBlock",
+    "Filtres uBlock"
+  ],
+  "Tar fler annonser och rättar sidor som annars går sönder.": [
+    "Blocks more ads and fixes sites that would otherwise break.",
+    "Blockiert mehr Werbung und behebt Darstellungsfehler auf Websites.",
+    "Bloquea más anuncios y corrige problemas en algunos sitios.",
+    "Bloque davantage de publicités et corrige des problèmes de fonctionnement sur certains sites."
+  ],
+  "Webbplatser där skyddet är av": [
+    "Sites with protection turned off",
+    "Websites ohne Schutz",
+    "Sitios con la protección desactivada",
+    "Sites dont la protection est désactivée"
+  ],
+  "Slå på skyddet": [
+    "Turn on protection",
+    "Schutz aktivieren",
+    "Activar la protección",
+    "Activer la protection"
+  ],
+  "Skyddet är på överallt. Stäng av det för en webbplats med skölden i verktygsfältet.": [
+    "Protection is on for all sites. Use the shield in the toolbar to turn it off for a site.",
+    "Der Schutz ist überall aktiv. Über das Schild in der Symbolleiste kannst du ihn für eine Website deaktivieren.",
+    "La protección está activada en todos los sitios. Usa el escudo de la barra de herramientas para desactivarla en un sitio.",
+    "La protection est active sur tous les sites. Utilisez le bouclier de la barre d’outils pour la désactiver sur un site."
+  ],
+  "Annonser i YouTubes spelare tas bort av ett eget filter. Annonser som är inbakade i själva videon kan inte tas bort.": [
+    "A separate filter removes ads in the YouTube player. It can’t remove ads that are part of the video itself.",
+    "Ein eigener Filter entfernt Werbung im YouTube-Player. Direkt ins Video eingebettete Werbung lässt sich nicht entfernen.",
+    "Un filtro independiente elimina los anuncios del reproductor de YouTube. Los anuncios integrados en el propio vídeo no se pueden eliminar.",
+    "Un filtre distinct supprime les publicités du lecteur YouTube. Les publicités intégrées à la vidéo elle-même ne peuvent pas être supprimées."
+  ],
+  "Lägg till": [
+    "Add",
+    "Hinzufügen",
+    "Añadir",
+    "Ajouter"
+  ],
+  "Sök på namn, adress eller mapp": [
+    "Search by name, address or folder",
+    "Nach Name, Adresse oder Ordner suchen",
+    "Buscar por nombre, dirección o carpeta",
+    "Rechercher par nom, adresse ou dossier"
+  ],
+  "Alla": [
+    "All",
+    "Alle",
+    "Todos",
+    "Tous"
+  ],
+  "Utan mapp": [
+    "No folder",
+    "Ohne Ordner",
+    "Sin carpeta",
+    "Sans dossier"
+  ],
+  "Öppna i ny flik": [
+    "Open in new tab",
+    "In neuem Tab öffnen",
+    "Abrir en una pestaña nueva",
+    "Ouvrir dans un nouvel onglet"
+  ],
+  "Redigera": [
+    "Edit",
+    "Bearbeiten",
+    "Editar",
+    "Modifier"
+  ],
+  "Ta bort": [
+    "Remove",
+    "Entfernen",
+    "Eliminar",
+    "Supprimer"
+  ],
+  "Inga bokmärken matchar.": [
+    "No matching bookmarks.",
+    "Keine passenden Lesezeichen.",
+    "No hay marcadores que coincidan.",
+    "Aucun favori correspondant."
+  ],
+  "Tryck på stjärnan eller Ctrl+D för att spara en sida. Du kan importera från Chrome, Brave och Edge i inställningarna.": [
+    "Click the star or press Ctrl+D to bookmark a page. You can import bookmarks from Chrome, Brave and Edge in Settings.",
+    "Klicke auf den Stern oder drücke Strg+D, um eine Seite zu speichern. In den Einstellungen kannst du Lesezeichen aus Chrome, Brave und Edge importieren.",
+    "Haz clic en la estrella o pulsa Ctrl+D para guardar una página. En Configuración puedes importar marcadores de Chrome, Brave y Edge.",
+    "Cliquez sur l’étoile ou appuyez sur Ctrl+D pour ajouter une page aux favoris. Les paramètres permettent d’importer des favoris de Chrome, Brave et Edge."
+  ],
+  "Dra en rad för att ändra ordningen, eller släpp den på en mapp. Ordningen är densamma i bokmärkesfältet.": [
+    "Drag a row to reorder it or drop it on a folder. The bookmarks bar uses the same order.",
+    "Ziehe eine Zeile an eine andere Stelle oder in einen Ordner. Die Reihenfolge gilt auch für die Lesezeichenleiste.",
+    "Arrastra una fila para reordenarla o suéltala en una carpeta. La barra de marcadores usa el mismo orden.",
+    "Faites glisser une ligne pour la déplacer ou la déposer dans un dossier. La barre des favoris suit le même ordre."
+  ],
+  "Rensa listan": [
+    "Clear list",
+    "Liste leeren",
+    "Borrar lista",
+    "Effacer la liste"
+  ],
+  "Sök bland hämtade filer": [
+    "Search downloads",
+    "Downloads durchsuchen",
+    "Buscar en las descargas",
+    "Rechercher dans les téléchargements"
+  ],
+  " av ": [
+    " of ",
+    " von ",
+    " de ",
+    " sur "
+  ],
+  "Avbruten": [
+    "Canceled",
+    "Abgebrochen",
+    "Cancelada",
+    "Annulé"
+  ],
+  "Flyttad eller borttagen": [
+    "Moved or deleted",
+    "Verschoben oder gelöscht",
+    "Movido o eliminado",
+    "Déplacé ou supprimé"
+  ],
+  "Avbryt": [
+    "Cancel",
+    "Abbrechen",
+    "Cancelar",
+    "Annuler"
+  ],
+  "Ta bort ur listan. Filen finns kvar.": [
+    "Remove from the list. The file is kept.",
+    "Aus der Liste entfernen. Die Datei bleibt erhalten.",
+    "Quitar de la lista. El archivo se conservará.",
+    "Retirer de la liste. Le fichier sera conservé."
+  ],
+  "Visa i mappen": [
+    "Show in folder",
+    "Im Ordner anzeigen",
+    "Mostrar en la carpeta",
+    "Afficher dans le dossier"
+  ],
+  "Inga filer matchar sökningen.": [
+    "No files match your search.",
+    "Keine passenden Dateien gefunden.",
+    "No hay archivos que coincidan con la búsqueda.",
+    "Aucun fichier ne correspond à la recherche."
+  ],
+  "Filer du hämtar visas här.": [
+    "Files you download appear here.",
+    "Heruntergeladene Dateien werden hier angezeigt.",
+    "Aquí aparecen los archivos que descargas.",
+    "Les fichiers téléchargés s’affichent ici."
+  ],
+  "Sök på namn eller webbplats": [
+    "Search by name or site",
+    "Nach Name oder Website suchen",
+    "Buscar por nombre o sitio",
+    "Rechercher par nom ou par site"
+  ],
+  " rader": [
+    " lines",
+    " Zeilen",
+    " líneas",
+    " lignes"
+  ],
+  " steg": [
+    " steps",
+    " Schritte",
+    " pasos",
+    " étapes"
+  ],
+  "Ta bort ": [
+    "Remove ",
+    "Entfernen – ",
+    "Eliminar ",
+    "Supprimer "
+  ],
+  "Öppna ": [
+    "Open ",
+    "Öffnen – ",
+    "Abrir ",
+    "Ouvrir "
+  ],
+  "Inga skript matchar sökningen.": [
+    "No matching scripts.",
+    "Keine passenden Skripte.",
+    "No hay scripts que coincidan.",
+    "Aucun script correspondant."
+  ],
+  "Du har inga sparade skript ännu.": [
+    "You have no saved scripts yet.",
+    "Du hast noch keine Skripte gespeichert.",
+    "Aún no tienes scripts guardados.",
+    "Vous n’avez pas encore de scripts enregistrés."
+  ],
+  "Skript hör till en webbplats. Öppna webbplatsen och tryck Ctrl+Skift+K för att skriva, bygga med block eller köra.": [
+    "Scripts belong to a site. Open the site and press Ctrl+Shift+K to write, build with blocks or run a script.",
+    "Skripte gehören zu einer Website. Öffne sie und drücke Strg+Umschalt+K, um ein Skript zu schreiben, aus Blöcken zu erstellen oder auszuführen.",
+    "Cada script pertenece a un sitio. Ábrelo y pulsa Ctrl+Mayús+K para escribir, crear con bloques o ejecutar un script.",
+    "Chaque script est associé à un site. Ouvrez-le et appuyez sur Ctrl+Maj+K pour écrire un script, le créer avec des blocs ou l’exécuter."
+  ],
+  "Tema i Norr": [
+    "Browser theme",
+    "Browserdesign",
+    "Tema del navegador",
+    "Thème du navigateur"
+  ],
+  "Ändrar färgerna i menyer, verktygsfält och på Norrs egna sidor.": [
+    "Changes the colors of menus, toolbars and Norr’s own pages.",
+    "Ändert die Farben von Menüs, Symbolleisten und Norr-Seiten.",
+    "Cambia los colores de los menús, las barras de herramientas y las páginas de Norr.",
+    "Modifie les couleurs des menus, des barres d’outils et des pages de Norr."
+  ],
+  "Språk i Norr": [
+    "Browser language",
+    "Browsersprache",
+    "Idioma del navegador",
+    "Langue du navigateur"
+  ],
+  "Rensa {period}?": [
+    "Clear browsing data for this period ({period})?",
+    "Browserdaten für diesen Zeitraum löschen ({period})?",
+    "¿Borrar los datos de este período ({period})?",
+    "Effacer les données de cette période ({period}) ?"
+  ],
+  "Ta bort ”{name}”?": [
+    "Remove “{name}”?",
+    "„{name}“ entfernen?",
+    "¿Eliminar «{name}»?",
+    "Supprimer « {name} » ?"
+  ],
+  "Visa fler ({count} kvar)": [
+    "Show more ({count} remaining)",
+    "Mehr anzeigen ({count} übrig)",
+    "Mostrar más (quedan {count})",
+    "Afficher la suite ({count} restants)"
+  ],
+  "Ett bokmärke importerades.": [
+    "One bookmark imported.",
+    "Ein Lesezeichen importiert.",
+    "Se importó un marcador.",
+    "Un favori importé."
+  ],
+  "Skift": [
+    "Shift",
+    "Umschalt",
+    "Mayús",
+    "Maj"
+  ],
+  "Ctrl": [
+    "Ctrl",
+    "Strg",
+    "Ctrl",
+    "Ctrl"
+  ],
+  "Delete": [
+    "Delete",
+    "Entf",
+    "Supr",
+    "Suppr"
+  ],
+  "Använd öppna flikar": [
+    "Use open tabs",
+    "Offene Tabs verwenden",
+    "Usar pestañas abiertas",
+    "Utiliser les onglets ouverts"
+  ],
+  "Ersätta listan med öppna flikar i det här fönstret?": [
+    "Replace the list with the open tabs in this window?",
+    "Liste durch die offenen Tabs in diesem Fenster ersetzen?",
+    "¿Sustituir la lista por las pestañas abiertas en esta ventana?",
+    "Remplacer la liste par les onglets ouverts dans cette fenêtre ?"
+  ],
+  "Ersätt": [
+    "Replace",
+    "Ersetzen",
+    "Sustituir",
+    "Remplacer"
+  ],
+  "Sidor som öppnas vid start": [
+    "Pages to open on startup",
+    "Beim Start zu öffnende Seiten",
+    "Páginas que se abren al iniciar",
+    "Pages à ouvrir au démarrage"
+  ],
+  "Till exempel svt.se": [
+    "e.g. example.com",
+    "z. B. example.com",
+    "Por ejemplo, example.com",
+    "Par exemple, example.com"
+  ],
+  "Ange en webbadress, till exempel svt.se.": [
+    "Enter a web address, such as example.com.",
+    "Gib eine Webadresse ein, z. B. example.com.",
+    "Escribe una dirección web, como example.com.",
+    "Saisissez une adresse Web, par exemple example.com."
+  ],
+  "Sidan finns redan i listan.": [
+    "This page is already on the list.",
+    "Diese Seite steht schon auf der Liste.",
+    "Esta página ya está en la lista.",
+    "Cette page figure déjà dans la liste."
+  ],
+  "Avbryt redigeringen": [
+    "Cancel editing",
+    "Bearbeitung abbrechen",
+    "Cancelar edición",
+    "Annuler la modification"
+  ],
+  "Ny webbadress": [
+    "New web address",
+    "Neue Webadresse",
+    "Nueva dirección web",
+    "Nouvelle adresse Web"
+  ],
+  "Ändra webbadress": [
+    "Edit web address",
+    "Webadresse bearbeiten",
+    "Editar dirección web",
+    "Modifier l’adresse Web"
+  ],
+  "Flytta upp sida {n}": [
+    "Move page {n} up",
+    "Seite {n} nach oben verschieben",
+    "Subir la página {n}",
+    "Monter la page {n}"
+  ],
+  "Flytta ned sida {n}": [
+    "Move page {n} down",
+    "Seite {n} nach unten verschieben",
+    "Bajar la página {n}",
+    "Descendre la page {n}"
+  ],
+  "Ta bort sida {n}": [
+    "Remove page {n}",
+    "Seite {n} entfernen",
+    "Quitar la página {n}",
+    "Supprimer la page {n}"
+  ],
+  "Redigera sida {n}": [
+    "Edit page {n}",
+    "Seite {n} bearbeiten",
+    "Editar la página {n}",
+    "Modifier la page {n}"
+  ],
+  "Hämta sidor från det här fönstret. Fästa flikar och inkognitoflikar hoppas över.": [
+    "Use pages from this window. Pinned and incognito tabs are skipped.",
+    "Seiten aus diesem Fenster übernehmen. Angeheftete Tabs und Inkognito-Tabs werden übersprungen.",
+    "Usa las páginas de esta ventana. Se omiten las pestañas fijadas y de incógnito.",
+    "Utilisez les pages de cette fenêtre. Les onglets épinglés et privés sont ignorés."
+  ],
+  "Den första sidan visas direkt. Du kan lägga till upp till 20 sidor.": [
+    "Norr shows the first page at startup. You can add up to 20 pages.",
+    "Die erste Seite wird sofort angezeigt. Du kannst bis zu 20 Seiten hinzufügen.",
+    "La primera página se muestra al iniciar. Puedes añadir hasta 20 páginas.",
+    "La première page s’affiche au démarrage. Vous pouvez ajouter jusqu’à 20 pages."
+  ],
+  "Norr öppnar en ny flik tills du lägger till en sida.": [
+    "Norr opens a new tab until you add a page.",
+    "Solange du keine Seite hinzufügst, öffnet Norr einen neuen Tab.",
+    "Norr abrirá una pestaña nueva hasta que añadas una página.",
+    "Norr ouvre un nouvel onglet tant que vous n’avez pas ajouté de page."
+  ],
+  "Öppna en ny flik": [
+    "Open a new tab",
+    "Neuen Tab öffnen",
+    "Abrir una pestaña nueva",
+    "Ouvrir un nouvel onglet"
+  ],
+  "Öppna valda sidor": [
+    "Open selected pages",
+    "Ausgewählte Seiten öffnen",
+    "Abrir páginas seleccionadas",
+    "Ouvrir les pages choisies"
+  ],
+  "För hemknappen och ”Öppna startsidan”. Lämna tomt för Norrs egen sida.": [
+    "Used by the Home button and “Open the home page”. Leave blank for Norr’s own page.",
+    "Für die Schaltfläche „Startseite“ und „Startseite öffnen“. Für die Norr-Startseite leer lassen.",
+    "Se usa con el botón de inicio y «Abrir la página principal». Déjalo en blanco para usar la de Norr.",
+    "Pour le bouton Accueil et l’option « Ouvrir la page d’accueil ». Laissez ce champ vide pour utiliser la page de Norr."
+  ],
+  "Norrs nya flik": [
+    "Norr’s new tab page",
+    "Neuer Tab in Norr",
+    "Nueva pestaña de Norr",
+    "Nouvel onglet de Norr"
+  ],
+  "Välj Anpassa på sidan för att ändra bakgrund och snabblänkar.": [
+    "Select Customize on the page to change the background and shortcuts.",
+    "Wähle auf der Seite „Anpassen“, um Hintergrund und Schnellzugriffe zu ändern.",
+    "Selecciona Personalizar en la página para cambiar el fondo y los accesos directos.",
+    "Choisissez Personnaliser sur la page pour modifier le fond et les raccourcis."
+  ],
+  "Öppna ny flik": [
+    "Open new tab",
+    "Neuen Tab öffnen",
+    "Abrir pestaña nueva",
+    "Ouvrir un nouvel onglet"
+  ],
+  "Adressen är för lång.": [
+    "The address is too long.",
+    "Die Adresse ist zu lang.",
+    "La dirección es demasiado larga.",
+    "L’adresse est trop longue."
+  ],
+  "Du kan öppna högst 20 sidor vid start.": [
+    "You can open up to 20 pages on startup.",
+    "Du kannst beim Start höchstens 20 Seiten öffnen.",
+    "Puedes abrir hasta 20 páginas al iniciar.",
+    "Vous pouvez ouvrir jusqu’à 20 pages au démarrage."
+  ],
+  "Det finns inga vanliga webbflikar att lägga till i det här fönstret.": [
+    "There are no regular web tabs to add in this window.",
+    "In diesem Fenster gibt es keine normalen Webseiten-Tabs zum Hinzufügen.",
+    "No hay pestañas web normales que añadir en esta ventana.",
+    "Cette fenêtre ne contient aucun onglet Web standard à ajouter."
+  ],
+  "Licenser": [
+    "Licenses",
+    "Lizenzen",
+    "Licencias",
+    "Licences"
+  ],
+  "Alla rättigheter förbehållna för Norrs egen kod. Tredjepartskomponenter har egna villkor.": [
+    "All rights reserved for Norr’s own code. Third-party components have their own terms.",
+    "Alle Rechte am eigenen Code von Norr vorbehalten. Für Komponenten von Drittanbietern gelten eigene Bedingungen.",
+    "Todos los derechos reservados sobre el código propio de Norr. Los componentes de terceros tienen sus propias condiciones.",
+    "Tous droits réservés sur le code propre à Norr. Les composants tiers sont soumis à leurs propres conditions."
+  ],
+  "Visa licenser": [
+    "View licenses",
+    "Lizenzen anzeigen",
+    "Ver licencias",
+    "Voir les licences"
+  ],
+  "Tredjepartslicenser": [
+    "Third-party licenses",
+    "Drittanbieterlizenzen",
+    "Licencias de terceros",
+    "Licences tierces"
+  ],
+  "Sök efter paket eller licens": [
+    "Search packages or licenses",
+    "Paket oder Lizenz suchen",
+    "Buscar paquetes o licencias",
+    "Rechercher un paquet ou une licence"
+  ],
+  "Norrs egen kod": [
+    "Norr’s own code",
+    "Eigener Code von Norr",
+    "Código propio de Norr",
+    "Code propre à Norr"
+  ],
+  "Alla rättigheter förbehållna": [
+    "All rights reserved",
+    "Alle Rechte vorbehalten",
+    "Todos los derechos reservados",
+    "Tous droits réservés"
+  ],
+  "Norrs licens": [
+    "Norr license",
+    "Lizenz für Norr",
+    "Licencia de Norr",
+    "Licence de Norr"
+  ],
+  "EasyList och EasyPrivacy": [
+    "EasyList and EasyPrivacy",
+    "EasyList und EasyPrivacy",
+    "EasyList y EasyPrivacy",
+    "EasyList et EasyPrivacy"
+  ],
+  "The EasyList authors har skapat filterlistorna. Norr sammanställer de regler som stöds till ett filterindex. Samma licens gäller för listorna och indexet.": [
+    "The EasyList authors created these filter lists. Norr compiles supported rules into an index. The lists and the index share the same license.",
+    "Die Filterlisten stammen von The EasyList authors. Norr erstellt aus den unterstützten Regeln einen Index. Für Listen und Index gilt dieselbe Lizenz.",
+    "The EasyList authors crearon estas listas de filtros. Norr compila las reglas compatibles en un índice. Las listas y el índice comparten la misma licencia.",
+    "Ces listes de filtres sont fournies par The EasyList authors. Norr compile les règles prises en charge dans un index. Les listes et l’index ont la même licence."
+  ],
+  "Norr använder Braves filtermotor utan ändringar.": [
+    "Norr uses Brave’s filtering engine without modifications.",
+    "Norr verwendet die Filter-Engine von Brave unverändert.",
+    "Norr utiliza el motor de filtrado de Brave sin modificaciones.",
+    "Norr utilise le moteur de filtrage de Brave sans modification."
+  ],
+  "Källkod för adblock 0.14.0": [
+    "Source code for adblock 0.14.0",
+    "Quellcode von adblock 0.14.0",
+    "Código fuente de adblock 0.14.0",
+    "Code source d’adblock 0.14.0"
+  ],
+  "Alla tredjepartskomponenter": [
+    "All third-party components",
+    "Alle Drittanbieterkomponenten",
+    "Todos los componentes de terceros",
+    "Tous les composants tiers"
+  ],
+  "Licenser och källor": [
+    "Licenses and sources",
+    "Lizenzen und Quellen",
+    "Licencias y fuentes",
+    "Licences et sources"
+  ],
+  "Licenstexterna är inbyggda och går att läsa utan internetanslutning.": [
+    "License texts are built into Norr and available offline.",
+    "Die Lizenztexte sind in Norr enthalten und können offline gelesen werden.",
+    "Las licencias están incluidas en Norr y se pueden consultar sin conexión.",
+    "Les licences sont intégrées à Norr et consultables hors ligne."
+  ]
+}

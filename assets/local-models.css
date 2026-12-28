@@ -1,0 +1,56 @@
+/* Local model setup shares the editor's viewport and typography. */
+.chat-connect-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px }
+.chat-connect-actions .btn { margin: 0 }
+.chat-header .has-download { color: var(--success); background: #203d3d }
+.local-models { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 15px 16px }
+.btn.local-open { color: #decfff; background: #332d48; font-size: 12px; min-height: 31px }
+.btn.local-open:enabled:hover { background: #453b62 }
+.local-controls { position: sticky; top: 0; background: #191a24; padding: 12px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 10px }
+.local-switch { border: 1px solid #414255; padding: 2px; background: #13141d; border-radius: 8px; gap: 2px }
+.local-switch button { font-size: 12px; padding: 4px 12px; font-weight: 560; color: var(--muted) }
+.local-switch [aria-pressed=true] { color: #e7dfff; background: #423856 }
+.local-status { padding: 8px 0 0 3px; gap: 7px }
+.local-status strong { font-weight: 500; color: var(--text) }
+.local-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted) }
+.local-dot.online { background: var(--success) }
+.local-dot.offline { background: var(--danger) }
+.local-models h3 { font-weight: 600; font-size: 14px; letter-spacing: -.01em }
+.local-catalog > h3 { margin: 14px 0 9px }
+.local-cards { display: grid; gap: 7px }
+.local-card, .local-installed { border: 1px solid #363848; background: #21232f; border-radius: 9px }
+.local-card { padding: 10px 12px; gap: 12px }
+.local-card:hover { border-color: #60557b }
+.local-name { line-height: 1.4; gap: 7px; flex-wrap: wrap }
+.local-name strong { font-weight: 590; font-size: 13px }
+.local-name span { background: #39344e; color: #dccbff; padding: 1px 5px; border-radius: 4px; font-size: 11px }
+.local-card .hint { margin: 3px 0 }
+.local-card code, .local-confirm code { color: #b0b3cd; font: 11.5px/1.35 Consolas, monospace; overflow-wrap: anywhere; user-select: text }
+.local-card .btn, .local-activity .btn, .local-use { min-height: 28px; padding: 4px 10px; font-size: 12px }
+.local-size { text-align: right; flex-shrink: 0 }
+.local-size .hint { display: block; margin: 0 0 6px }
+.local-size .btn { color: #e1d3ff; background: #3a3351 }
+.local-size .btn:hover { background: #50436e }
+.local-installed { max-height: 197px; overflow: auto }
+.local-row { padding: 7px 10px }
+.local-row + .local-row { border-top: 1px solid var(--line) }
+.local-row > svg, .local-activity svg { color: var(--accent) }
+.local-use { color: var(--success) }
+.local-note { margin: 10px 0 }
+.local-custom { padding-top: 8px; border-top: 1px solid var(--line) }
+.local-custom summary { cursor: pointer; color: var(--accent); padding: 4px 0 }
+.local-custom .hint { margin: 4px 0 8px }
+.local-confirm, .local-guide, .local-activity {
+  border-radius: 9px; border: 1px solid #3c3e50; background: #21232f; padding: 14px; overflow-wrap: anywhere;
+}
+.local-confirm code { font-size: 13px }
+.local-guide .primary { align-self: flex-end }
+.local-error { color: var(--danger); user-select: text }
+.local-activity { border-color: #564974; margin-bottom: 10px }
+.local-activity > * + * { margin-top: 6px }
+.local-activity progress { width: 100%; height: 9px; accent-color: var(--accent) }
+@media (max-width: 410px) {
+  .local-models { padding-inline: 9px }
+  .local-switch button { padding: 4px 7px }
+  .local-card { gap: 6px; padding: 8px }
+  .local-card .btn { padding-inline: 7px }
+}

@@ -1,0 +1,152 @@
+/* Dock to the right of the page, under the browser toolbar. */
+.docked #panel {
+  height: 100vh;
+  max-height: none;
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+}
+.docked #scroll { flex: 1 }
+.docked #bar { padding: 11px 12px }
+.docked #root { padding: 16px; gap: 14px }
+#grip { display: none }
+.docked #grip {
+  display: block; position: fixed; inset: 0 auto 0 0; width: 5px;
+  cursor: ew-resize; touch-action: none; z-index: 3;
+}
+#grip:hover, #grip:active { background: #c3acff80 }
+.scripts .new-code { background: #302944; border-color: #675686 }
+.scripts .new-code > svg:first-child { color: var(--accent) }
+.scripts .new-code:hover { background: #403558 }
+.docked #scroll:has(.studio) { min-height: 0 }
+.docked #root.studio { height: 100%; min-height: 275px; gap: 0; padding: 0 }
+.docked:has(.studio) #bar { padding: 7px 9px 7px 13px; gap: 4px; background: #1d1e2a }
+.docked:has(.studio) #bar h1 { font-size: 14px; margin: 0 }
+.docked:has(.studio) #bar h1 svg { color: var(--accent) }
+.docked:has(.studio) #bar .btn { padding-inline: 9px; min-height: 31px; border-radius: 6px }
+.docked:has(.studio) #bar .btn:not(.primary,.stop) { background: transparent; color: #d3d4e4 }
+.docked:has(.studio) #bar .btn:not(.primary,.stop):hover { background: var(--hover) }
+.docked:has(.studio) #bar .primary { margin-inline: 4px; padding-inline: 14px }
+.code-intro {
+  height: 40px; flex-shrink: 0; padding: 0 12px;
+  gap: 5px; background: #1a1b26; border-bottom: 1px solid #2e3040;
+}
+.code-intro .js-label { font: bold 10px/16px Consolas, monospace; color: #27232a;
+  background: #f5d875; text-align: center; width: 16px; border-radius: 3px; flex-shrink: 0 }
+.code-intro input:not([type=checkbox]) {
+  width: 34%; max-width: 290px; font-size: 13px; font-weight: 550; padding: 4px;
+  border: 0; border-radius: 4px; background: transparent;
+}
+.code-intro input:not([type=checkbox]):hover { background: var(--surface) }
+.code-site { margin-left: auto; gap: 5px; color: var(--muted); justify-content: flex-end }
+.unsaved .dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+.code-box {
+  display: flex; overflow: hidden; background: #12131c;
+  min-height: 98px; flex: 1 1 0;
+}
+.code-box #code-editor, .code-colors, .line-numbers, .code-output {
+  font: 13.5px/21px "Cascadia Mono", Consolas, monospace;
+  tab-size: 2; padding: 12px; margin: 0; border: 0;
+}
+.code-layer { flex: 1; position: relative; overflow: hidden }
+.code-colors {
+  position: absolute; top: 0; left: 0; width: max-content;
+  user-select: none; pointer-events: none; color: #e2e8ff;
+}
+.code-colors .comment { color: #939ab4 }
+.code-colors .string { color: #a4e7c6 }
+.code-colors .key { color: #d3b0ff }
+.code-colors .number { color: #ffc98f }
+.code-colors .fn { color: #8ed3ff }
+.code-box #code-editor {
+  position: relative; display: block; background: transparent; height: 100%; color: transparent;
+  white-space: pre; resize: none; outline: none; box-shadow: none; border-radius: 0;
+}
+.code-box #code-editor::selection { color: transparent; background: #9281ff55 }
+.code-colors, .code-box #code-editor { font-variant-ligatures: none; letter-spacing: normal }
+@media (forced-colors: active) {
+  .code-colors { display: none }
+  .code-box #code-editor { color: CanvasText }
+}
+.line-numbers {
+  color: #777d9a; overflow: hidden; background: #14151f;
+  padding-inline: 11px; min-width: 44px; text-align: right; padding-bottom: 32px;
+}
+.code-footer { flex-shrink: 0; background: #222230; padding: 5px 14px; gap: 14px; color: var(--muted); font-size: 11px }
+.code-footer > span { flex-shrink: 0 }
+.tool-drawer { display: flex; flex-direction: column; min-height: 100px; max-height: calc(100% - 169px); position: relative; flex-shrink: 0 }
+.tool-resize { position: absolute; width: 100%; height: 7px; top: -3px; cursor: ns-resize; z-index: 1; touch-action: none }
+.tool-resize:hover, .tool-resize:active { background: #b59dfc60 }
+.tool-tabs {
+  gap: 0; flex-shrink: 0; background: #1d1e2a; padding-inline: 7px; min-height: 38px;
+  box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line); overflow-x: auto;
+}
+.tool-tabs > [role=tab] {
+  align-self: stretch; flex-shrink: 0; font-size: 13px; display: flex; align-items: center;
+  gap: 6px; padding: 0 13px; border-radius: 0; color: var(--muted);
+}
+.tool-tabs > [aria-selected=true] { color: var(--accent); box-shadow: inset 0 -2px var(--accent) }
+.tool-content { flex: 1; min-height: 0 }
+.tool-panel { height: 100%; overflow-y: auto; padding: 12px }
+.tool-panel .code-help > summary { display: none }
+.tool-panel details.code-help { border: none; background: none }
+.tool-panel .code-help .stack { padding: 0 }
+.tool-panel .code-help pre { background: #101119 }
+.console-wrap { height: 100% }
+#code-status { color: var(--success); flex-shrink: 1; font-size: 11px }
+.code-output {
+  white-space: pre-wrap; user-select: text; overflow-wrap: anywhere; color: #e2e8ff;
+  max-height: 200px; overflow: auto; font-size: 12.5px; background: #11121a; border-radius: 6px;
+}
+#console { padding: 0 6px; background: transparent; max-height: 100% }
+#console:empty::before { content: 'Här visas loggmeddelanden och fel.'; color: #9195ad }
+#bar .stop { color: var(--danger); background: #482b3a }
+@media (max-width: 545px) {
+  .docked:has(.studio) #bar .btn span, .code-footer .keys { display: none }
+  .tool-tabs > [role=tab] { padding-inline: 9px; font-size: 12px }
+}
+@media (max-width: 390px) {
+  .docked:has(.studio) #bar h1 svg, .tool-tabs svg { display: none }
+  .docked:has(.studio) #bar .btn, .tool-tabs > [role=tab] { padding-inline: 5px }
+  .code-site > svg { display: none }
+  .docked #root { padding: 11px }
+  .docked #bar { gap: 3px; padding-inline: 6px }
+  .docked #bar .btn { padding-inline: 8px }
+  .line-numbers { min-width: 24px; padding-inline: 4px }
+}
+
+/* Building blocks */
+#tool-blocks { padding: 0 }
+.code-blocks { display: flex; flex-direction: column; height: 100%; container-type: inline-size }
+.block-groups { display: flex; gap: 3px; padding: 6px 9px; border-bottom: 1px solid var(--line); flex-shrink: 0; overflow-x: auto; scrollbar-width: none }
+.block-groups button { display: flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 13px; font-size: 12.5px; color: var(--muted); flex-shrink: 0 }
+.block-groups [aria-selected=true] { background: #3b3357; color: #e9deff }
+.block-groups [aria-selected=true] svg { color: var(--accent) }
+.block-main { flex: 1; display: grid; grid-template-columns: minmax(150px, 34%) 1fr; min-height: 0 }
+.block-list { overflow-y: auto; padding: 6px; border-right: 1px solid var(--line) }
+.block-list button { display: block; width: 100%; text-align: left; padding: 6px 9px; font-size: 12.5px; border-radius: 6px }
+.block-list [aria-selected=true] { background: #302b45; color: #e9deff; font-weight: 600 }
+.block-edit { display: flex; flex-direction: column; gap: 9px; padding: 10px 12px; overflow-y: auto }
+.block-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 10px; align-items: end }
+.block-form:empty { display: none }
+.block-field { display: grid; gap: 4px }
+.block-field:is(.target, .fields) { grid-column: 1 / -1 }
+.block-field.check { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 8px; min-height: 30px; cursor: pointer }
+.block-field.check input { width: 16px; height: 16px; margin: 0 }
+.block-field .label { font-size: 12px; color: var(--muted) }
+.block-field :is(input:not([type=checkbox]), select), .code-blocks .btn { height: 30px; min-height: 30px; padding: 4px 9px; font-size: 12.5px; border-radius: 6px }
+.block-field .mono, .block-field.target input { font-family: "Cascadia Mono", Consolas, monospace }
+.field-rows { display: grid; gap: 6px; justify-items: start }
+.field-rows .row { width: 100%; gap: 6px }
+.field-rows select { width: 116px; flex: none }
+.field-rows .icon-btn { width: 28px; height: 28px }
+.block-code { margin: 0; padding: 8px 10px; border-radius: 6px; background: #101119; color: #e2e8ff; user-select: text; flex: 1 0 auto;
+  font: 12px/18px "Cascadia Mono", Consolas, monospace; white-space: pre; overflow-x: auto; min-height: 34px }
+.block-code .comment { color: #939ab4 } .block-code .string { color: #a4e7c6 } .block-code .key { color: #d3b0ff }
+.block-code .number { color: #ffc98f } .block-code .fn { color: #8ed3ff }
+.block-edit .warn { color: #f7bb8d }
+@container (max-width: 430px) {
+  .block-main { grid-template-columns: 1fr; grid-template-rows: auto 1fr }
+  .block-list { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); scrollbar-width: none }
+  .block-list button { width: auto; white-space: nowrap; flex-shrink: 0 }
+}
+.block-edit > .row:last-child { position: sticky; bottom: -10px; margin: auto -12px -10px; padding: 8px 12px; background: var(--bg); border-top: 1px solid var(--line); flex-shrink: 0 }

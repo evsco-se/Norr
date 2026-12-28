@@ -1,0 +1,16 @@
+[extend]
+useDefault = true
+
+# These 40-digit Git object IDs are upstream provenance comments. Keep the
+# Sourcegraph detector active for all other lines and all other files.
+[[rules]]
+id = "sourcegraph-access-token"
+[[rules.allowlists]]
+description = "EasyList upstream commit references"
+condition = "AND"
+paths = ['''^filters/easylist\.txt$''']
+regexTarget = "line"
+regexes = [
+    '''(?m)^! Commit: [0-9a-f]{40}\r?$''',
+    '''(?m)^! https://github\.com/AdguardTeam/AdguardFilters/commit/[0-9a-f]{40}\r?$''',
+]

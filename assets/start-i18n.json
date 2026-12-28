@@ -1,0 +1,278 @@
+{
+  "Ny flik": [
+    "New tab",
+    "Neuer Tab",
+    "Nueva pestaña",
+    "Nouvel onglet"
+  ],
+  "Ny inkognitoflik": [
+    "New incognito tab",
+    "Neuer Inkognitotab",
+    "Nueva pestaña de incógnito",
+    "Nouvel onglet privé"
+  ],
+  "Sök på webben eller ange en adress": [
+    "Search the web or enter an address",
+    "Im Web suchen oder Adresse eingeben",
+    "Buscar en la web o escribir una dirección",
+    "Rechercher sur le Web ou saisir une adresse"
+  ],
+  "Sök eller gå till adressen": [
+    "Search or go to address",
+    "Suchen oder Adresse öffnen",
+    "Buscar o ir a la dirección",
+    "Rechercher ou ouvrir l’adresse"
+  ],
+  "Du surfar i inkognito": [
+    "You’re browsing in incognito mode",
+    "Du surfst im Inkognitomodus",
+    "Estás navegando en modo incógnito",
+    "Vous naviguez en mode privé"
+  ],
+  "Norr sparar inte dina besök i historiken. Bokmärken och hämtade filer finns kvar. Webbplatser och den som sköter nätverket kan fortfarande se din aktivitet.": [
+    "Norr won’t save these visits in your history. Bookmarks and downloads are kept. Websites and your network administrator can still see your activity.",
+    "Norr speichert diese Besuche nicht im Verlauf. Lesezeichen und Downloads bleiben erhalten. Websites und die Netzwerkverwaltung können deine Aktivitäten weiterhin sehen.",
+    "Norr no guarda estas visitas en el historial. Se conservan los marcadores y las descargas. Los sitios web y quien administra la red pueden seguir viendo tu actividad.",
+    "Norr ne conserve pas ces visites dans votre historique. Vos favoris et téléchargements sont conservés. Les sites Web et l’administrateur du réseau peuvent toujours voir votre activité."
+  ],
+  "Snabblänkar": [
+    "Quick links",
+    "Direktlinks",
+    "Accesos directos",
+    "Raccourcis"
+  ],
+  "Anpassa": [
+    "Customize",
+    "Anpassen",
+    "Personalizar",
+    "Personnaliser"
+  ],
+  "Anpassa startsidan": [
+    "Customize the home page",
+    "Startseite anpassen",
+    "Personalizar la página principal",
+    "Personnaliser la page d’accueil"
+  ],
+  "Stäng": [
+    "Close",
+    "Schließen",
+    "Cerrar",
+    "Fermer"
+  ],
+  "Bakgrund": [
+    "Background",
+    "Hintergrund",
+    "Fondo",
+    "Arrière-plan"
+  ],
+  "Fjäll": [
+    "Peaks",
+    "Gipfel",
+    "Cumbres",
+    "Sommets"
+  ],
+  "Norrsken": [
+    "Aurora",
+    "Nordlicht",
+    "Aurora",
+    "Aurore"
+  ],
+  "Månsken": [
+    "Moonlight",
+    "Mondlicht",
+    "Luz lunar",
+    "Clair de lune"
+  ],
+  "Bläck": [
+    "Ink",
+    "Tinte",
+    "Tinta",
+    "Encre"
+  ],
+  "Egen färg": [
+    "Custom color",
+    "Eigene Farbe",
+    "Color personalizado",
+    "Couleur personnalisée"
+  ],
+  "Logotyp": [
+    "Logo",
+    "Logo",
+    "Logotipo",
+    "Logo"
+  ],
+  "Sökfält": [
+    "Search bar",
+    "Suchfeld",
+    "Barra de búsqueda",
+    "Barre de recherche"
+  ],
+  "Mina länkar": [
+    "My links",
+    "Meine Links",
+    "Mis enlaces",
+    "Mes liens"
+  ],
+  "Lägg till": [
+    "Add",
+    "Hinzufügen",
+    "Añadir",
+    "Ajouter"
+  ],
+  "Namn": [
+    "Name",
+    "Name",
+    "Nombre",
+    "Nom"
+  ],
+  "Webbadress": [
+    "Web address",
+    "Webadresse",
+    "Dirección web",
+    "Adresse web"
+  ],
+  "Avbryt": [
+    "Cancel",
+    "Abbrechen",
+    "Cancelar",
+    "Annuler"
+  ],
+  "Klar": [
+    "Done",
+    "Fertig",
+    "Listo",
+    "Terminé"
+  ],
+  "Välj vad Norr öppnar vid start": [
+    "Choose what Norr opens on startup",
+    "Festlegen, was Norr beim Start öffnet",
+    "Elegir qué abre Norr al iniciarse",
+    "Choisir ce que Norr ouvre au démarrage"
+  ],
+  "Återställ": [
+    "Reset",
+    "Zurücksetzen",
+    "Restablecer",
+    "Réinitialiser"
+  ],
+  "Spara": [
+    "Save",
+    "Speichern",
+    "Guardar",
+    "Enregistrer"
+  ],
+  "Flytta upp": [
+    "Move up",
+    "Nach oben",
+    "Subir",
+    "Monter"
+  ],
+  "Flytta ned": [
+    "Move down",
+    "Nach unten",
+    "Bajar",
+    "Descendre"
+  ],
+  "Redigera": [
+    "Edit",
+    "Bearbeiten",
+    "Editar",
+    "Modifier"
+  ],
+  "Ta bort": [
+    "Remove",
+    "Entfernen",
+    "Eliminar",
+    "Supprimer"
+  ],
+  "Ange ett namn.": [
+    "Enter a name.",
+    "Gib einen Namen ein.",
+    "Escribe un nombre.",
+    "Saisissez un nom."
+  ],
+  "Adressen finns redan bland snabblänkarna.": [
+    "This address is already in your quick links.",
+    "Diese Adresse ist bereits in deinen Direktlinks.",
+    "Esta dirección ya está en tus accesos directos.",
+    "Cette adresse figure déjà dans vos raccourcis."
+  ],
+  "Sparar…": [
+    "Saving…",
+    "Wird gespeichert…",
+    "Guardando…",
+    "Enregistrement…"
+  ],
+  "Inga snabblänkar än.": [
+    "No quick links yet.",
+    "Noch keine Direktlinks.",
+    "Aún no hay accesos directos.",
+    "Aucun raccourci pour le moment."
+  ],
+  "Ange en webbadress, till exempel svt.se.": [
+    "Enter a web address, such as svt.se.",
+    "Gib eine Webadresse ein, zum Beispiel svt.se.",
+    "Escribe una dirección web, por ejemplo, svt.se.",
+    "Saisissez une adresse web, par exemple svt.se."
+  ],
+  "Adressen är för lång.": [
+    "The address is too long.",
+    "Die Adresse ist zu lang.",
+    "La dirección es demasiado larga.",
+    "L’adresse est trop longue."
+  ],
+  "Välj en bakgrund.": [
+    "Choose a background.",
+    "Wähle einen Hintergrund aus.",
+    "Elige un fondo.",
+    "Choisissez un arrière-plan."
+  ],
+  "Du kan ha högst tio snabblänkar.": [
+    "You can have up to 10 quick links.",
+    "Du kannst bis zu 10 Direktlinks hinzufügen.",
+    "Puedes tener hasta 10 accesos directos.",
+    "Vous pouvez ajouter jusqu’à 10 raccourcis."
+  ],
+  "Ange ett namn på högst 40 tecken.": [
+    "Enter a name with up to 40 characters.",
+    "Gib einen Namen mit höchstens 40 Zeichen ein.",
+    "Escribe un nombre de hasta 40 caracteres.",
+    "Saisissez un nom de 40 caractères maximum."
+  ],
+  "Det finns inga vanliga webbflikar att lägga till i det här fönstret.": [
+    "There are no regular web tabs to add from this window.",
+    "In diesem Fenster gibt es keine normalen Web-Tabs zum Hinzufügen.",
+    "No hay pestañas web normales que añadir en esta ventana.",
+    "Cette fenêtre ne contient aucun onglet web standard à ajouter."
+  ],
+  "Kontrollera inställningarna.": [
+    "Check your settings.",
+    "Überprüfe deine Einstellungen.",
+    "Revisa la configuración.",
+    "Vérifiez vos paramètres."
+  ],
+  "Kunde inte spara startsidan på datorn. Försök igen.": [
+    "Couldn’t save the home page on this computer. Try again.",
+    "Die Startseite konnte auf diesem Computer nicht gespeichert werden. Versuche es erneut.",
+    "No se pudo guardar la página principal en este equipo. Vuelve a intentarlo.",
+    "Impossible d’enregistrer la page d’accueil sur cet ordinateur. Réessayez."
+  ],
+  "Ogiltig åtgärd.": [
+    "Invalid action.",
+    "Ungültige Aktion.",
+    "Acción no válida.",
+    "Action non valide."
+  ],
+  "Du kan öppna högst 20 sidor vid start.": [
+    "You can open up to 20 pages on startup.",
+    "Du kannst beim Start bis zu 20 Seiten öffnen.",
+    "Puedes abrir hasta 20 páginas al iniciar Norr.",
+    "Vous pouvez ouvrir jusqu’à 20 pages au démarrage."
+  ],
+  "Sidan finns redan i listan.": [
+    "This page is already on the list.",
+    "Diese Seite steht bereits auf der Liste.",
+    "Esta página ya está en la lista.",
+    "Cette page figure déjà dans la liste."
+  ]
+}

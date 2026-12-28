@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Norr</title>
+<style>
+/*BASE-CSS*/
+  /* The panel styles above, laid out as a full page. */
+  html { scroll-padding-top: 90px; font-size: 14px }
+  body { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); align-items: start }
+  #side { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 22px 14px; border-right: 1px solid var(--line) }
+  #side .brand { display: flex; align-items: center; gap: 9px; padding: 0 10px 18px; font-size: 21px; font-weight: 650 }
+  #side a {
+    display: flex; align-items: center; gap: 12px; padding: 9px 11px; margin-bottom: 2px;
+    border-radius: 9px; color: var(--text); text-decoration: none;
+  }
+  #side a svg { color: var(--muted) }
+  #side a:hover { background: var(--surface) }
+  #side a[aria-current] { background: #302b45; font-weight: 600 }
+  #side a[aria-current] svg { color: var(--accent) }
+  #side hr { border: 0; border-top: 1px solid var(--line); margin: 10px }
+  #panel { display: block; max-height: none; border: 0; border-radius: 0; overflow: visible; padding: 0 36px 80px }
+  #panel > * { max-width: 860px; margin-inline: auto }
+  #bar { position: sticky; top: 0; z-index: 2; background: var(--bg); border: 0; padding: 24px 0 14px; gap: 8px }
+  #bar h1 { font-size: 24px; margin: 0; line-height: 1.3 }
+  #scroll { overflow: visible }
+  #root { padding: 0; gap: 14px }
+  #root.menu { gap: 14px; padding: 0 }
+  #status { position: fixed; bottom: 20px; left: calc(50% + 124px); transform: translateX(-50%); width: min(520px, calc(100% - 290px));
+    border: 1px solid #55536a; border-radius: 12px; box-shadow: 0 8px 28px #0007; z-index: 3 }
+  #root > .btn { align-self: flex-start }
+  .items { margin: 0 }
+  .entry .open { padding: 9px 10px }
+  .group { border: 1px solid var(--line); border-radius: 13px; background: #1c1e29; overflow: hidden }
+  .group > * + * { border-top: 1px solid var(--line) }
+  .group-title { font-size: 16px; font-weight: 625; margin: 18px 2px 0; scroll-margin-top: 90px }
+  #root > .group-title:first-child { margin-top: 0 }
+  .option { display: flex; align-items: center; gap: 18px; padding: 13px 16px; min-height: 56px }
+  .option > .grow { flex: 1 }
+  .option .hint, .group .toggle .hint { margin-top: 2px }
+  .option .label, .group .toggle { font-size: 14px; font-weight: 500 }
+  .group .hint { font-weight: 400 }
+  .option select, .option input:not([type=checkbox]) { width: 230px; flex: none }
+  .option.wide { flex-wrap: wrap }
+  .startup-pages { padding: 2px 16px 16px }
+  .startup-pages .items { list-style: none; padding: 0 }
+  .startup-pages .entry .open { padding-left: 0 }
+  .startup-pages .open .subtle { flex: 0 0 24px; text-align: center; font-size: 13px }
+  .startup-pages .open .truncate, .startup-pages form { flex: 1 }
+  .startup-tabs { flex-wrap: wrap }
+  .startup-pages .hint.grow { flex-basis: 210px }
+  .group .toggle { padding: 13px 16px; border-radius: 0; min-height: 56px }
+  .group .toggle:hover { background: var(--surface) }
+  .tag { font-size: 12px; padding: 2px 9px; border-radius: 10px; background: #2f2b45; color: #decfff; white-space: nowrap }
+  .tag.off { background: #40303a; color: #ffc4b0 }
+  .checks { display: flex; gap: 18px; flex-wrap: wrap }
+  .checks label { display: flex; align-items: center; gap: 7px; cursor: pointer }
+  .checks input { width: 16px; height: 16px; margin: 0 }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px }
+  .chip { padding: 6px 13px; border-radius: 16px; background: var(--surface); font-size: 13px; display: flex; gap: 7px; align-items: center }
+  .chip[aria-pressed=true] { background: #40375c; color: #eadfff }
+  .progress { height: 5px; border-radius: 3px; background: #3a3c4d; overflow: hidden; margin-top: 7px }
+  .progress i { display: block; height: 100%; background: var(--accent); transition: width .3s }
+  .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)) }
+  .keys > div { display: flex; justify-content: space-between; gap: 14px; padding: 8px 16px; font-size: 13px }
+  .drop-line { box-shadow: inset 0 2px var(--accent) }
+  .stats .card { background: #1c1e29 }
+  a.btn { color: var(--text); text-decoration: none; border-radius: 8px }
+  .about-brand {
+    display: flex; align-items: center; gap: 20px; padding: 26px 22px;
+    background: linear-gradient(110deg, #30294b, #1d1e2c 80%); border: 1px solid #494060; border-radius: 14px;
+  }
+  .about-brand > svg { color: var(--accent) }
+  .about-brand strong { font-size: 21px; font-weight: 625; letter-spacing: -.025em }
+  .about-brand .row, .about .sources { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  .about .hint { font-size: 13px; font-weight: 400 }
+  .about summary { display: flex; align-items: center; gap: 12px; padding: 16px; cursor: pointer; font-weight: 550 }
+  .about summary:hover { background: var(--surface) }
+  .about summary svg { color: var(--accent) }
+  .about details[open] summary svg { transform: rotate(90deg) }
+  .about details > .stack { padding: 4px 16px 16px }
+  .about a { display: inline-flex; gap: 6px; align-items: center; align-self: flex-start; color: var(--accent) }
+  .about pre {
+    max-height: 48vh; overflow: auto; margin: 0; padding: 16px; border-radius: 8px; background: var(--bg);
+    white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 13px/1.6 Consolas, monospace;
+  }
+  @media (max-width: 580px) {
+    .about summary { flex-wrap: wrap; gap: 4px 10px }
+    .about summary .hint { width: 100%; padding-left: 26px }
+    .about-brand { padding: 18px; gap: 12px }
+    .about-brand .row { gap: 4px 8px }
+  }
+  mark { background: #57497e; color: inherit; border-radius: 3px }
+  @media (max-width: 760px) {
+    body { grid-template-columns: 58px minmax(0, 1fr) }
+    #side { padding: 16px 8px }
+    #side span, #side hr { display: none }
+    #side .brand { padding: 0 6px 14px }
+    #panel { padding-inline: 16px }
+    .option { flex-wrap: wrap; gap: 8px }
+    .option select, .option input:not([type=checkbox]) { width: 100% }
+    #status { left: 50%; width: calc(100% - 40px) }
+  }
+</style>
+</head>
+<body>
+<nav id="side" aria-label="Norr"></nav>
+<div id="panel">
+  <header id="bar"></header>
+  <div id="scroll"><main id="root"></main></div>
+  <div id="status" role="status" aria-live="polite" hidden></div>
+</div>
+<div id="grip" hidden></div>
+<script>
+(() => {
+  'use strict';
+  <!--MENUS-->
+  <!--VAULT-->
+  <!--PAGES-->
+})();
+</script>
+</body>
+</html>

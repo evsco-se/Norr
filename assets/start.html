@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<title>Ny flik</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    position: relative;
+    min-height: max(100vh, 300px);
+    color: #faf8ff;
+    background: #171b39;
+    font: 16px "Segoe UI Variable", "Segoe UI", sans-serif;
+  }
+  .view {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 42% 42% at 77.5% 61%, #ffd199 1%, #ff996c80 25%, #f47e6d24 58%, transparent 82%),
+      linear-gradient(#171b39, #393665 23%, #765b94 43%, #d5869d 59%, #ffb095 69%, #ffd5a9 79%);
+  }
+  .sun {
+    position: absolute;
+    left: 77.5%;
+    top: 58%;
+    width: min(7.7vw, 15vh);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    background: linear-gradient(#fff9dc, #ffdb9d 80%);
+    box-shadow: 0 0 24px #ffc78e94, 0 0 86px #ffae6fc2;
+  }
+  .land { position: absolute; inset: 0; width: 100%; height: 100% }
+  main {
+    position: absolute;
+    top: 33%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(640px, 100% - 44px);
+    text-align: center;
+  }
+  h1 {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin: 0 0 clamp(25px, 4.3vh, 42px);
+    gap: .21em;
+    font-size: clamp(52px, 8.7vh, 76px);
+    font-weight: 650;
+    line-height: 1.12;
+    letter-spacing: -.05em;
+    user-select: none;
+    text-shadow: 0 4px 18px #24183326;
+  }
+  h1 svg { width: 1.13em; fill: #c4afff; margin-top: .11em }
+  .private .view { filter: hue-rotate(-48deg) brightness(.65) }
+  .private h1 svg { fill: #8fe6d7 }
+  .private main button { background: #8fe6d7 }
+  .private main form:focus-within { border-color: #8fe6d7; box-shadow: 0 0 0 3px #8fe6d733 }
+  .private nav, body:not(.private) .private-note { display: none }
+  .private-note {
+    margin: 24px auto 0;
+    max-width: 470px;
+    padding: 14px 20px;
+    border-radius: 20px;
+    color: #e6e9f4;
+    font-size: 14px;
+    line-height: 1.5;
+    background: #171923cc;
+  }
+  .private-note strong { display: block; color: #8fe6d7; font-size: 16px; margin-bottom: 4px }
+  body.private main { top: max(150px, 40%) }
+  main form {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: clamp(54px, 7.6vh, 64px);
+    width: 100%;
+    padding: 7px 8px 7px 22px;
+    border-radius: 40px;
+    color: #c9c4de;
+    background: #202034f2;
+    border: 1px solid #e8dbff54;
+    box-shadow: 0 5px 24px #1a123a30;
+    transition: border-color .16s, box-shadow .16s;
+  }
+  main form:hover { border-color: #e8dbff99 }
+  main form:focus-within { border-color: #c4adff; box-shadow: 0 0 0 3px #bfaff933, 0 6px 24px #1a123a33 }
+  main form svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  main input {
+    flex: 1;
+    height: 100%;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    font: inherit;
+    color: white;
+    caret-color: #cfbcff;
+  }
+  main input::placeholder { color: #c2bed0 }
+  main button {
+    height: 100%;
+    aspect-ratio: 1;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    border: 0;
+    border-radius: 50%;
+    background: #c1aaff;
+    color: #29203f;
+  }
+  main button:hover { background: #d5c5ff }
+  main button:active { background: #b197f6 }
+  main a:focus-visible, main button:focus-visible { outline: 2px solid white; outline-offset: 3px }
+  nav {
+    display: flex;
+    justify-content: center;
+    margin: clamp(25px, 4.1vh, 38px) auto 0;
+    width: min(480px, 100%);
+  }
+  main a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 20%;
+    gap: 8px;
+    padding: 4px 0;
+    border-radius: 18px;
+    font-size: 13px;
+    font-weight: 500;
+    color: white;
+    text-decoration: none;
+    text-shadow: 0 1px 5px #1d142e8c;
+    user-select: none;
+  }
+  main a svg {
+    width: clamp(46px, 6.7vh, 56px);
+    aspect-ratio: 1;
+    padding: clamp(10px, 1.6vh, 13px);
+    border-radius: 32%;
+    background: #242239c9;
+    border: 1px solid #e3d6ff36;
+    box-shadow: 0 4px 12px #211d3725;
+    transition: background .16s, transform .16s;
+  }
+  main a:hover svg, main a:focus-visible svg { background: #393455; transform: translateY(-2px) }
+  main a:active svg { transform: none }
+  @media (max-aspect-ratio: 11/10) {
+    .view { top: auto; height: min(100%, 103vw) }
+    main { top: 30% }
+  }
+  @media (max-height: 560px) {
+    h1 { font-size: 44px; margin-bottom: 16px }
+    main form { height: 46px; padding: 5px 6px 5px 16px }
+    nav { margin-top: 16px }
+    main a { font-size: 12px; gap: 4px }
+    main a svg { width: 40px; padding: 8px }
+    main { top: max(105px, 31%) }
+  }
+  @media (max-height: 360px) {
+    main { top: 102px }
+    h1 { font-size: 38px; margin-bottom: 12px }
+    .view { top: 28% }
+  }
+  @media (max-width: 520px) {
+    main { width: calc(100% - 22px) }
+    body { font-size: 14px }
+    main form { gap: 8px; padding-left: 14px }
+    main a { font-size: 11px }
+    main a svg { width: 40px; padding: 8px }
+  }
+  @media (prefers-reduced-motion: reduce) { main form, main a svg { transition: none } }
+/*START-CSS*/
+</style>
+</head>
+<body>
+<div class="view" aria-hidden="true">
+  <div class="sun"></div>
+  <svg class="land" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 840" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="stone" x2=".15" y2="1">
+        <stop stop-color="#63568b"/>
+        <stop offset="1" stop-color="#363d70"/>
+      </linearGradient>
+      <linearGradient id="ice" x2=".22" y2="1">
+        <stop stop-color="#ffc0b7"/>
+        <stop offset="1" stop-color="#ab87b9"/>
+      </linearGradient>
+      <linearGradient id="hill" x2=".08" y2="1">
+        <stop stop-color="#414172"/>
+        <stop offset="1" stop-color="#292e55"/>
+      </linearGradient>
+      <linearGradient id="lake" x2="0" y2="1">
+        <stop stop-color="#ebaaa6"/>
+        <stop offset=".27" stop-color="#af88ac"/>
+        <stop offset=".63" stop-color="#736999"/>
+        <stop offset="1" stop-color="#454a78"/>
+      </linearGradient>
+      <radialGradient id="glint" cx="77.5%" cy="0" r=".37" gradientTransform="scale(1 3.8)">
+        <stop stop-color="#ffce96"/>
+        <stop offset=".7" stop-color="#ff8f8233"/>
+        <stop offset="1" stop-color="#ff958500"/>
+      </radialGradient>
+      <pattern id="grain" patternUnits="userSpaceOnUse" width="160" height="160">
+        <filter id="noise" x="0" y="0" width="100%" height="100%">
+          <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" stitchTiles="stitch"/>
+        </filter>
+        <rect width="160" height="160" filter="url(#noise)"/>
+      </pattern>
+      <path id="star" d="M0-5 .83-1 4 0 .83 1 0 5-.83 1-4 0-.83-1Z"/>
+      <path id="fir" d="M-2 0 -1-21 -23-12 -20-17 -32-13 -21-23 -26-21 -12-34 -25-29 -22-33 -30-31 -20-37 -21-40 -9-49 -20-44 -19-47 -27-43 -17-54 -23-52 -12-60 -9-65 -20-59 -18-63 -25-61 -14-70 -16-71 -7-82 -17-77 -14-82 -20-79 -12-88 -12-91 -6-99 -16-94 -10-101 -13-100 -5-110 -13-106 -6-116 -10-114 -3-128 -8-125 -3-134 -1-146 0-160 3-139 7-131 4-132 10-120 5-123 10-113 7-114 14-104 4-109 13-97 11-97 17-92 6-96 13-87 12-85 20-78 15-80 17-76 6-82 14-72 13-70 24-62 17-63 21-59 8-65 14-59 21-54 19-52 27-44 19-47 21-44 9-49 20-38 19-37 30-30 20-33 23-29 12-34 25-22 20-23 32-13 22-16 24-12 2-21 2 0Z"/>
+      <g id="grove">
+        <use href="#fir" transform="translate(0 0) scale(.43 .54)"/>
+        <use href="#fir" transform="translate(21 0) scale(-.73 .81)"/>
+        <use href="#fir" transform="translate(45 0) scale(.59 .66)"/>
+        <use href="#fir" transform="translate(59 0) scale(.26 .38)"/>
+        <use href="#fir" transform="translate(80 0) scale(.64 .98)"/>
+        <use href="#fir" transform="translate(108 0) scale(-.55 .68)"/>
+        <use href="#fir" transform="translate(125 0) scale(.41 .49)"/>
+        <use href="#fir" transform="translate(143 0) scale(.43 .62)"/>
+      </g>
+      <g id="ridge">
+        <path fill="#d88892" d="M414 648 652 548 706 560 734 542 744 542 799 515 836 536 869 539 896 532 933 554 968 556 1025 528 1041 532 1073 510 1095 522 1110 514 1133 522 1146 516 1202 537 1218 530 1234 533 1262 511 1274 513 1316 481 1385 522 1600 450V673H414Z"/>
+        <path fill="#b87893" d="M516 655 715 556 815 586 890 557 916 566 951 548 1003 578 1035 572 1091 548 1128 566 1168 550 1195 544 1243 561 1294 534 1327 545 1416 510 1600 500V673H516Z"/>
+        <path fill="#966d95" d="M285 488 430 470 468 488 515 446 532 459 550 457 611 508 644 496 676 505 722 547 744 553 759 568 782 568 818 590 851 584 905 598 933 591 966 596 1011 582 1050 592 1083 579 1108 580 1159 588 1284 540 1319 543 1425 455 1600 452V668H285Z"/>
+        <path fill="#e1a0ac" d="M515 446 532 459 550 457 611 508 559 481 566 493 542 481 552 508 530 484 531 492 511 468 501 483 507 464 489 477ZM644 496 676 505 722 547 675 516 685 529 655 508 663 529Z"/>
+        <path fill="#756398" d="M464 515 524 534 582 520 611 515 687 573 733 580 819 612 896 614 931 626 997 624 1097 608 1175 592 1305 589 1600 505V672H464Z"/>
+        <path fill="url(#stone)" d="M0 415 39 395 63 402 103 368 143 359 171 329 185 332 211 303 233 325 258 337 298 383 325 393 363 428 382 424 407 404 423 408 451 383 489 424 495 439 527 457 565 512 626 558 669 577 734 599 787 614 832 635 913 648 929 663H0Z"/>
+        <path fill="#8a73aa" d="M0 415 39 395 63 402 103 368 143 359 171 329 185 332 211 303 185 358 183 378 151 406 139 430 69 487 92 449 61 467 109 414 46 434 0 471ZM242 432 263 403 249 433 263 430 232 451 174 522 185 490Z"/>
+        <path fill="url(#ice)" d="M211 303 233 325 258 337 298 383 325 393 363 428 328 408 304 399 285 381 298 404 276 385 258 376 275 403 260 400 279 434 246 406 245 413 225 379 231 372 215 354 207 331 191 359 195 340 177 346 152 382 160 363 118 380 135 368 103 368 143 359 171 329 185 332ZM451 383 489 424 495 439 527 457 565 512 518 467 516 476 471 438 478 454 441 412 429 421 423 415 397 427 407 404 423 408Z"/>
+        <path fill="#c88fa9" d="M255 358 308 392 353 444 316 415 343 453 302 404ZM215 354 231 372 225 379 245 413 214 377 220 409 201 358 207 331ZM431 440 443 430 483 476 462 464 490 507ZM146 417 169 390 163 406 129 443Z"/>
+        <path fill="#514f83" d="M0 492 68 473 95 460 144 463 191 423 238 454 261 451 319 491 362 450 389 454 405 443 421 448 472 516 515 542 573 584 675 613 724 635 798 644 840 662H0ZM1600 407 1540 425 1506 414 1473 453 1430 479 1412 478 1363 534 1309 550 1273 579 1201 598 1160 623 1089 632 1026 659H1600Z"/>
+        <path fill="#a683ad" d="M405 443 421 448 472 516 515 542 458 516 442 491 438 503ZM191 423 238 454 261 451 319 491 257 465 226 463ZM1506 414 1473 453 1430 479 1412 478 1363 534 1415 503 1410 514 1465 475 1448 495 1492 466Z"/>
+        <path fill="url(#hill)" d="M0 451 58 484 112 488 161 513 221 515 288 537 352 510 389 516 454 549 535 595 580 600 698 636 753 643 780 660H0ZM1600 443 1571 441 1544 463 1518 469 1477 511 1422 532 1370 579 1330 591 1318 603 1250 623 1201 645 1136 660H1600Z"/>
+      </g>
+    </defs>
+    <!-- Night sky -->
+    <g fill="#ffeadf">
+      <path stroke="#dae1ff" stroke-width="1.6" stroke-linecap="round" opacity=".62" d="M22 124h0M51 211h0M65 45h0M101 81h0M118 192h0M151 149h0M198 115h0M218 217h0M219 45h0M260 79h0M308 133h0M353 214h0M390 23h0M401 267h0M426 120h0M457 99h0M489 219h0M517 70h0M580 125h0M592 181h0M649 28h0M719 90h0M779 53h0M824 23h0M930 72h0M982 31h0M997 146h0M1050 197h0M1107 117h0M1127 78h0M1160 214h0M1205 157h0M1246 45h0M1284 82h0M1338 191h0M1371 56h0M1419 175h0M1440 119h0M1495 236h0M1557 157h0M1584 48h0"/>
+      <path stroke="#fbe8ff" stroke-width="2.4" stroke-linecap="round" opacity=".64" d="M84 146h0M161 21h0M289 201h0M371 96h0M525 161h0M606 68h0M710 19h0M865 81h0M977 93h0M1061 43h0M1117 247h0M1150 159h0M1251 193h0M1338 117h0M1405 278h0M1499 60h0M1572 221h0"/>
+      <use href="#star" x="240" y="147"/>
+      <use href="#star" x="474" y="46"/>
+      <use href="#star" x="1092" y="137"/>
+      <use href="#star" x="1301" y="245"/>
+      <use href="#star" x="1530" y="108"/>
+    </g>
+    <g fill="#fcb7b5" opacity=".42">
+      <path d="M0 257 90 255 148 263 290 277 151 271 119 269 0 269ZM0 290 179 289 39 297H0ZM243 309 367 312 414 319 468 322 327 319ZM51 330 155 333 87 335Z"/>
+      <path d="M1600 305 1567 305 1511 313 1411 319 1304 338 1434 330 1452 333 1556 324 1600 323ZM1573 342 1403 351 1467 359 1600 354V341ZM1379 320 1268 332 1221 333 1304 322Z"/>
+    </g>
+    <path fill="#ffcfb0" opacity=".68" d="M1600 373 1492 375 1439 382 1340 389 1411 390 1332 397 1464 393 1512 386 1600 386ZM1131 399 1196 391 1272 391 1202 399ZM1600 447 1456 441 1284 451 1397 451 1334 459 1600 461ZM1199 512 1267 506 1360 508 1350 514Z"/>
+    <path fill="#493558" d="M1070 432q9-2 16 3 3-9 16-13-10 5-15 17-7-6-17-7Zm42-18q8-2 13 1 4-6 12-7-9 5-11 11-5-4-14-5Zm-5 33q8-1 12 3 4-5 11-5-8 3-11 8-5-5-12-6Z"/>
+    <use href="#ridge"/>
+    <!-- Lake and reflections -->
+    <rect y="658" width="1600" height="182" fill="url(#lake)"/>
+    <rect y="658" width="1600" height="182" fill="url(#glint)"/>
+    <use href="#ridge" transform="translate(0 986) scale(1 -.5)" opacity=".34"/>
+    <path fill="#ffd7a4" d="M1159 661H1309L1254 664H1186ZM1184 668H1287L1242 671H1195ZM1144 674H1236L1220 676ZM1204 680H1322L1259 682ZM1161 689H1293L1234 692ZM1108 700H1267L1160 703ZM1210 705H1348L1268 708ZM1151 719H1281L1193 722ZM1106 743H1245L1208 746ZM1175 757H1286L1251 761Z"/>
+    <path fill="#ffe0bf" opacity=".53" d="M701 665 1066 664 983 667ZM911 677H1151L1000 680ZM666 685H874L840 687ZM806 697H1083L1002 700ZM1067 708H1197L1110 710ZM622 725H908L798 729ZM906 747H1158L1012 749ZM840 775H1058L915 778ZM1075 796H1343L1154 799ZM752 815H964L913 818Z"/>
+    <path fill="#35365e" opacity=".46" d="M437 678H878L667 680ZM514 689H849L660 693ZM908 693H1026L956 695ZM542 702H910L855 705ZM998 715H1188L1068 718ZM609 732H957L757 736ZM855 754H1078L923 757ZM619 786H998L873 790ZM1033 811H1317L1161 814ZM786 826H1107L1005 831Z"/>
+    <!-- Wooded headlands -->
+    <g fill="#2a2d52">
+      <path d="M0 481 55 507 161 542 241 555 388 604 518 612 651 649 721 656 764 668 742 671H0ZM1600 523 1481 572 1427 622 1394 624 1310 652 1247 661 1228 666H1600Z"/>
+      <use href="#grove" transform="translate(250 562) skewY(18) scale(.67 .34)"/>
+      <use href="#grove" transform="translate(333 594) skewY(9) scale(.9 .37)"/>
+      <use href="#grove" transform="translate(455 630) scale(.52 .29)"/>
+      <use href="#grove" transform="translate(536 641) scale(.53 .21)"/>
+      <use href="#grove" transform="translate(610 652) scale(.43 .17)"/>
+      <use href="#grove" transform="translate(672 662) scale(.36 .14)"/>
+      <use href="#grove" transform="translate(1422 629) skewY(-13) scale(-.63 .29)"/>
+      <use href="#grove" transform="translate(1348 655) scale(-.41 .22)"/>
+      <use href="#grove" transform="translate(1309 662) scale(-.3 .12)"/>
+    </g>
+    <g fill="#1d2143">
+      <path d="M0 535 85 581 224 593 294 613 417 646 524 660 599 684 616 690 596 693 478 698 192 753 0 744ZM1600 550 1539 575 1460 637 1452 670 1358 682 1297 709 1254 713 1227 719 1258 722 1446 729 1600 751Z"/>
+      <use href="#grove" transform="translate(30 597) scale(.92 .68)"/>
+      <use href="#grove" transform="translate(158 597) skewY(9) scale(.97 .63)"/>
+      <use href="#grove" transform="translate(266 636) scale(.8 .55)"/>
+      <use href="#grove" transform="translate(360 662) scale(.69 .39)"/>
+      <use href="#grove" transform="translate(456 672) scale(.57 .28)"/>
+      <use href="#grove" transform="translate(520 689) scale(.42 .19)"/>
+      <use href="#grove" transform="translate(1584 631) skewY(-17) scale(-1 .86)"/>
+      <use href="#grove" transform="translate(1473 689) scale(-.78 .57)"/>
+      <use href="#grove" transform="translate(1368 709) scale(-.48 .36)"/>
+      <use href="#grove" transform="translate(1316 718) scale(-.41 .19)"/>
+    </g>
+    <path fill="#222649" opacity=".47" d="M1434 723 1218 725 1287 729 1331 732 1317 737 1467 746 1303 750 1293 754 1347 757 1321 776 1600 795V727ZM322 690 632 695 555 701 574 706 387 721 513 727 480 737 520 741 418 749 452 756 282 811Z"/>
+    <g fill="#131831">
+      <path d="M0 566 77 643 170 663 209 675 305 694 343 721 395 730 477 757 481 767 398 782 362 798 313 803 341 813 525 821 672 840H0ZM1600 677 1522 708 1464 746 1392 753 1368 766 1244 782 1229 793 1314 798 1417 818 1362 826 1260 829 1158 840H1600Z"/>
+      <use href="#grove" transform="translate(-13 691) scale(1.38 1.48)"/>
+      <use href="#grove" transform="translate(125 704) scale(.98 1.05)"/>
+      <use href="#grove" transform="translate(286 734) scale(.58 .58)"/>
+      <use href="#grove" transform="translate(362 758) scale(.54 .33)"/>
+      <use href="#grove" transform="translate(1488 747) skewY(-11) scale(-.92 .91)"/>
+      <use href="#grove" transform="translate(1373 785) scale(-.73 .48)"/>
+      <use href="#grove" transform="translate(1610 700) skewY(-17) scale(-.92 1.36)"/>
+      <use href="#fir" transform="translate(1531 743) scale(-1.6 1.98)"/>
+      <use href="#fir" transform="translate(1590 705) scale(1.42 1.87)"/>
+      <use href="#fir" transform="translate(34 684) scale(1.5 2.15)"/>
+    </g>
+    <path fill="#12162e" d="M0 726 133 758 219 749 271 780 321 770 388 788 399 803 454 802 497 821 596 829 686 834 717 840H0ZM1600 704 1523 741 1489 770 1465 764 1422 790 1390 791 1364 812 1294 819 1286 827 1189 834 1132 840H1600ZM760 792 777 783 811 784 826 792ZM866 799 880 793 904 796 910 799ZM554 756 573 752 591 756Z"/>
+    <rect width="1600" height="840" fill="url(#grain)" opacity=".076"/>
+  </svg>
+</div>
+<main>
+  <h1>
+    <svg viewBox="0 0 65 48" aria-hidden="true">
+      <path d="M0 44 22 5 31 21 24 33 22 29 13.5 44Z"/>
+      <path d="M19 44 42 3 65 44 50 44 42 29 33.5 44Z"/>
+    </svg>
+    Norr
+  </h1>
+  <form role="search" autocomplete="off">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="7.5"/>
+      <path d="m16 16 5 5"/>
+    </svg>
+    <input type="text" aria-label="Sök på webben eller ange en adress" placeholder="Sök på webben eller ange en adress" spellcheck="false" maxlength="8192">
+    <button aria-label="Sök eller gå till adressen" type="submit">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-7-7 7 7-7 7"/></svg>
+    </button>
+  </form>
+  <div class="private-note">
+    <strong>Du surfar i inkognito</strong>
+    <span>Norr sparar inte dina besök i historiken. Bokmärken och hämtade filer finns kvar. Webbplatser och den som sköter nätverket kan fortfarande se din aktivitet.</span>
+  </div>
+  <nav aria-label="Snabblänkar">
+    <a href="https://www.youtube.com/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#ff1635" d="M31.4 9.4a4.2 4.2 0 0 0-3-3C26 5.7 16 5.7 16 5.7s-10 0-12.4.7a4.2 4.2 0 0 0-3 3A39.7 39.7 0 0 0 0 16a39.7 39.7 0 0 0 .6 6.6 4.2 4.2 0 0 0 3 3C6 26.3 16 26.3 16 26.3s10 0 12.4-.7a4.2 4.2 0 0 0 3-3A39.7 39.7 0 0 0 32 16a39.7 39.7 0 0 0-.6-6.6"/>
+        <path fill="white" d="M13 11.5v9l8-4.5Z"/>
+      </svg>
+      YouTube
+    </a>
+    <a href="https://mail.google.com/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#f2f1f5" d="M6 9v18h20V9l-10 6Z"/>
+        <path fill="#4285f4" d="M1 11v14q0 2 2 2h4V14Z"/>
+        <path fill="#34a853" d="M31 11v14q0 2-2 2h-4V14Z"/>
+        <path fill="#ea4335" d="M7 6.5 16 13l9-6.5V14l-9 6.6L7 14Z"/>
+        <path fill="#c5221f" d="M7 6.5 5.5 5.4Q1 2.8 1 8v2l6 4Z"/>
+        <path fill="#fbbc04" d="M25 6.5 26.5 5.4Q31 2.8 31 8v2l-6 4Z"/>
+      </svg>
+      Gmail
+    </a>
+    <a href="https://sv.wikipedia.org/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#faf8ff" d="M0 6h9v1Q5 7 6.5 10l6.6 14 2.6-5.7L11.5 9Q10.6 7 9 7V6h8v1q-3.4 0-2.4 2.1l2.7 6 2.5-5.8Q20.8 7 18 7V6h6v1q-1.6 0-2.7 2l-3.4 7.5 3.4 7.5 6.2-14.4Q28.6 7 25 7V6h7v1q-1.8 0-3 2.4L21.1 27h-1.4l-3.4-7.3L12.9 27h-1.3L3 9Q2 7 0 7Z"/>
+      </svg>
+      Wikipedia
+    </a>
+    <a href="https://github.com/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#f8f6ff" d="M16 1.3A14.8 14.8 0 0 0 11.3 30c.7.3 1-.2 1-.7v-2.8c-4 .9-5-1.7-5-1.7-.7-1.7-1.7-2-1.7-2-1.3-1 .2-1 .2-1 1.4.2 2.2 1.6 2.2 1.6 1.3 2.1 3.4 1.5 4.3 1.1.1-.9.5-1.5 1-1.9-3.3-.4-6.8-1.6-6.8-7.3 0-1.6.6-3 1.6-4-.2-.4-.7-1.9.2-4 0 0 1.2-.5 4 1.5a15.2 15.2 0 0 1 7.5 0c2.8-2 4-1.5 4-1.5.8 2.1.4 3.6.1 4a5.9 5.9 0 0 1 1.6 4c0 5.7-3.5 6.9-6.8 7.3.6.5 1 1.4 1 2.8v4c0 .4.3.9 1 .6A14.8 14.8 0 0 0 16 1.3Z"/>
+      </svg>
+      GitHub
+    </a>
+    <a href="https://www.reddit.com/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <circle fill="#ff540e" cx="16" cy="16" r="15"/>
+        <path d="M16 13 17.4 6.7 22 7.7" fill="none" stroke="white" stroke-width="1.3"/>
+        <g fill="white">
+          <circle cx="22.7" cy="7.8" r="2.1"/>
+          <circle cx="7.4" cy="15.7" r="2.7"/>
+          <circle cx="24.6" cy="15.7" r="2.7"/>
+          <ellipse cx="16" cy="18.2" rx="9.5" ry="6.8"/>
+        </g>
+        <g fill="#ff540e">
+          <circle cx="12" cy="17.5" r="1.7"/>
+          <circle cx="20" cy="17.5" r="1.7"/>
+          <path d="M11.5 20.5Q16 22.3 20.5 20.5Q16 25.7 11.5 20.5Z"/>
+        </g>
+      </svg>
+      Reddit
+    </a>
+  </nav>
+</main>
+<button id="customize" aria-haspopup="dialog">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l5-1 12-12a2.8 2.8 0 0 0-4-4L4 16zM14 6l4 4"/></svg>
+  <span data-label>Anpassa</span>
+</button>
+<dialog id="editor" aria-labelledby="editor-heading">
+  <header>
+    <h2 id="editor-heading" data-label>Anpassa startsidan</h2>
+    <button id="close-editor" class="icon" aria-label="Stäng" autofocus>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+  </header>
+  <div class="contents">
+    <section>
+      <h3 data-label>Bakgrund</h3>
+      <div id="themes">
+        <button data-theme="sunset"><i></i><span data-label>Fjäll</span></button>
+        <button data-theme="aurora"><i></i><span data-label>Norrsken</span></button>
+        <button data-theme="moon"><i></i><span data-label>Månsken</span></button>
+        <button data-theme="ink"><i></i><span data-label>Bläck</span></button>
+      </div>
+      <label id="solid"><span data-label>Egen färg</span>
+        <input type="color" id="color" value="#393665">
+      </label>
+    </section>
+    <section class="switches">
+      <label><span data-label>Logotyp</span><input type="checkbox" id="show-logo" role="switch"></label>
+      <label><span data-label>Sökfält</span><input type="checkbox" id="show-search" role="switch"></label>
+      <label><span data-label>Snabblänkar</span><input type="checkbox" id="show-links" role="switch"></label>
+    </section>
+    <section id="links">
+      <div class="link-head">
+        <h3 data-label>Mina länkar</h3><span id="count"></span>
+        <button id="add-link" class="quiet">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+          <span data-label>Lägg till</span>
+        </button>
+      </div>
+      <form id="link-editor" hidden autocomplete="off">
+        <label><span data-label>Namn</span><input id="link-title" required maxlength="40"></label>
+        <label><span data-label>Webbadress</span><input id="link-url" required maxlength="2048" placeholder="svt.se" inputmode="url" spellcheck="false"></label>
+        <div class="actions">
+          <button type="button" class="quiet" id="cancel-link" data-label>Avbryt</button>
+          <button type="submit" class="primary" id="apply-link" data-label>Klar</button>
+        </div>
+      </form>
+      <ol id="link-list"></ol>
+    </section>
+    <a id="startup-link" href="/installningar#start" target="_blank" rel="noopener">
+      <span data-label>Välj vad Norr öppnar vid start</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+    </a>
+  </div>
+  <div role="alert" id="problem" hidden></div>
+  <footer>
+    <button class="quiet" id="reset-start" data-label>Återställ</button>
+    <button id="cancel-start" data-label>Avbryt</button>
+    <button id="save-start" class="primary" data-label>Spara</button>
+  </footer>
+</dialog>
+<script>
+  const field = document.querySelector("input");
+  window.norrRelabelPage = () => {
+    document.title = tr(document.body.classList.contains('private') ? 'Ny inkognitoflik' : 'Ny flik');
+    const label = tr('Sök på webben eller ange en adress');
+    field.placeholder = label;
+    field.setAttribute('aria-label', label);
+    field.form.querySelector('button').setAttribute('aria-label', tr('Sök eller gå till adressen'));
+    document.querySelector('nav').setAttribute('aria-label', tr('Snabblänkar'));
+    document.querySelector('.private-note strong').textContent = tr('Du surfar i inkognito');
+    document.querySelector('.private-note span').textContent = tr('Norr sparar inte dina besök i historiken. Bokmärken och hämtade filer finns kvar. Webbplatser och den som sköter nätverket kan fortfarande se din aktivitet.');
+  };
+  window.norrRelabelPage();
+  field.form.addEventListener("submit", event => {
+    event.preventDefault();
+    const value = field.value.trim();
+    if (!value) return field.focus();
+    // A listed destination opens in another tab. Don't leave it on this page.
+    field.value = "";
+    window.chrome.webview.postMessage(value);
+  });
+  /*START-JS*/
+</script>
+</body>
+</html>

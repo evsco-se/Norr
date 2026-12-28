@@ -1,0 +1,35 @@
+[
+  {
+    "name": "Chrome",
+    "tabs": true,
+    "matchExe": false,
+    "paths": [
+      "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe",
+      "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe",
+      "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe"
+    ],
+    "args": "--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --start-maximized --new-window \"{url}\""
+  },
+  {
+    "name": "Brave",
+    "tabs": true,
+    "matchExe": false,
+    "paths": [
+      "%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+      "%LocalAppData%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
+    ],
+    "args": "--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --start-maximized --new-window \"{url}\""
+  },
+  {
+    "name": "Norr",
+    "tabs": true,
+    "matchExe": true,
+    "paths": [
+      "{here}\\..\\target\\release\\norr.exe"
+    ],
+    "args": "\"{url}\" --new-window",
+    "env": {
+      "NORR_PROFILE": "{profile}"
+    }
+  }
+]

@@ -1,0 +1,5 @@
+# Keep the downloaded list and licence files byte-identical across checkouts.
+*.txt -text
+# Spaces on upstream comment lines are part of the original snapshots.
+easylist.txt -whitespace
+easyprivacy.txt -whitespace

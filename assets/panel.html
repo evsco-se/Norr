@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Norr</title>
+<style>
+  :root {
+    --bg: #171821;
+    --surface: #252733;
+    --hover: #333543;
+    --text: #f2f1fc;
+    --muted: #b7b7cb;
+    --line: #393b4a;
+    --accent: #c3acff;
+    --danger: #ffa1ae;
+    --success: #8fe1c4;
+    font: 14px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    accent-color: var(--accent);
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+    scrollbar-color: #505267 transparent;
+    scrollbar-width: thin;
+  }
+  * { box-sizing: border-box; min-width: 0 }
+  body, h1, h2, h3, p, form { margin: 0 }
+  [hidden] { display: none !important }
+  svg { display: block; flex-shrink: 0; pointer-events: none }
+  .site-icon { display: grid; flex: none; position: relative; pointer-events: none }
+  .site-icon canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+  .site-icon:has(canvas) svg { visibility: hidden }
+  #panel {
+    display: flex;
+    flex-direction: column;
+    max-height: min(660px, 100vh);
+    border: 1px solid #444654;
+    border-radius: 13px;
+    overflow: hidden;
+  }
+  #bar, #status {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  #bar { border-bottom: 1px solid var(--line) }
+  h1 {
+    flex: 1;
+    margin-inline-start: 4px;
+    font-size: 16px;
+    font-weight: 625;
+    letter-spacing: -.02em;
+  }
+  .brand { display: flex; align-items: center; gap: 7px; font-size: 18px; letter-spacing: -.045em }
+  .brand svg { color: var(--accent) }
+  .private-label {
+    font-size: 12px;
+    color: #8fe6d7;
+    letter-spacing: normal;
+    padding: 2px 8px;
+    border-radius: 12px;
+    background: #204342;
+  }
+  #scroll { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain }
+  #root { padding: 14px }
+  #root, .stack { display: flex; flex-direction: column; gap: 12px }
+  #status {
+    background: #2b2b3c;
+    padding-left: 14px;
+    border-top: 1px solid #464455;
+    overflow-wrap: anywhere;
+    max-height: 120px;
+    overflow-y: auto;
+    font-size: 13px;
+  }
+  #status > span { flex: 1 }
+  #status > .btn { color: var(--accent); background: transparent }
+  .row, .actions { display: flex; align-items: center; gap: 8px }
+  .actions { justify-content: flex-end; flex-wrap: wrap }
+  .grow { flex: 1 }
+  .section { margin: 2px 0; font-size: 12px; font-weight: 650; color: var(--muted) }
+  .title { font-size: 14px; font-weight: 600 }
+  .label { font-size: 13px; font-weight: 550 }
+  .meta, .hint { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere }
+  .subtle { color: var(--muted) }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block }
+  .card, .notice, .error {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    padding: 12px;
+    overflow-wrap: anywhere;
+  }
+  .notice, .error { font-size: 13px }
+  .notice { color: #decfff; background: #2a263d; border-color: #423b5d }
+  .error { color: var(--danger); background: #34242f; border-color: #62384b }
+  .empty { color: var(--muted); text-align: center; padding: 20px 10px; font-size: 13px }
+  .empty svg { margin: 0 auto 10px; color: var(--accent) }
+  button, input, textarea, select {
+    color: inherit;
+    font: inherit;
+    border: 0;
+    border-radius: 8px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    transition: background-color .12s, border-color .12s, color .12s;
+  }
+  button, select { cursor: pointer }
+  button:disabled, input:disabled, select:disabled { opacity: .46; cursor: default }
+  button:not(:disabled):hover { background-color: var(--hover) }
+  button:not(:disabled):active { background-color: #414259 }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+  .btn, .icon-btn {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .btn { min-height: 34px; padding: 7px 12px; background: #303241 }
+  .btn:not(:disabled):hover { background-color: #3e4052 }
+  .btn.primary { color: #20192f; background: var(--accent); font-weight: 650 }
+  .btn.primary:not(:disabled):hover { background-color: #d3c3ff }
+  .btn.primary:focus-visible { outline-color: white }
+  .icon-btn { width: 32px; height: 32px; color: var(--muted) }
+  .icon-btn:not(:disabled):hover { color: var(--text) }
+  .danger { color: var(--danger) }
+  .btn.danger { background: #392731 }
+  .danger:not(:disabled):hover, .remove:not(:disabled):hover { color: var(--danger); background-color: #482c3d }
+  .field { display: flex; flex-direction: column; gap: 5px }
+  input:not([type=checkbox],[type=radio]), textarea, select {
+    width: 100%;
+    background-color: #20222d;
+    border: 1px solid #434657;
+    padding: 8px 10px;
+    line-height: 1.4;
+    caret-color: var(--accent);
+    user-select: text;
+  }
+  input::placeholder, textarea::placeholder { color: #a4a4b9 }
+  textarea { resize: vertical; min-height: 88px }
+  select { text-overflow: ellipsis }
+  :is(input,textarea,select):hover { border-color: #64657d }
+  :is(input,textarea,select):focus { outline: 2px solid var(--accent); outline-offset: -2px }
+  .toggle, .menu-item {
+    display: flex;
+    width: 100%;
+    min-height: 36px;
+    align-items: center;
+    text-align: left;
+    gap: 11px;
+    padding: 7px 10px;
+  }
+  .toggle { padding-block: 9px }
+  .toggle .hint { display: block; margin-top: 3px }
+  .switch {
+    flex-shrink: 0;
+    width: 34px;
+    padding: 3px;
+    border-radius: 12px;
+    background: #57596c;
+    transition: background-color .16s;
+  }
+  .switch::after {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text);
+    transition: transform .16s;
+  }
+  [aria-checked=true] .switch { background: var(--accent) }
+  [aria-checked=true] .switch::after { transform: translateX(14px); background: #282136 }
+  #root.menu { padding: 6px; gap: 4px }
+  .menu .menu-item, .menu .toggle { min-height: 30px; padding-block: 4px }
+  .menu > div + div { border-top: 1px solid var(--line); padding-top: 4px }
+  .menu-item svg, .toggle svg, .tab-count svg, .zoom > svg { color: var(--muted) }
+  .tools .menu-item svg:first-child { color: var(--accent) }
+  .media .menu-item { background: var(--surface); flex: 1 }
+  .media .menu-item:first-child { flex: 1.35 }
+  .media .menu-item:hover { background: var(--hover) }
+  .cast .menu-item { padding: 12px; background: var(--surface) }
+  .cast .menu-item > svg:first-child { color: var(--accent) }
+  .cast .hint { display: block; margin-top: 4px }
+  .cast .stack { gap: 7px }
+  .cast .row > svg { color: var(--accent) }
+  .cast details { font-size: 13px; color: var(--muted) }
+  .cast summary { cursor: pointer; padding: 5px 0 }
+  .cast summary:hover { color: var(--accent) }
+  .cast form { margin-top: 5px }
+  .cast .section { border-top: 1px solid var(--line); padding-top: 12px }
+  .menu-item:not(:disabled):hover svg:first-child, .toggle[aria-checked=true] svg { color: var(--accent) }
+  .menu-item svg:last-child:not(:first-child) { margin-left: -5px; margin-right: -4px }
+  kbd { font: 12px/1.3 "Segoe UI", sans-serif; color: var(--muted); white-space: nowrap }
+  .tab-count { min-height: 29px; padding: 4px 10px; background: var(--surface); border-radius: 16px }
+  .zoom { padding: 5px 8px 3px 10px; gap: 11px }
+  .segments { background: var(--surface); border-radius: 9px; gap: 2px; padding: 2px }
+  .segments .icon-btn { height: 28px }
+  .percent { font-size: 13px; width: 58px; height: 28px; font-weight: 550 }
+  .stats { gap: 10px }
+  .stats .card { flex: 1; padding: 12px 14px }
+  .stats .number { display: block; font-size: 24px; font-weight: 600; letter-spacing: -.03em; overflow-wrap: anywhere }
+  .stats .card:first-child .number { color: var(--accent) }
+  .status-icon { color: var(--success) }
+  .status-icon.off { color: #f7bb8d }
+  .search { position: relative; display: flex; align-items: center; flex: 1 }
+  .search svg { position: absolute; left: 10px; color: var(--muted) }
+  .search input[type=search] { padding-left: 35px }
+  .filter { width: 36%; max-width: 148px }
+  button.quick {
+    width: 100%;
+    padding: 10px 12px;
+    text-align: left;
+    gap: 12px;
+    background-color: #272539;
+    color: #e6deff;
+    border: 1px solid #403a56;
+    border-radius: 10px;
+  }
+  .quick svg { color: var(--accent) }
+  .quick .site-icon:has(canvas) svg {
+    visibility: visible;
+    z-index: 1;
+    transform: translate(8px, 8px) scale(.7);
+    background: #272539;
+    border-radius: 50%;
+  }
+  .saved svg:first-child path { fill: currentColor }
+  .items { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px }
+  .history .section { margin: 8px 8px 2px; color: var(--accent) }
+  .history .section:first-child { margin-top: 0 }
+  .history .open > .meta { flex-shrink: 0 }
+  .entry { display: flex; align-items: center; border-radius: 9px; padding-right: 4px; gap: 1px }
+  .entry.current { background: #302b45 }
+  .entry:is(:hover,:focus-within) { background: var(--surface) }
+  .entry .open {
+    flex: 1;
+    text-align: left;
+    padding: 8px;
+    gap: 10px;
+    background-color: transparent;
+  }
+  .entry .title, .quick .title { font-weight: 550 }
+  .entry .open svg { color: var(--muted) }
+  .entry.current .open svg, .entry .open:hover .title { color: var(--accent) }
+  .entry .icon-btn { width: 28px; height: 30px }
+  .entry .icon-btn svg { width: 16px; height: 16px }
+  .entry .icon-btn:disabled { opacity: .25 }
+  .entry .icon-btn:hover { background-color: #393b4c }
+  .entry .remove:hover { background-color: #482c3d; color: var(--danger) }
+  .entry .meta, .quick .meta { margin-top: 1px }
+  .script-templates > .quick { margin-block: 6px }
+  .scripts .notice { padding: 8px 10px; font-size: 12px }
+  .scripts .step-card { gap: 8px; padding: 10px 12px }
+  .scripts .step-card:focus-within { border-color: #675785 }
+  .step-header { gap: 3px }
+  .step-index {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-right: 5px;
+    background: #3b3452;
+    color: #decfff;
+    font-weight: 650;
+    font-size: 13px;
+    border-radius: 50%;
+  }
+  .step-card :is(input,textarea,select) { font-size: 13px }
+  .step-card textarea { min-height: 60px }
+  .step-card .icon-btn { width: 29px; height: 30px }
+  .step-card .icon-btn:disabled { opacity: .28 }
+  .step-header select { font-weight: 550; margin-right: 4px }
+  .step-target select { flex: 0 0 125px }
+  .step-target input { flex: 1 }
+  .step-footer { justify-content: space-between; flex-wrap: wrap; gap: 0 }
+  .step-footer .btn { background: transparent; padding: 4px 6px; min-height: 28px }
+  .step-footer .preview { color: var(--accent) }
+  .step-footer .step-options { color: var(--muted); font-size: 12px }
+  .step-options-body { border-top: 1px solid var(--line); padding: 9px 5px 0 }
+  .step-options-body select { width: auto }
+  .step-options-body .toggle { padding: 7px 0; font-size: 13px }
+  @media (max-width: 410px) {
+    .step-target { flex-wrap: wrap }
+    .step-target select { flex: 1 1 100% }
+    .step-header .icon-btn { width: 24px }
+    .step-header { gap: 1px }
+  }
+  @media (max-width: 340px) {
+    #root { padding: 10px }
+    .entry .open > svg { display: none }
+    .menu-item, .toggle { gap: 7px; padding-inline: 5px }
+    kbd { display: none }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::after { transition: none !important }
+  }
+  /*CODE-CSS*/
+  /*CHAT-CSS*/
+  /*LOCAL-CSS*/
+</style>
+</head>
+<body>
+<div id="panel" role="dialog" aria-labelledby="heading">
+  <div id="grip" aria-hidden="true"></div>
+  <header id="bar"></header>
+  <div id="scroll"><main id="root"></main></div>
+  <div id="status" role="status" aria-live="polite" hidden></div>
+</div>
+<script>
+(() => {
+  'use strict';
+  <!--MENUS-->
+  <!--VAULT-->
+  <!--CODE-HELP-->
+  <!--CODE-FUNCTIONS-->
+  <!--CODE-INSPECT-->
+  <!--CODE-BLOCKS-->
+  <!--CODE-COMPLETE-->
+  <!--CHAT-MESSAGE-->
+  <!--CHAT-PROVIDERS-->
+  <!--LOCAL-MODELS-->
+  <!--CODE-AI-->
+  <!--CODE-WORKER-->
+  <!--CODE-->
+  <!--SCRIPTS-->
+})();
+</script>
+</body>
+</html>

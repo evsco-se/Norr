@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Norr test: heavy page</title><link rel="stylesheet" href="article.css"></head>
+<body><main><section id="list"></section><aside id="side"></aside></main>
+<script src="common.js"></script><script src="article.js"></script>
+<script>
+addEventListener('load',()=>setTimeout(async()=>{
+  const n=performance.getEntriesByType('navigation')[0];
+  if(q.get('mode')==='tab'){await post('tab-'+q.get('n'),{});return}
+  await sleep(250);
+  const p=performance.getEntriesByName('first-contentful-paint')[0],i=+q.get('i');
+  await post('load-'+i,{load:n.loadEventEnd-n.startTime,fcp:p?p.startTime:null});
+  location.replace(i<10?'article.html?mode=load&i='+(i+1)+'&run='+run:'start.html?state=after&run='+run);
+},0));
+</script></body></html>
