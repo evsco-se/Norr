@@ -1,0 +1,21 @@
+/// Proof b: open a window with WebView2 and load a local HTML file.
+namespace webproof.window
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: window URL PROFILE")
+        return 2
+    }
+    provide { webproof.Web } {
+        try {
+            let state = webproof.browse("Norr-Blood prov b", args[0], args[1], 5000)?
+            let ok = state.loaded == .Some(true)
+            std.sys.Stdio.write_out("loaded=$ok requests=${state.passed.len()}\n")?
+            if ok { 0 } else { 1 }
+        } catch {
+            webproof.WebFailed { step, code } => { std.sys.Stdio.eprintln("failed: $step $code"); 3 }
+            std.sys.IoError { .. } => 4
+        }
+    }
+}

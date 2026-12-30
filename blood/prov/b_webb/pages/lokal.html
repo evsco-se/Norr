@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="sv"><meta charset="utf-8"><title>Prov b</title>
+<style>body{font:20px system-ui;margin:48px;background:#0f1b2d;color:#e8eef7}b{color:#7fd1ae}</style>
+<h1>Prov b: lokal HTML-fil</h1>
+<p>Det här fönstret är öppnat av ett program skrivet i <b>Blood</b>.</p>
+<p>Motor: <span id="ua"></span></p>
+<p>Tecken: å ä ö é 日本 🦊</p>
+<script>document.getElementById('ua').textContent = navigator.userAgent.match(/Edg\/[\d.]+/)?.[0] ?? navigator.userAgent</script>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="sv"><meta charset="utf-8"><title>Prov c</title><link rel="icon" href="data:,">
+<style>body{font:20px system-ui;margin:48px;background:#0f1b2d;color:#e8eef7}</style>
+<h1>Prov c: meddelanden och stoppade anrop</h1><pre id="logg"></pre>
+<script>
+const text = 'åäö "citat" \\ 🦊'
+const logg = (rad) => { document.getElementById('logg').textContent += rad + '\n' }
+const web = window.chrome.webview
+const answer = new Promise((ok) => web.addEventListener('message', (e) => ok(e.data), { once: true }))
+const script = new Promise((ok) => {
+  const s = document.createElement('script')
+  s.src = '/annons-script.js'
+  s.onload = () => ok('loaded')
+  s.onerror = () => ok('error')
+  document.head.append(s)
+})
+;(async () => {
+  web.postMessage({ oväntat: true })
+  web.postMessage({ kind: 'greeting', number: 41, text })
+  const reply = await answer
+  logg('svar från Blood: ' + JSON.stringify(reply))
+  const allowed = await fetch('/tillaten.js')
+  const ad = await fetch('/annons.js')
+  logg(`tillåten: ${allowed.status}, annons: ${ad.status} ${ad.statusText}`)
+  const ad_script = await script
+  await new Promise((ok) => setTimeout(ok, 2500))
+  web.postMessage({ kind: 'outcome', echoed: reply.kind === 'reply' && reply.number === 42 && reply.text === text,
+    allowed: allowed.status, ad: ad.status, ad_script })
+})()
+</script>
+</html>

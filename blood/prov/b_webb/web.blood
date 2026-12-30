@@ -1,0 +1,120 @@
+/// The Blood side of the WebView2 shim: what the shim offers, the state its events change,
+/// and the decisions it asks for.
+namespace webproof
+
+/// The C shim in `win/web_win.c`. A view is an opaque handle that only the shim can open.
+pub extern service Web {
+    fn open(app: u64, title: [u8], profile: [u8], width: i32, height: i32) -> u64 = "norr_web_open"
+    fn last_error() -> i32 = "norr_web_last_error"
+    fn navigate(view_id: u64, url: [u8]) -> i32 = "norr_web_navigate"
+    fn post_json(view_id: u64, json: [u8]) -> i32 = "norr_web_post_json"
+    fn run(max_ms: u32) -> i32 = "norr_web_run"
+    fn stop(code: i32) = "norr_web_stop"
+    fn close(view_id: u64) = "norr_web_close"
+}
+
+/// Everything the events have told us. It lives in a hot box, since Blood has no mutable globals.
+pub struct State {
+    loaded: Option<bool>
+    stopped: Vec<str>
+    passed: Vec<str>
+    refused: u64
+    greeting: Option<Greeting>
+    result: Option<Outcome>
+}
+
+pub fn State.new() -> State {
+    State { loaded: .None, stopped: [], passed: [], refused: 0, greeting: .None, result: .None }
+}
+
+/// The first message from the page.
+@derive(std.Json, Eq)
+pub struct Greeting {
+    kind: str
+    number: u64
+    text: str
+}
+
+/// The page's report after it has heard from Blood.
+@derive(std.Json, Eq, Show)
+pub struct Outcome {
+    kind: str
+    echoed: bool
+    allowed: u64
+    ad: u64
+    ad_script: str
+}
+
+/// Whether the proof stops this address. The real filter engine takes this place in phase 3.
+/// An address that could not be read is stopped.
+pub fn should_stop(url: str) -> bool {
+    url.is_empty() || url.contains("/annons")
+}
+
+/// The answer to a greeting: the same text, and the number plus one.
+pub fn reply(g: Greeting) -> str {
+    std.json.encode<Greeting>(Greeting { kind: "reply", number: g.number.wrapping_add(1), text: g.text.clone() })
+}
+
+@export("norr_web_on_request")
+pub fn on_request(app: u64, url: [u8], _kind: u32) -> u32 {
+    let text = std.bytes.to_str(url) ?? ""
+    let stop = should_stop(text)
+    let _ = std.hot.try_with_box_mut<State, ()>(app) { mut s =>
+        if stop { s.stopped.push(text.clone()) } else { s.passed.push(text.clone()) }
+    }
+    if stop { 1 } else { 0 }
+}
+
+@export("norr_web_on_loaded")
+pub fn on_loaded(app: u64, _view_id: u64, ok: bool, _status: u32) {
+    let _ = std.hot.try_with_box_mut<State, ()>(app) { mut s => s.loaded = .Some(ok) }
+}
+
+@export("norr_web_on_message")
+pub fn on_message(app: u64, view_id: u64, json: [u8]) needs { Web } {
+    if (try std.json.decode_bytes<Greeting>(json)).ok() is .Some(g) {
+        if g.kind == "greeting" {
+            let _ = Web.post_json(view_id, std.bytes.of_str(reply(g)))
+            let _ = std.hot.try_with_box_mut<State, ()>(app) { mut s => s.greeting = .Some(g.clone()) }
+            return
+        }
+    }
+    if (try std.json.decode_bytes<Outcome>(json)).ok() is .Some(r) {
+        if r.kind == "outcome" {
+            let _ = std.hot.try_with_box_mut<State, ()>(app) { mut s => s.result = .Some(r.clone()) }
+            Web.stop(0)
+            return
+        }
+    }
+    let _ = std.hot.try_with_box_mut<State, ()>(app) { mut s => s.refused += 1 }
+}
+
+/// Opens a window, loads `url` and lets events arrive for at most `max_ms`.
+pub fn browse(title: str, url: str, profile: str, max_ms: u32) -> State needs { Web } fails { WebFailed } {
+    let app = std.hot.box_new<State>(State.new())
+    let view_id = Web.open(app, std.bytes.of_str(title), std.bytes.of_str(profile), 900, 600)
+    if view_id == 0 {
+        std.hot.box_drop<State>(app)
+        fail WebFailed { step: "open", code: Web.last_error() }
+    }
+    let code = Web.navigate(view_id, std.bytes.of_str(url))
+    if code >= 0 { let _ = Web.run(max_ms) }
+    Web.close(view_id)
+    let state = std.hot.box_into_inner<State>(app)
+    if code < 0 { fail WebFailed { step: "navigate", code } }
+    state
+}
+
+@derive(Show)
+pub struct WebFailed {
+    step: str
+    code: i32
+}
+
+/// The page got our answer, the allowed request went through, both ad requests were stopped,
+/// and the one malformed message was refused.
+pub fn passed_proof(s: State) -> bool {
+    let .Some(r) = s.result else { return false }
+    r.echoed && r.allowed == 200 && r.ad == 403 && r.ad_script == "error" && s.stopped.len() == 2 && s.refused == 1
+}

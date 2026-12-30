@@ -1,0 +1,24 @@
+/// Proof c: messages both ways between JavaScript and Blood, and requests stopped from Blood.
+namespace webproof.messages
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: messages URL PROFILE")
+        return 2
+    }
+    provide { webproof.Web } {
+        try {
+            let state = webproof.browse("Norr-Blood prov c", args[0], args[1], 20000)?
+            for url in state.stopped { std.sys.Stdio.write_out("stopped $url\n")? }
+            for url in state.passed { std.sys.Stdio.write_out("passed  $url\n")? }
+            if state.greeting is .Some(g) { std.sys.Stdio.write_out("greeting number=${g.number} text=${g.text}\n")? }
+            if state.result is .Some(r) { std.sys.Stdio.write_out("outcome echoed=${r.echoed} allowed=${r.allowed} ad=${r.ad} ad_script=${r.ad_script}\n")? }
+            std.sys.Stdio.write_out("refused messages=${state.refused}\n")?
+            if webproof.passed_proof(state) { 0 } else { 1 }
+        } catch {
+            webproof.WebFailed { step, code } => { std.sys.Stdio.eprintln("failed: $step $code"); 3 }
+            std.sys.IoError { .. } => 4
+        }
+    }
+}

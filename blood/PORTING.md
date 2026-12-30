@@ -1,11 +1,15 @@
 # Norr i Blood – analys och plan
 
-**Status: utkast.** Kartläggningen är klar. Blood är inte installerat ännu, så de tre proven är inte körda och bedömningen längst ned är preliminär.
+**Status: fas 1 är klar.** Kartläggningen är gjord, Blood är installerat och de tre proven är godkända. Ingen del av Norr är portad ännu. Fas 2 börjar först efter ett godkännande.
+
+**Kort svar:** det går att bygga ett skal i Blood runt WebView2. Porta i etapper och börja med filtermotorn. Om den inte ger samma svar som i dag, eller är tydligt långsammare, är det bättre att stanna där. Hela bedömningen står längst ned.
 
 | | |
 |---|---|
 | Utgångspunkt | Norr 0.8.1 med Codex AI-assistent (första committen på `blood-port`) |
-| Blood | 0.0.28, släppt 2026-12-30. Exakt utskrift från `blood --version` fylls i efter installationen. |
+| Blood | `blood 0.0.28 (#905363dd, store vintage #b6a0044a)`, släppt 2026-12-30. Versionen är låst. |
+| Byggverktyg | Clang och lld-link 23.1.7, Visual Studio 2026 (MSVC 14.52.37025), Windows SDK 10.0.26100.0 |
+| WebView2 | Motor 159.0.4402.78, SDK 1.0.4370.26 |
 | Mål | Windows 11 x64. Blood kallar själv sitt Windows-stöd experimentellt. |
 | Webbmotor | WebView2. Den skrivs inte om. |
 
@@ -51,7 +55,7 @@ Norr är ungefär 27 600 rader Rust i kärnan, varav 2 700 är integrationsteste
 | `base64` | Ikoner och meddelanden | `std.enc` | Använd `std.enc`. |
 | `zeroize` | Rensar lösenord ur minnet | `std.crypto.Secret` | Kontrollera att minnet verkligen rensas. |
 | `slint` | Navigeringsfält och sidofält | `pkg/ui` | `pkg/ui` ritar med Direct3D 12 och bygger på stora C-filer. Kräver `allow_ffi: true` och därmed ett godkännande. Alternativet är att rita som resten av Norr, med Direct2D. |
-| `webview2-com`, `windows` | WebView2 och cirka 235 olika Windows-anrop | Saknas | Tunt skal i C++. Se nedan. |
+| `webview2-com`, `windows` | WebView2 och cirka 235 olika Windows-anrop | Saknas | Tunt skal i C. Se nedan. |
 | `mdns-sd` | Hittar Chromecast | Saknas | Skjut upp Chromecast. |
 | `native-tls`, `prost` | Styr Chromecast | `pkg/tls` (inte granskad), `pkg/proto` | Skjut upp. Använd inte `pkg/tls`. |
 | WinHTTP (i `windows`) | Filterlistor och AI | Saknas | Behåll WinHTTP via FFI, så sköter Windows TLS. |
@@ -80,24 +84,35 @@ Facit är adblock-rust 0.14.0. Båda motorerna ska ge samma svar på minst 100 0
 
 ### WebView2 och fönster
 
-WebView2 styrs genom COM. Norr tar emot händelser genom att lämna över egna objekt som motorn anropar. Blood kan anropa C-funktioner och lämna ut funktionspekare, men dokumentationen beskriver inget färdigt stöd för COM. Bloods eget paket `pkg/ui` löser Windows-delen med C-filer.
+WebView2 styrs genom COM. Norr tar emot händelser genom att lämna över egna objekt som motorn anropar. Bloods dokumentation beskriver inget färdigt stöd för COM, och Bloods eget paket `pkg/ui` löser Windows-delen med C-filer.
 
-Förslaget är ett tunt C++-skal som äger fönster, COM-objekt och meddelandeloop och skickar enkla händelser till Blood. Besluten, till exempel om en begäran ska stoppas, tas i Blood. Prov b och c visar om det håller.
+Proven använder samma upplägg: ett tunt skal i C äger fönster, COM-objekt och meddelandeloop och gör om allt till enkla funktioner med UTF-8-text. Besluten, till exempel om en begäran ska stoppas, tas i Blood. Det fungerade. Skalet i provet är ungefär 370 rader och hanterar 3 av de 23 händelser som Norr använder, så det riktiga skalet blir betydligt större.
 
 ## Prov
 
+Alla tre körs med `powershell -File blood\prov\prov.ps1`. Profilen är en ny tillfällig mapp varje gång.
+
 | Prov | Resultat |
 |---|---|
-| a) `blood --version`, bygg och kör hello world | Inte kört. Väntar på installation. |
-| b) Fönster med WebView2 som laddar en lokal HTML-fil | Inte kört |
-| c) Meddelanden åt båda håll och stoppad nätverksbegäran | Inte kört |
+| a) `blood --version`, bygg och kör hello world | **Godkänt**, i en ny terminal. Release-bygget tog 1,3 sekunder och blev 108 kB. |
+| b) Fönster med WebView2 som laddar en lokal HTML-fil | **Godkänt.** Å, ä, ö, japanska tecken och emoji visas rätt. |
+| c) Meddelanden åt båda håll och stoppad nätverksbegäran | **Godkänt.** Sidan fick rätt svar från Blood. Två annonsanrop stoppades, och testserverns logg visar att de aldrig kom fram. Den tillåtna filen laddades. Ett meddelande med fel format avvisades. |
+
+Motprov med fel port, saknad fil, ogiltig adress och omöjlig profilmapp gav tydliga fel utan krasch. Provprogrammet är 270 kB och använde ungefär 17 MB RAM, utöver WebView2:s egna processer. Det säger inget om hur mycket ett färdigt Norr-Blood använder.
+
+### Det här visade proven också
+
+- **Fel Visual Studio väljs.** Clang tar den installation som har högst versionsnummer. På den här datorn är det SQL Server Management Studio 21, som saknar C++. `blood\miljo.ps1` pekar ut rätt installation i det öppna fönstret och ändrar inget på datorn.
+- **Ett fel i Blood stänger programmet.** Ett indexfel mitt i ett anrop från WebView2 avslutade hela programmet med kod 101 och tydlig felplats. I en webbläsare betyder det att alla flikar försvinner.
+- **Minneskontrollen ASan fungerar bara delvis på Windows.** Ett program med bara Blood-kod gick att köra med ASan. `blood test --asan` misslyckades, och program med C-kod gick inte att länka. `blood test --guard` och `--release` fungerar. C-skalet måste därför testas med ASan för sig, utanför Blood.
+- **WebView2-filerna** hämtas från datorns NuGet-cache med `blood\hamta-webview2.ps1` och läggs inte i git.
 
 ## Risker
 
 1. **Blood ändras snabbt.** Fem versioner, 0.0.24 till 0.0.28, kom på fyra dagar, utan löfte om bakåtkompatibilitet. Vi låser versionen.
 2. **Windows-stödet är experimentellt.** Enligt Bloods dokumentation är C-ABI-testerna och `pkg/ui` på Windows inte omkörda sedan kompilatorns lagring skrevs om.
-3. **Ett fel i Blood-koden avslutar programmet.** Vanlig aritmetik och indexering stoppar vid fel. Därför måste allt från webben kontrolleras före tolkning.
-4. **FFI är betrodd kod.** Bloods ägandekontroll gäller inte på andra sidan gränsen. Minne, livslängd och återanrop testas särskilt.
+3. **Ett fel i Blood-koden avslutar programmet.** Bekräftat i prov. Vanlig aritmetik och indexering stoppar vid fel, så allt från webben måste kontrolleras före tolkning och filtermotorn måste fuzztestas. Enligt dokumentationen returnerar ett Blood-bibliotek (DLL) noll i stället för att avsluta. Det är inte provat.
+4. **FFI är betrodd kod.** Bloods ägandekontroll gäller inte på andra sidan gränsen, och ASan går inte att använda på hela programmet i Windows. Minne, livslängd och återanrop måste testas särskilt.
 5. **Profilen.** Fel i databasdelen kan förstöra data. Norr-Blood får en egen profilmapp och öppnar aldrig den riktiga.
 6. **Prestanda.** Filtermotorn körs för varje nätverksanrop. adblock-rust är hårt optimerad och läser ett färdigt index direkt från disk.
 7. **Licens.** adblock-rust har licensen MPL 2.0. Blood-filer som bygger på dess kod måste ha samma licens. Norrs egen kod har alla rättigheter förbehållna.
@@ -112,10 +127,26 @@ Förslaget är ett tunt C++-skal som äger fönster, COM-objekt och meddelandelo
 6. Menysidor och paneler.
 7. Sist, och bara om resten håller: Chromecast, Windows Hello, inbäddade utvecklarverktyg och flikar som dras loss.
 
-## Preliminär bedömning
+## Bedömning
 
-- **Filtermotor, inställningar, bokmärken och skriptkontroller:** rimligt att porta. De går att testa var för sig mot Rust-versionen.
-- **Fönster och WebView2:** avgörs av prov b och c. Mycket kommer att ligga kvar i C++, så vinsten med Blood blir liten där.
-- **Chromecast och Windows Hello:** avråds i en första version.
+**Rekommendation: porta i etapper, med ett tydligt vägval efter filtermotorn.**
 
-Den slutliga bedömningen skrivs när proven är körda.
+| Del | Bedömning | Varför |
+|---|---|---|
+| Filtermotor | Porta först | Den går att jämföra svar för svar mot dagens motor. Den är också det största enskilda jobbet, och farten är okänd tills den är mätt. |
+| Inställningar, bokmärken och skriptkontroller | Porta | Avgränsad logik med befintliga tester. Valet av databas måste provas först. |
+| Fönster och WebView2 | Går, med ett C-skal | Bevisat i prov b och c. |
+| Flikrad, menyer och dra och släpp | Går, men ger liten vinst | Det mesta är Windows-anrop som hamnar i C-skalet i stället för i Rust. |
+| Chromecast och Windows Hello | Avråds i en första version | Kräver delar som saknas eller inte är granskade i Blood. |
+
+**Vägvalet efter filtermotorn:**
+
+- *Samma svar och jämförbar fart:* fortsätt med resten.
+- *Samma svar men tydligt långsammare:* hitta orsaken innan något mer portas.
+- *Går inte att få rätt:* stanna och behåll Rust.
+
+**Ett mellanalternativ** är att behålla Norr i Rust och bara låta filtermotorn vara ett Blood-bibliotek. Det ger mindre arbete och lägre risk, men blir ingen webbläsare i Blood. Det är inte provat.
+
+**Det här är inte bevisat ännu:** fart och minne i filtermotorn, många flikar samtidigt, långa körningar, databasen och om Bloods adresstolkning ger samma resultat som webbläsarens.
+
+Norr-Blood är ett experiment och ska inte användas med riktiga konton.

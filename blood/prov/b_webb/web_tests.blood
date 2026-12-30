@@ -1,0 +1,29 @@
+namespace webproof
+
+test "stops ads and unreadable addresses, nothing else" {
+    assert should_stop("http://127.0.0.1/annons.js")
+    assert should_stop("")
+    assert !should_stop("http://127.0.0.1/tillaten.js")
+}
+
+test "a reply keeps the text and counts up" {
+    let g = Greeting { kind: "greeting", number: 41, text: "åäö \"citat\" 🦊" }
+    let back = std.json.decode<Greeting>(reply(g))?
+    assert back == Greeting { kind: "reply", number: 42, text: "åäö \"citat\" 🦊" }
+}
+
+test "events change the boxed state" {
+    let app = std.hot.box_new<State>(State.new())
+    assert on_request(app, std.bytes.of_str("http://x/annons.js"), 0) == 1
+    assert on_request(app, std.bytes.of_str("http://x/bild.png"), 0) == 0
+    on_loaded(app, 0, true, 0)
+    let s = std.hot.box_into_inner<State>(app)
+    assert s.stopped.len() == 1
+    assert s.passed.len() == 1
+    assert s.loaded == .Some(true)
+}
+
+test "invalid bytes and a dead box are handled" {
+    let bad: Vec<u8> = [0xff, 0xfe, 0x2f]
+    assert on_request(0, bad, 0) == 1
+}
