@@ -801,6 +801,7 @@ impl App {
             {
                 self.open_page("losenord");
             }
+            Assistant if self.settings.borrow().browser_ai => self.show_panel(a),
             Tabs | Shield | Vault | Scripts | Cast => {
                 self.show_panel(a);
             }
@@ -867,6 +868,7 @@ fn shortcut(key: u16, i: usize) -> Option<Action> {
         (false, true, true, VK_B) if app()?.settings.borrow().vertical_tabs => ToggleSidebar,
         (true, false, true, VK_P) => Vault,
         (true, false, true, VK_K) => Scripts,
+        (true, false, true, VK_A) if app()?.settings.borrow().browser_ai => Assistant,
         (false, false, false, VK_F12) | (true, false, true, VK_I) => Inspect,
         (true, false, true, VK_S) => Shield,
         (true, false, _, VK_R) | (false, false, _, VK_F5) => Refresh,

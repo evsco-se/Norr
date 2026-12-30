@@ -384,6 +384,16 @@ impl App {
                 tr("Ctrl+Skift+K"),
                 act(Action::Scripts),
             ),
+        ]);
+        if self.settings.borrow().browser_ai {
+            rows.push(row(
+                "\u{e8bd}",
+                tr("AI-assistent"),
+                tr("Ctrl+Skift+A"),
+                act(Action::Assistant),
+            ));
+        }
+        rows.extend([
             Row::Line,
             Row::Zoom(t.zoom()),
             Row::Line,

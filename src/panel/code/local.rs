@@ -27,6 +27,10 @@ struct Progress {
 }
 
 impl Download {
+    pub(in crate::panel) fn cancel(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
     fn snapshot(&self) -> Result<Value, String> {
         let p = self.progress.lock().map_err(|_| AI_FAILED)?;
         let stopping = self.stop.load(Ordering::Relaxed);
@@ -133,7 +137,7 @@ impl App {
         if let Some(job) = current.as_ref().filter(|job| job.private == private) {
             let targeted = data["id"].as_u64() == Some(job.id as u64);
             if targeted && operation == "stop" {
-                job.stop.store(true, Ordering::Relaxed);
+                job.cancel();
             }
             if targeted && operation == "dismiss" && job.worker.is_finished() {
                 current.take();

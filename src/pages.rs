@@ -133,6 +133,7 @@ impl App {
         let Some(name) = actual.as_deref().and_then(navigation::page_name) else {
             return;
         };
+        let ai_enabled = self.settings.borrow().browser_ai;
         self.panel.answer_to(Some(&tab));
         let result = panel::panel_data(message)
             .map_err(String::from)
@@ -147,6 +148,34 @@ impl App {
                 .send(json!({"event":"error", "text":i18n::tr(&error)}));
         }
         self.panel.answer_to(None);
+        // Wait until replies once again target the panel, not the settings tab.
+        if ai_enabled != self.settings.borrow().browser_ai {
+            self.refresh_browser_ai();
+        }
+    }
+
+    pub(crate) fn refresh_browser_ai(&self) {
+        let data = HSTRING::from(
+            json!({"event":"browserAiChanged", "browserAi":self.settings.borrow().browser_ai})
+                .to_string(),
+        );
+        for app in windows_open()
+            .into_iter()
+            .filter(|w| !w.closing.get() && Rc::ptr_eq(&w.shared, &self.shared))
+        {
+            with_app(&app, || {
+                app.browser_ai_changed();
+                for tab in app.tab_list() {
+                    if tab.own_page()
+                        && tab.actual_url().as_deref().and_then(navigation::page_name)
+                            == Some("installningar")
+                        && let Some(web) = tab.page()
+                    {
+                        let _ = unsafe { web.PostWebMessageAsJson(&data) };
+                    }
+                }
+            });
+        }
     }
 
     fn handle_page(&self, name: &str, data: Value) -> Result<(), String> {

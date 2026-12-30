@@ -27,6 +27,7 @@ Byt ut `h2` mot `h3` om du vill räkna nästa rubriknivå."#;
 enum ModelTest {
     Worker,
     Chat,
+    Assistant,
 }
 
 fn reply(socket: &mut TcpStream, data: serde_json::Value) {
@@ -70,7 +71,7 @@ fn local_model(test: ModelTest) -> String {
     );
     std::thread::spawn(move || {
         let turns = match test {
-            ModelTest::Worker => 1,
+            ModelTest::Worker | ModelTest::Assistant => 1,
             ModelTest::Chat => 2,
         };
         let mut history = Vec::new();
@@ -94,6 +95,21 @@ fn local_model(test: ModelTest) -> String {
             assert_eq!(request["model"], "norr-test");
             let messages = request["messages"].as_array().unwrap();
             let text = match test {
+                ModelTest::Assistant => {
+                    assert_eq!(messages.len(), 2);
+                    assert!(
+                        messages[0]["content"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Stegskript från numrerade mål")
+                    );
+                    let question = messages[1]["content"].as_str().unwrap();
+                    assert!(question.contains("Din ort") && question.contains("Visa fler"));
+                    for private in ["Hemlig testtext", "Hej Ada!", "Ta bort", "private-button"] {
+                        assert!(!question.contains(private));
+                    }
+                    r#"{"name":"Markera ort","steps":[{"target":1,"kind":"highlight"}]}"#
+                }
                 ModelTest::Worker => {
                     assert_eq!(messages.len(), 1);
                     assert_eq!(messages[0]["role"], "user");
@@ -357,7 +373,7 @@ pub(super) fn step(a: &App, tick: usize) {
         ),
         7 => panel_js(a, "document.querySelector('[data-ai=settings]').click()"),
         8 => configure_model(a, ModelTest::Worker),
-        9 | 26 => wait_for(
+        9 | 26 | 77 => wait_for(
             a,
             stage,
             r#"(() => {
@@ -654,6 +670,63 @@ pub(super) fn step(a: &App, tick: usize) {
             "document.querySelector('[data-ai=runtime]')?.textContent.includes('LM Studio') && !document.querySelector('[data-ai=confirm-install]')",
         ),
         69 => preview(&a.panel.web().unwrap(), "local-setup.png"),
+        70 => a.act(Action::Assistant),
+        71 if !a.panel.visible() => NEXT.set(Some(stage)),
+        71 => wait_for(
+            a,
+            stage,
+            "document.querySelector('[data-ai=summary]:enabled')",
+        ),
+        72 => panel_js(a, "document.querySelector('[data-ai=summary]').click()"),
+        73 => wait_for(
+            a,
+            stage,
+            "document.querySelector('.chat-attachment pre')?.textContent === 'Synlig testartikel'",
+        ),
+        74 => panel_js(
+            a,
+            "document.querySelector('[data-ai=new]').click(); document.querySelector('[data-ai=settings]').click()",
+        ),
+        75 => configure_model(a, ModelTest::Assistant),
+        76 => wait_for(
+            a,
+            stage,
+            "document.querySelector('[data-ai=model-list]:enabled')",
+        ),
+        78 => panel_js(a, "document.querySelector('[data-ai=targets]').click()"),
+        79 => wait_for(
+            a,
+            stage,
+            "document.querySelector('.chat-attachment pre')?.textContent.includes('Din ort')",
+        ),
+        80 => ask(a, "Markera fältet Din ort."),
+        81 => wait_for(a, stage, "document.querySelector('[data-ai=review-steps]')"),
+        82 => {
+            assert!(!a.panel.running());
+            preview(&a.panel.web().unwrap(), "assistant.png");
+            panel_js(
+                a,
+                "document.querySelector('[data-ai=review-steps]').click()",
+            );
+        }
+        83 => wait_for(
+            a,
+            stage,
+            "document.querySelector('[data-target=selector]')?.value === 'city'",
+        ),
+        84 => {
+            assert!(!a.panel.running());
+            a.edit_settings(|s| s.browser_ai = false);
+            a.refresh_browser_ai();
+            panel_js(
+                a,
+                r#"window.chrome.webview.addEventListener('message', ({data}) => {
+                    if (data.event === 'aiStorageError' && data.id === 49001) window.aiBlocked = true;
+                });
+                window.chrome.webview.postMessage({cmd:'aiLoad', id:49001})"#,
+            );
+        }
+        85 => wait_for(a, stage, "window.aiBlocked === true"),
         _ => {
             assert!(profile().join("local-setup.png").is_file());
             assert!(profile().join("local-ai.png").is_file());

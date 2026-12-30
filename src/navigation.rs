@@ -293,6 +293,7 @@ pub struct Settings {
     pub start_page: crate::start::StartPage,
     pub bookmark_bar: bool,
     pub suggestions: bool,
+    pub browser_ai: bool,
     /// "auto", "light" or "dark". What websites are told, not Norr's own UI.
     pub color_scheme: String,
     /// The browser's own chrome and internal pages, independent of sites.
@@ -343,6 +344,7 @@ impl Default for Settings {
             start_page: Default::default(),
             bookmark_bar: true,
             suggestions: true,
+            browser_ai: false,
             color_scheme: "auto".into(),
             ui_theme: "dark".into(),
             vertical_tabs: false,
@@ -416,6 +418,7 @@ impl Settings {
             "auto_accept_cookies" => self.auto_accept_cookies = flag()?,
             "bookmark_bar" => self.bookmark_bar = flag()?,
             "suggestions" => self.suggestions = flag()?,
+            "browser_ai" => self.browser_ai = flag()?,
             "download_ask" => self.download_ask = flag()?,
             "filter_updates" => self.filter_updates = flag()?,
             "filter_ublock" => self.filter_ublock = flag()?,

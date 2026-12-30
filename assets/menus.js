@@ -155,15 +155,15 @@ function leaveScreen() {
   scroller.scrollTop = 0;
   backAction = null;
 }
-function show(name) {
+function show(name, proposal) {
   previousScreen = name === 'menu' ? null : 'menu';
   leaveScreen();
   currentScreen = name;
-  renderScreen();
+  renderScreen(proposal);
 }
-function renderScreen() {
+function renderScreen(proposal) {
   root.className = currentScreen;
-  document.body.classList.toggle('docked', currentScreen === 'scripts');
+  document.body.classList.toggle('docked', currentScreen === 'scripts' || currentScreen === 'assistant');
   switch (currentScreen) {
     case 'shield': return renderShield();
     case 'tabs': return renderTabs();
@@ -172,7 +172,8 @@ function renderScreen() {
     case 'bookmarks': return renderBookmarks();
     case 'star': return renderBookmarkEditor();
     case 'vault': return renderVault();
-    case 'scripts': return renderScripts();
+    case 'scripts': return renderScripts(proposal);
+    case 'assistant': return renderAssistant();
     case 'cast': return renderCast();
     default: return renderMenu();
   }
@@ -279,6 +280,7 @@ function renderMenu() {
       menuLink('history', tr('Historik'), tr('Ctrl+H'), 'history'),
       menuLink('key', tr('Lösenord'), tr('Ctrl+Skift+P'), 'vault'),
       menuLink('code', tr('Webbskript'), tr('Ctrl+Skift+K'), 'scripts'),
+      state.browserAi && menuItem('sparkles', tr('AI-assistent'), tr('Ctrl+Skift+A'), () => action('assistant')),
       source,
       menuItem('download', tr('Hämtade filer'), tr('Ctrl+J'), () => action('downloads'))),
     h('div', {class: 'row media'}, pip, menuLink('cast', tr('Casta'), null, 'cast')),
@@ -853,7 +855,7 @@ grip.onpointermove = e => {
 };
 function fitPanel() {
   if (!state.event) return;
-  const dock = currentScreen === 'scripts';
+  const dock = currentScreen === 'scripts' || currentScreen === 'assistant';
   const width = dock ? scriptWidth : 400;
   const content = [bar, root, statusBar].reduce((height, part) => height + part.getBoundingClientRect().height, 2);
   const height = dock ? 660 : Math.min(660, Math.ceil(content));
@@ -900,7 +902,7 @@ function receivePanelMessage({data}) {
       const callback = pendingBookmark;
       pendingBookmark = null;
       callback();
-    } else if (['vault', 'scripts', 'star', 'history', 'privacy'].includes(currentScreen)) {
+    } else if (['vault', 'scripts', 'assistant', 'star', 'history', 'privacy'].includes(currentScreen)) {
       window.onPanelUpdate?.();
     } else {
       const index = [...root.querySelectorAll('button')].indexOf(document.activeElement);

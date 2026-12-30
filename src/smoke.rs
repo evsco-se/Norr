@@ -275,6 +275,7 @@ const CONTROLS: &str = r#"<!doctype html><meta charset=utf-8><title>Controls</ti
 <button onclick="bad()" hidden>Visa nästa</button>
 <form id="private"><button type="button" id="private-button" onclick="bad()">Info</button></form>
 <input type="password" form="private"><button type="button" id="delete" onclick="bad()">Ta bort</button>
+<p>Synlig testartikel</p><p hidden>Hemlig testtext</p>
 <script>
 const bad=()=>document.title="Unexpected click";
 const city=document.querySelector('#city');
@@ -867,6 +868,8 @@ impl Scenario {
                 if *t.title.borrow() != "Controls" {
                     return;
                 }
+                // This fixture explicitly opts in before exercising the local AI mock.
+                a.edit_settings(|s| s.browser_ai = true);
                 a.act(Action::Scripts);
             }
             39 => {

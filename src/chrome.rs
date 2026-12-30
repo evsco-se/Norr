@@ -77,6 +77,7 @@ pub enum Action {
     Menu,
     Vault,
     Scripts,
+    Assistant,
     Next,
     Prev,
     Restore,

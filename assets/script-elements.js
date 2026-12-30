@@ -49,6 +49,39 @@ function createElementTools(active, signal) {
     el.getClientRects().length > 0;
   const disabled = el => el.matches(":disabled") || !!el.closest("[aria-disabled=true]");
 
+  // Keep identifiers literal in the editor even when the CSS lookup needs escaping.
+  function locatorFor(target) {
+    for (const [attribute, by] of [["id", "id"], ["data-testid", "testid"], ["name", "name"]]) {
+      const value = target.getAttribute(attribute);
+      if (!value || value.length > 160 || value !== value.trim() ||
+          /[\x00-\x1f\x7f-\x9f]/.test(value) || (by === "id" && value.startsWith("#"))) continue;
+      const matches = document.querySelectorAll('[' + attribute + '="' + CSS.escape(value) + '"]');
+      if (matches.length === 1 && matches[0] === target) return { by, selector: value };
+    }
+
+    // Keep a structural fallback for controls without a unique identifier.
+    const parts = [];
+    for (let el = target; el && parts.length < 32; el = el.parentElement) {
+      if (/^[A-Za-z_][A-Za-z0-9_-]{0,47}$/.test(el.id) &&
+          document.querySelectorAll("#" + el.id).length === 1) {
+        parts.unshift("#" + el.id);
+        break;
+      }
+      const tag = el.localName;
+      if (!/^[a-z][a-z0-9-]*$/.test(tag)) return null;
+      let index = 1;
+      for (let sibling = el.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.localName === tag) index++;
+      }
+      parts.unshift(tag + ":nth-of-type(" + index + ")");
+      if (document.querySelectorAll(parts.join(" > ")).length === 1) break;
+    }
+    const selector = parts.join(" > ");
+    if (selector.length > 512) return null;
+    const matches = document.querySelectorAll(selector);
+    return matches.length === 1 && matches[0] === target ? { by: "css", selector } : null;
+  }
+
   function resolveOption(found, value, matchValue = false) {
     if (!(found instanceof HTMLSelectElement) || found.multiple) {
       return { error: "Välj en rullista med ett val." };
@@ -94,5 +127,5 @@ function createElementTools(active, signal) {
     });
   }
 
-  return { allowed, labelledBy, buttons, clean, buttonText, visible, disabled, resolveOption, canClick, interact, change };
+  return { allowed, sensitive, locatorFor, labelledBy, buttons, clean, buttonText, visible, disabled, resolveOption, canClick, interact, change };
 }

@@ -52,6 +52,8 @@ Testet använder en tillfällig profil under `target`. [Guiden](docs/guide.md#by
 
 ## Profil och nycklar
 
+**[AI-assistenten](docs/guide.md#ai-assistent)** är avstängd från början. Slå på den under **Inställningar → AI i Norr** och öppna med **Ctrl + Skift + A**. Du kan sammanfatta en sida, beskriva en uppgift eller spela in steg för ett återanvändbart webbskript. Granska bilagan före sändning och stegen före körning. Assistenten och kodredigeraren delar anslutningar för lokala modeller och API:er. [Norrs skriptguide](skills/norr-webbskript/SKILL.md) byggs in i programmet.
+
 Norr använder `%LOCALAPPDATA%\Norr` som standard. Om du anger `NORR_PROFILE`, välj en mapp utanför projektet. För valfri [AI-chatt](docs/guide.md#ai-chatt) kan du använda en lokal modell eller ange en nyckel i programmets inställningar för tjänsten. Håll profiler, nycklar, chattar och mätresultat utanför Git. [Kontrollera ändringarna före överföring](SECURITY.md#före-överföring).
 
 ## Licenser

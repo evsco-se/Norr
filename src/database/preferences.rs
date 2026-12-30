@@ -151,6 +151,9 @@ impl App {
                 });
                 fresh.blocked = fresh.blocked.max(app.settings.borrow().blocked);
                 let previous = app.settings.replace(fresh);
+                if previous.browser_ai != app.settings.borrow().browser_ai {
+                    app.refresh_browser_ai();
+                }
                 if previous.start_page != app.settings.borrow().start_page {
                     app.update_start_tabs();
                 }
