@@ -39,5 +39,12 @@ fn main() {
     write("lists.rs", between(&filters, "fn plausible(", "fn text(") + &between(&filters, "fn condition(", "#[cfg(test)]"));
     let source = read("web/source.rs");
     write("source.rs", between(&source, "fn target(", "pub(super) fn title("));
+    let scripts = read("scripts.rs");
+    let assets = fs::canonicalize("../../../assets").unwrap().display().to_string().replace('\\', "/");
+    write(
+        "scripts.rs",
+        between(&scripts, "use serde::", "#[cfg(test)]\nmod tests").replace("include_str!(\"../assets/", &format!("include_str!(\"{}/", assets.trim_start_matches("//?/")))
+            + &between(&read("panel/code.rs"), "fn page_result(", "fn connection_id("),
+    );
     write("web.rs", between(&read("web.rs"), "fn is_web(", "\n}\n") + "\n}\n");
 }

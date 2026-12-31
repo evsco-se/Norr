@@ -1,11 +1,13 @@
 """Jämför profildelen i Blood med Norrs egen Rust-kod på slumpade och utvalda indata.
 
-    python profil.py RUST.exe BLOOD.exe MAPP [--fro N] [--antal N] [--visa N]
+    python profil.py RUST.exe BLOOD.exe MAPP [--fro N] [--antal N] [--visa N] [--skript]
 
 Varje fråga är en rad JSON. Båda programmen svarar på samma fil, och svaren jämförs som JSON.
 Med `--spara FIL` skrivs frågorna med Rust-svaren till en fil som kan läggas i repot.
 """
-import argparse, collections, json, pathlib, random, subprocess, sys
+import argparse, collections, json, pathlib, random, shutil, subprocess, sys
+
+import skript
 
 ORD = "norr svt SVT nyheter väder Åre 日本 ad banner login 5 a b c x1 _ - -- å é ß İ ı ς Σ ﬁ 🦊 ok".split()
 VAERDAR = """svt.se www.svt.se example.com EXAMPLE.Com a.b.c.example.co.uk localhost LOCALHOST foo.localhost
@@ -172,15 +174,17 @@ class Slump:
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser()
     p.add_argument("rust"), p.add_argument("blood"), p.add_argument("mapp")
     p.add_argument("--fro", type=int, default=1), p.add_argument("--antal", type=int, default=20000), p.add_argument("--visa", type=int, default=12)
-    p.add_argument("--spara")
+    p.add_argument("--spara"), p.add_argument("--skript", action="store_true", help="frågor om skriptsystemet i stället")
     a = p.parse_args()
     mapp = pathlib.Path(a.mapp).resolve()
     mapp.mkdir(parents=True, exist_ok=True)
     s = Slump(a.fro)
-    fragor = [s.fraga() for _ in range(a.antal)]
+    fragor = [skript.fraga(s) if a.skript else s.fraga() for _ in range(a.antal)]
+    shutil.copytree(pathlib.Path(__file__).resolve().parents[3] / "assets", mapp / "assets", dirs_exist_ok=True)
     fil = mapp / "fragor.jsonl"
     fil.write_text("".join(json.dumps(q, ensure_ascii=False) + "\n" for q in fragor), encoding="utf-8", newline="\n")
     svar = []
@@ -210,7 +214,8 @@ def main():
     print("  ".join(f"{op}:{antal[op] - fel[op]}/{antal[op]}" for op in sorted(antal)))
     print(f"{len(fragor)} frågor, {sum(fel.values())} skillnader")
     if a.spara:
-        pathlib.Path(a.spara).write_text("".join(json.dumps({"fraga": q, "svar": r}, ensure_ascii=False) + "\n" for q, r in zip(fragor, rust)), encoding="utf-8", newline="\n")
+        rader = [json.dumps({"fraga": q, "svar": r}, ensure_ascii=False) + "\n" for q, r in zip(fragor, rust)]
+        pathlib.Path(a.spara).write_text("".join(rad for rad in rader if len(rad) < 6000), encoding="utf-8", newline="\n")
     sys.exit(1 if fel else 0)
 
 

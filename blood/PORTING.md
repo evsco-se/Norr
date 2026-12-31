@@ -1,6 +1,6 @@
 # Norr i Blood – analys och plan
 
-**Status: fas 3 pågår.** Filtermotorn och profildelen är portade och ger samma svar som Rust. Fönster, webbmotor, skript och menysidor återstår.
+**Status: fas 3 pågår.** Filtermotorn, profildelen och skriptsystemets regler är portade och ger samma svar som Rust. Fönster, webbmotor och menysidor återstår.
 
 Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
 
@@ -9,9 +9,9 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Del | Läge | Kontrollerat mot Rust |
 |---|---|---|
 | Filtermotor (`norr/filter`) | Portad | 120 000 adresser och 17 697 sidor med alla sex listorna: 0 skillnader. Slumpade listor: se nedan. |
-| Inställningar, bokmärken, historik, session och adresstolkning (`norr/profile`) | Portad, utom krypteringen som hör ihop med Windows-skalet | 48 000 slumpade frågor: 1 skillnad, som är medveten (nr 6) |
+| Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad, utom krypteringen som hör ihop med Windows-skalet | 48 000 slumpade frågor: 1 skillnad, som är medveten (nr 6) |
 | Hämtning av filterlistor | Återstår | |
-| Skriptsystem | Återstår | |
+| Skriptsystem (`norr/script`): regler för recept, väljare och sidanrop, sidkoden, svar från sidan, sparande | Portat. Kopplingen till panelen kommer med fönstret. | 60 000 slumpade frågor: 0 skillnader |
 | Fönster, flikar och adressfält | Återstår | |
 | Menysidor | Återstår | |
 
@@ -22,9 +22,9 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
 | Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
 | Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
-| Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1` |
+| Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1`, med `--skript` för skriptsystemet |
 
-`blood\facit\data` innehåller 3 000 adresser, 400 sidor och 500 profilfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
+`blood\facit\data` innehåller 3 000 adresser, 400 sidor, 500 profilfrågor och 464 skriptfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
 
 ### Skillnader mot Rust
 
@@ -39,6 +39,7 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 7. **`secure_delete` saknas i databaspaketet.** Raderade rader kan ligga kvar i filen tills platsen används igen. Historik, session och privata domäner är krypterade i filen.
 8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
 9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte.
+10. **Halva tecken i sparade skript.** Ett ensamt surrogatpar i JSON (`\ud800`) blir `�` i Blood. Rust vägrar hela skriptet.
 
 ### Licens
 

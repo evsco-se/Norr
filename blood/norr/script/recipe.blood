@@ -1,0 +1,142 @@
+/// Scripts that the user has saved: either steps to carry out on a page, or JavaScript that runs in
+/// a worker of its own.
+namespace norr.script
+
+/// Why a script cannot be used, in words for the user.
+@derive(Eq, Show)
+pub struct Refused { text: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Recipe {
+    id: str
+    name: str
+    /// The only site that the script may run on.
+    origin: str
+    @std.Json(omit_empty)
+    code: Option<str> = .None
+    steps: Vec<Step> = []
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Step {
+    kind: str
+    /// How `selector` is to be understood. The first scripts only had CSS.
+    by: str = "css"
+    selector: str = ""
+    value: str = ""
+    /// How many milliseconds to wait for the element.
+    @std.Json(omit_empty)
+    timeout: Option<u32> = .None
+    /// Whether to go on when the element is not there.
+    optional: bool = false
+}
+
+const MAX_SCRIPTS: u64 = 100
+const MAX_STEPS: u64 = 30
+const MAX_NAME: u64 = 80
+const MAX_CODE: u64 = 131_072
+const MAX_FILE: u64 = 2_097_152
+const FILE: str = "scripts.json"
+
+/// The site of an address, such as `https://svt.se`, if scripts may run there.
+pub fn origin(site: str) -> Option<str> {
+    let url = norr.user.web_url(site)?
+    let host = norr.text.without_end_dots(url.host)
+    if host.is_empty() { return .None }
+    for own in ["invalid", "internal"] {
+        if host.eq(own) || host.ends_with(std.bytes.of_str(".$own")) { return .None }
+    }
+    .Some(url.origin())
+}
+
+/// Whether `kind` is something that a step can do with an element.
+fn is_action(kind: str) -> bool {
+    match kind {
+        "wait" | "click" | "hide" | "highlight" | "scroll" | "focus" | "fill" | "select" => true
+        _ => false
+    }
+}
+
+priv fn Step.is_good(s: Step) -> bool {
+    let wait = s.timeout ?? 0
+    if s.kind == "wait" && s.selector.is_empty() {
+        let time = whole_number(s.value) ?? 0
+        return s.by == "css" && !s.optional && wait == 0 && time >= 50 && time <= 5000
+    }
+    if !is_action(s.kind) || wait > 10_000 || !is_target(s.by, s.selector) { return false }
+    match s.kind {
+        "fill" => s.value.char_count() <= 2000 && !s.value.contains("\0")
+        "select" => is_literal(s.value, 256)
+        _ => s.value.is_empty()
+    }
+}
+
+/// Fails when the script is not one that Norr runs.
+pub fn Recipe.check(r: Recipe) fails { Refused } {
+    let good_name = !norr.text.trim(r.name).is_empty() && r.name.char_count() <= MAX_NAME && !norr.text.has_control(r.name)
+    if !is_script_id(r.id) || !good_name { fail Refused { text: "Ange ett skriptnamn på högst 80 tecken och ett giltigt id." } }
+    if origin(r.origin) != .Some(r.origin.clone()) { fail Refused { text: "Välj en vanlig webbplats för skriptet." } }
+    if r.code is .Some(code) {
+        if !r.steps.is_empty() || norr.text.trim(code).is_empty() || code.contains("\0") || code.len() > MAX_CODE {
+            fail Refused { text: "Ange JavaScript utan visuella steg, högst 128 kB." }
+        }
+        return
+    }
+    if r.steps.is_empty() || r.steps.len() > MAX_STEPS { fail Refused { text: "Ett skript behöver 1–30 steg." } }
+    for i in 0..r.steps.len() {
+        if !r.steps[i].is_good() { fail Refused { text: "Kontrollera åtgärd, mål, värde och väntetid i steg ${i + 1}." } }
+    }
+}
+
+priv fn is_script_id(id: [u8]) -> bool {
+    for c in id {
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return false }
+    }
+    !id.is_empty() && id.len() <= 64
+}
+
+/// Where the script with this id is.
+pub fn place_of(recipes: [Recipe], id: str) -> Option<u64> {
+    for i in 0..recipes.len() {
+        if recipes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn check_all(recipes: [Recipe]) fails { Refused } {
+    if recipes.len() > MAX_SCRIPTS { fail Refused { text: "Du kan spara högst 100 skript." } }
+    for i in 0..recipes.len() {
+        recipes[i].check()?
+        if place_of(recipes[..i], recipes[i].id) is .Some(_) { fail Refused { text: "Flera skript har samma id." } }
+    }
+}
+
+/// The saved scripts. None yet is an empty list, but a damaged file is an error, so that nobody
+/// writes over it.
+pub fn load(dir: str) -> Vec<Recipe> needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read_regular_bounded(std.path.join(dir, FILE), MAX_FILE) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return []
+        std.sys.IoError { kind: .Invalid, .. } => fail Refused { text: "Skriptfilen är för stor." }
+        _ => fail Refused { text: "Det gick inte att läsa skriptfilen." }
+    }
+    let .Ok(recipes) = try std.json.decode_bytes<Vec<Recipe>>(bytes.view_of()) else { fail Refused { text: "Skriptfilen har fel format." } }
+    check_all(recipes)?
+    recipes
+}
+
+/// Saves the scripts. The old file stays until the new one is complete.
+pub fn save(dir: str, recipes: [Recipe]) needs { std.sys.Fs } fails { Refused } {
+    check_all(recipes)?
+    let bytes = std.json.encode<Vec<Recipe>>(std.slice.to_vec(recipes))
+    if bytes.len() > MAX_FILE { fail Refused { text: "Skripten får tillsammans vara högst 2 MB." } }
+    let written: Option<()> = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_durable(std.path.join(dir, FILE), bytes, .Stable)?
+        .Some(())
+    } catch {
+        _ => .None
+    }
+    if written is .None { fail Refused { text: "Det gick inte att spara skripten." } }
+}

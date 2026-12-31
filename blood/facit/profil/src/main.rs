@@ -25,6 +25,9 @@ mod interface {
 }
 mod i18n {
     include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
+    pub fn tr(text: &str) -> &str {
+        text
+    }
 }
 mod start {
     use crate::{navigation, navigation::Settings};
@@ -53,6 +56,28 @@ mod session {
                 StartupTab::Open(url) => url,
             })
             .collect()
+    }
+}
+mod scripts {
+    use serde_json::Value;
+    const INVALID_REPLY: &str = "Sidan gav inget giltigt svar.";
+    include!(concat!(env!("OUT_DIR"), "/scripts.rs"));
+
+    pub fn target(by: &str, text: &str) -> (bool, bool) {
+        (locator(by, text), valid_pick(by, text))
+    }
+    pub fn answer(raw: &str) -> Result<Value, String> {
+        page_result(raw)
+    }
+    /// Skriptet som Norr sparar det, och koden för att köra det.
+    pub fn recipe(raw: &str, site: &str, token: &str) -> Option<(Recipe, Result<(), String>, Result<String, String>)> {
+        let recipe: Recipe = serde_json::from_str(raw).ok()?;
+        let checked = validate(&recipe);
+        let code = run(site, &recipe, token);
+        Some((recipe, checked, code))
+    }
+    pub fn all(raw: &str) -> Result<(), String> {
+        validate_all(&serde_json::from_str::<Vec<Recipe>>(raw).map_err(|_| "fel format")?)
     }
 }
 mod lists {
@@ -207,6 +232,19 @@ fn suggestions(q: &Value) -> Value {
     })
 }
 
+/// Koden för sidan är lång och alltid densamma. Därför jämförs summan och slutet.
+fn outcome<T: Into<Value>>(result: Result<T, String>) -> Value {
+    match result.map(Into::into) {
+        Ok(Value::String(code)) => {
+            let sum = code.bytes().fold(0u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+            let tail: String = code.rsplit_once("...").map_or(code.as_str(), |(_, tail)| tail).to_owned();
+            json!({"ok": [code.len(), sum, tail]})
+        }
+        Ok(value) => json!({"ok": value}),
+        Err(error) => json!({"error": error}),
+    }
+}
+
 fn answer(q: &Value) -> Value {
     let t = text(q, "text");
     match text(q, "op") {
@@ -228,6 +266,17 @@ fn answer(q: &Value) -> Value {
             json!(session::start_tabs(&s, serde_json::from_value(q["pinned"].clone()).unwrap()))
         }
         "list" => json!(lists::answer(t)),
+        "origin" => json!(scripts::origin(t)),
+        "target" => json!(scripts::target(text(q, "by"), t)),
+        "file_name" => json!(scripts::file_name(t)),
+        "recipe" => match scripts::recipe(t, text(q, "site"), text(q, "token")) {
+            Some((recipe, checked, code)) => json!({"recipe": recipe, "error": checked.err(), "run": outcome(code)}),
+            None => json!("ogiltig"),
+        },
+        "recipes" => json!(scripts::all(t).err()),
+        "call" => outcome(scripts::page_call(text(q, "site"), text(q, "token"), text(q, "name"), &q["args"])),
+        "pick" => outcome(scripts::pick(text(q, "site"), text(q, "token"), text(q, "name"))),
+        "reply" => outcome(scripts::answer(t)),
         op => panic!("okänd op {op}"),
     }
 }

@@ -1,0 +1,178 @@
+/// Which elements a script may point out. Only a small part of CSS is let through, so that a
+/// script cannot ask about what the user has typed or visited.
+namespace norr.script
+
+const MAX_SELECTOR: u64 = 512
+const MAX_PARTS: u64 = 32
+const MAX_LITERAL: u64 = 160
+
+/// Whether `text` is a selector that Norr allows: names, `#id`, `.class`, some attributes and
+/// numbered children, with spaces or `>` between the parts.
+pub fn is_selector(text: str) -> bool {
+    if text.char_count() > MAX_SELECTOR || norr.text.has_control(text) { return false }
+    let (from, end) = norr.text.trim_range(text, 0, text.len())
+    let at = from
+    for _ in 0..MAX_PARTS {
+        let start = at
+        if !read_part(text, end, mut at) || at == start { return false }
+        if at == end { return true }
+        let next = after_space(text, at, end)
+        if next < end && text.byte(next) == '>' {
+            at = after_space(text, next + 1, end)
+        } else if text.byte(at) == ' ' {
+            at = next
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+/// One or several selectors with commas between them.
+pub fn is_selector_list(text: str) -> bool {
+    if is_selector(text) { return true }
+    for part in text.split(",") {
+        if !is_selector(norr.text.trim(part)) { return false }
+    }
+    true
+}
+
+/// Moves `at` past one element, such as `div.a[role=x]`. False when some of it is not allowed.
+priv fn read_part(text: str, end: u64, mut at: u64) -> bool {
+    let first = std.text.decode_char_bounded(text, at, end).c
+    if first == '_' || std.text.is_alphabetic(first) { at = name_end(text, at, end) }
+    while at < end {
+        let c = text.byte(at)
+        if c == '#' || c == '.' {
+            let from = at + 1
+            at = name_end(text, from, end)
+            if !is_id(text[from..at]) { return false }
+        } else if c == '[' {
+            at += 1
+            if !read_attribute(text, end, mut at) { return false }
+        } else if c == ':' {
+            if !read_place(text, end, mut at) { return false }
+        } else {
+            break
+        }
+    }
+    true
+}
+
+/// Where the name at `at` ends: letters, digits, `_` and `-`.
+priv fn name_end(text: str, at: u64, end: u64) -> u64 {
+    let i = at
+    while i < end {
+        let next = std.text.decode_char_bounded(text, i, end)
+        if next.c != '_' && next.c != '-' && !std.text.is_alphanumeric(next.c) { break }
+        i += next.len
+    }
+    i
+}
+
+priv fn after_space(text: [u8], at: u64, end: u64) -> u64 { norr.text.trim_range(text, at, end).0 }
+
+/// Whether there is something other than `-`, and no digit first.
+priv fn is_id(name: [u8]) -> bool {
+    for c in name {
+        if c != '-' { return !std.text.is_ascii_digit(c) }
+    }
+    false
+}
+
+/// `:nth-of-type(3)` or `:nth-child(3)`.
+priv fn read_place(text: [u8], end: u64, mut at: u64) -> bool {
+    let rest = text[at..end]
+    let open: u64 = if rest.starts_with(b":nth-of-type(") {
+        13
+    } else if rest.starts_with(b":nth-child(") {
+        11
+    } else {
+        return false
+    }
+    let close = rest.find_byte(open, rest.len(), ')')
+    if close == rest.len() { return false }
+    at += close + 1
+    whole_number(rest[open..close]) is .Some(n) && n >= 1 && n <= 1_000_000
+}
+
+/// The attributes that say what an element is, and not what is in it.
+priv fn is_attribute(name: [u8]) -> bool {
+    for known in ["id", "class", "name", "type", "role", "aria-label", "title", "placeholder"] {
+        if name.eq(known) { return true }
+    }
+    false
+}
+
+/// The rest of an attribute after `[`, for example `name="q"]`.
+priv fn read_attribute(text: str, end: u64, mut at: u64) -> bool {
+    let bytes: [u8] = text[..end]
+    if bytes[at..].starts_with(b"href]") {
+        at += 5
+        return true
+    }
+    let from = at
+    at = name_end(text, from, end)
+    let name = bytes[from..at]
+    let is_data = name.starts_with(b"data-") && name.len() > 5
+    if !is_data && !is_attribute(name) { return false }
+    at = after_space(bytes, at, end)
+    if at < end && bytes[at] == '=' {
+        at = after_space(bytes, at + 1, end)
+        if !read_value(text, end, mut at) { return false }
+        at = after_space(bytes, at, end)
+    }
+    if at == end || bytes[at] != ']' { return false }
+    at += 1
+    true
+}
+
+/// A value in quotes, or a name without them.
+priv fn read_value(text: str, end: u64, mut at: u64) -> bool {
+    let bytes: [u8] = text[..end]
+    let from = at
+    if from < end && (bytes[from] == '"' || bytes[from] == '\'') {
+        let close = bytes.find_byte(from + 1, end, bytes[from])
+        if close == end { return false }
+        at = close + 1
+        let value = bytes[from + 1..close]
+        return norr.text.find_any(value, b"\\<>") == value.len()
+    }
+    at = name_end(text, from, end)
+    at > from && !std.text.is_ascii_digit(bytes[from])
+}
+
+/// The value of a text with digits only, and maybe a `+` before them.
+fn whole_number(text: [u8]) -> Option<u64> {
+    let digits = if text.starts_with(b"+") { text[1..] } else { text }
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for c in digits {
+        if !std.text.is_ascii_digit(c) { return .None }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 0xFFFF_FFFF { return .None }
+    }
+    .Some(n)
+}
+
+/// Whether `text` can be compared with what stands on the page.
+fn is_literal(text: str, most: u64) -> bool {
+    let (from, to) = norr.text.trim_range(text, 0, text.len())
+    from == 0 && to == text.len() && to > 0 && !norr.text.has_control(text) && text.char_count() <= most
+}
+
+/// Whether `text` is something to look for in the way that `by` says.
+pub fn is_target(by: str, text: str) -> bool {
+    match by {
+        "css" => is_selector(text)
+        "id" => {
+            let id: [u8] = if text.starts_with("#") { text[1..] } else { text }
+            is_literal(text, MAX_LITERAL) && !id.is_empty() && norr.text.space_len(id, 0) == 0
+        }
+        "button" | "label" | "name" | "placeholder" | "testid" => is_literal(text, MAX_LITERAL)
+        _ => false
+    }
+}
+
+/// Whether the picker may answer with this. It never tells what the page says.
+pub fn is_pick(by: str, text: str) -> bool { (by == "css" || by == "id" || by == "name" || by == "testid") && is_target(by, text) }

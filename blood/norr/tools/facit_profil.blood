@@ -69,7 +69,75 @@ priv fn answer(q: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.
             json([start_text(tab) for tab in tabs])
         }
         "list" => "[${norr.filter.is_plausible_list(t)},${json(std.text.from_utf8_lossy(norr.filter.compatible_list(t)))}]"
+        "origin" => json(norr.script.origin(t))
+        "target" => {
+            let by = q.str_or("by", "")?
+            "[${norr.script.is_target(by, t)},${norr.script.is_pick(by, t)}]"
+        }
+        "file_name" => json(norr.script.file_name(t))
+        "recipe" => recipe(q, t)?
+        "recipes" => {
+            let .Ok(all) = try std.json.decode<Vec<norr.script.Recipe>>(t) else { return json("fel format") }
+            refusal_of(try norr.script.check_all(all))
+        }
+        "call" => outcome(try templates().call_page(q.str_or("site", "")?, q.str_or("token", "")?, q.str_or("name", "")?, q.field("args")?.decode<std.json.Value>()?))
+        "pick" => {
+            let kind = q.str_or("name", "")?
+            let label = "${norr.script.pick_prompt(kind)}  ·  Esc avbryter"
+            outcome(try templates().pick_element(q.str_or("site", "")?, q.str_or("token", "")?, kind, label))
+        }
+        "reply" => match try norr.script.page_value(t) {
+            .Ok(.Str { value }) => outcome(.Ok(value.clone()))
+            .Ok(value) => "{\"ok\":${json(value)}}"
+            .Err(e) => "{\"error\":${json(e.text)}}"
+        }
         _ => fail std.json.Bad { at: 0, expected: "a known op", found: .Other }
+    }
+}
+
+/// The program runs from the folder that holds `assets/`.
+priv fn templates() -> norr.script.Templates needs { std.sys.Fs } {
+    norr.script.Templates {
+        tools: asset("script-tools.js")
+        elements: asset("script-elements.js")
+        page: asset("code-page.js")
+        overlay: asset("code-overlay-state.js")
+        run: asset("run-steps.js")
+        pick: asset("picker.js")
+    }
+}
+
+priv fn asset(name: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text("assets/$name")).ok() ?? "" }
+
+priv fn refusal_of(r: Result<(), norr.script.Refused>) -> str {
+    match r {
+        .Ok(_) => "null"
+        .Err(e) => json(e.text)
+    }
+}
+
+priv fn recipe(q: std.json.Cursor, raw: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let .Ok(r) = try std.json.decode<norr.script.Recipe>(raw) else { return "\"ogiltig\"" }
+    let run = outcome(try templates().run_steps(q.str_or("site", "")?, r, q.str_or("token", "")?))
+    "{\"recipe\":${json(r)},\"error\":${refusal_of(try r.check())},\"run\":$run}"
+}
+
+/// The code for a page is long and always the same, so its sum and its end are compared.
+priv fn outcome(r: Result<str, norr.script.Refused>) -> str {
+    match r {
+        .Err(e) => "{\"error\":${json(e.text)}}"
+        .Ok(code) => {
+            let sum: u32 = 0
+            let bytes: [u8] = code
+            for b in bytes { sum = (sum ^ b.to_u32()).wrapping_mul(16_777_619) }
+            let from: u64 = 0
+            let dots = bytes.find(0, bytes.len(), b"...")
+            while dots < bytes.len() {
+                from = dots + 3
+                dots = bytes.find(from, bytes.len(), b"...")
+            }
+            "{\"ok\":[${code.len()},$sum,${json(code[from..].clone())}]}"
+        }
     }
 }
 
