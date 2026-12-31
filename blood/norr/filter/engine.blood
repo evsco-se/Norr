@@ -150,8 +150,7 @@ priv fn make_ask(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mu
         return .None
     }
     let host = text[parts.host..parts.host_end]
-    let same = page.known && (page.host.view_of().eq(host) || page.host.view_range(page.domain, page.host.len()).eq(host[domain_start(data, host, 0, host.len())..]))
-    need |= if same { FIRST_PARTY } else { THIRD_PARTY }
+    need |= if same_party(data, page, host) { FIRST_PARTY } else { THIRD_PARTY }
 
     w.lower.clear()
     w.lower.push_bytes(text)
@@ -163,6 +162,15 @@ priv fn make_ask(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mu
     // A short host such as `t` or `http` can also be found inside the scheme.
     let host_at = if parts.plain && host.len() > 5 && w.lower.view_range(parts.host, parts.host_end).eq(host) { parts.host } else { find_or_nowhere(w.lower, 0, host) }
     .Some(Ask { parts, need, host_at })
+}
+
+/// Unrelated hosts cannot share the page's domain. A matching suffix still needs the full
+/// public suffix lookup: "me.github.io" and "you.me.github.io" differ from "github.io".
+priv fn same_party(data: [u8], page: Page, host: [u8]) -> bool {
+    if !page.known { return false }
+    if page.host.view_of().eq(host) { return true }
+    let domain = page.host.view_range(page.domain, page.host.len())
+    host.ends_with(domain) && domain.eq(host[domain_start(data, host, 0, host.len())..])
 }
 
 priv fn find_or_nowhere(text: [u8], from: u64, needle: [u8]) -> u64 {

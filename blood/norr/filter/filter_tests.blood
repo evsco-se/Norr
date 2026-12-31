@@ -242,6 +242,25 @@ priv fn domain_of(data: [u8], host: str) -> str {
     std.text.from_utf8_lossy(h[domain_start(data, h, 0, h.len())..])
 }
 
+test "first party agrees with both registrable domains, even on overlapping and private suffixes" {
+    let f = filter_of("/pixel$$first-party")
+    let hosts = [
+        "shop.example.com", "example.com", "notexample.com", "example.com.", "img.example.com.", "org",
+        "co.uk", "example.co.uk", "img.example.co.uk", "github.io", "me.github.io", "you.github.io",
+        "a.ck", "www.ck", "img.www.ck", "news.city.kawasaki.jp", "city.kawasaki.jp", "news.other.kawasaki.jp",
+        "localhost", "localhost.local", "127.0.0.1", "127.0.0.2", "0.0.1", "_a.example.com",
+    ]
+    let w = Work.new()
+    for source in hosts {
+        let page = Page.open(f, "https://$source/")
+        for target in hosts {
+            let same = domain_of(f, source) == domain_of(f, target)
+            assert should_block(f, page, "https://$target/pixel", IMAGE, mut w) == same
+        }
+    }
+    assert !stops(f, "https://example.com/pixel", "", "image")
+}
+
 test "the registrable domain follows the public suffix list" {
     let f = filter_of("")
     assert domain_of(f, "www.example.com") == "example.com"
