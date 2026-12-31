@@ -368,6 +368,30 @@ priv fn has(places: [u32], at: u32) -> bool {
     false
 }
 
+/// One JSON literal for the current filter file. Many sites use the same general rules.
+/// Compare every offset after exceptions have been applied. No address or page text is kept.
+pub struct Sheet {
+    offsets: Vec<u32>
+    quoted: str
+}
+
+pub fn Sheet.new() -> Sheet { Sheet { offsets: [], quoted: "" } }
+
+/// The caller owns the filter mapping and discards the sheet when that mapping changes.
+/// An empty result means that the page needs no style sheet.
+pub fn Sheet.script(mut s: Sheet, data: [u8], style: PageStyle, remember: bool) -> str {
+    if style.selectors.is_empty() { return "" }
+    if remember && style.selectors == s.offsets { return s.quoted.clone() }
+    let css = style.css(data)
+    if css.is_empty() { return "" }
+    let quoted = std.json.encode<str>(css)
+    if remember && style.selectors.len() <= 2048 && quoted.len() <= 131072 {
+        s.offsets = style.selectors.clone()
+        s.quoted = quoted.clone()
+    }
+    quoted
+}
+
 /// The style sheet to put in the page before it is shown.
 pub fn PageStyle.css(s: PageStyle, data: [u8]) -> str { css_of(data, s.selectors) }
 

@@ -150,8 +150,8 @@ fn App.content_begins(mut a: App, i: u64, trip: i64) needs { Desk } {
     let page = a.tabs[i].page.clone()
     if page.starts_with(HOME) || !is_web(page) || a.tabs[i].source.is_shown() || !a.protects(a.tabs[i].private, page) { return }
     if a.find_hiding(i) {
-        let css = json_text(a.hiding_css(i))
-        let _ = Web.run(id, 0, TAG_EARLY, "$EARLY_CSS(${json_text(page)}, $css)")
+        let .Some(h) = a.tabs[i].hiding else { return }
+        let _ = Web.run(id, 0, TAG_EARLY, "$EARLY_CSS(${json_text(page)}, ${h.quoted})")
     }
 }
 

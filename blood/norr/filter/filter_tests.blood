@@ -291,6 +291,23 @@ test "elements are hidden on the pages a rule names" {
     assert hidden(f, "ftp://example.com/") == ""
 }
 
+test "a saved style sheet is reused only for the exact same selectors" {
+    let data = filter_of("##div[id^=\"ad\"]\nexample.com##.only\n~quiet.org##.extra\nshop.example.com#@#.only\n@@||plain.org^$$generichide")
+    let sheet = Sheet.new()
+    let work = Work.new()
+    for page in ["https://a.org/", "https://a.org/b", "https://example.com/", SHOP, "https://quiet.org/", "https://plain.org/", "file:///test", SHOP] {
+        let style = PageStyle.open(data, page, mut work)
+        let css = style.css(data)
+        let expected = if css.is_empty() { "" } else { std.json.encode<str>(css) }
+        let before = sheet.offsets.clone()
+        let text = sheet.quoted.clone()
+        assert sheet.script(data, style, false) == expected
+        assert sheet.offsets == before && sheet.quoted == text
+        assert sheet.script(data, style, true) == expected
+        assert sheet.script(data, style, true) == expected
+    }
+}
+
 test "general rules wait until the page uses the name" {
     let f = filter_of("##.promo\n##.promo > a\n###ad-slot\n##div[id^=\"ad\"]\n~quiet.org##.tip\n@@||plain.org^$$generichide\nplain.org##.own")
     let work = Work.new()

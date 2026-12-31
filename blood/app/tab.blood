@@ -55,7 +55,8 @@ struct Tab {
 /// What to hide on a page.
 struct Hiding {
     style: norr.filter.PageStyle
-    css: str
+    /// The JSON string literal to pass to the page, or empty when there are no rules.
+    quoted: str
 }
 
 fn Tab.new(id: u32, url: str, private: bool, title: str) -> Tab {

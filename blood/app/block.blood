@@ -6,6 +6,7 @@ linear struct Filter {
     /// The file is only mapped, so that Windows can take back what is not used.
     map: std.ReadMap
     work: norr.filter.Work
+    sheet: norr.filter.Sheet
     /// The filter's name for each kind of request that WebView2 has.
     kinds: Vec<u32>
     /// Runs first in every page.
@@ -22,7 +23,7 @@ const DOCUMENT_KIND: i64 = 1
 
 fn Filter.new(move map: std.ReadMap) -> Filter needs { Win } {
     Filter {
-        map, work: norr.filter.Work.new(), kinds: [norr.filter.kind_of(k) for k in KINDS]
+        map, work: norr.filter.Work.new(), sheet: norr.filter.Sheet.new(), kinds: [norr.filter.kind_of(k) for k in KINDS]
         first_script: "$MIDDLE_SCRIPT${asset("activity.js")}"
         video_data: asset("youtube-data.js"), video_player: asset("youtube-player.js"), ad_scan: asset("ad-scan.js")
     }
@@ -30,6 +31,7 @@ fn Filter.new(move map: std.ReadMap) -> Filter needs { Win } {
 
 /// Takes another filter file into use.
 fn App.change_filter(mut a: App, move map: std.ReadMap) {
+    a.filter.sheet = norr.filter.Sheet.new()
     let old = std.mem.replace(mut a.filter.map, map)
     let _ = try old.close()
     a.forget_rules()
@@ -109,15 +111,11 @@ fn App.find_hiding(mut a: App, i: u64) -> bool {
     if a.tabs[i].hiding is .None {
         let data = a.filter.map.view_of()
         let style = norr.filter.PageStyle.open(data, a.tabs[i].page, mut a.filter.work)
-        let css = style.css(data)
-        a.tabs[i].hiding = .Some(Hiding { style, css })
+        let quoted = a.filter.sheet.script(data, style, !a.tabs[i].private)
+        a.tabs[i].hiding = .Some(Hiding { style, quoted })
     }
-    !a.hiding_css(i).is_empty()
-}
-
-fn App.hiding_css(a: App, i: u64) -> str {
-    let .Some(h) = a.tabs[i].hiding else { return "" }
-    h.css.clone()
+    let .Some(h) = a.tabs[i].hiding else { return false }
+    !h.quoted.is_empty()
 }
 
 /// The rules were in place before the page of this trip was shown.
@@ -136,7 +134,7 @@ fn App.hide_boxes(mut a: App, i: u64, url: str) needs { Web } {
     let script = if a.tabs[i].hid_early == a.tabs[i].trip {
         "$LATE_CSS($page);"
     } else if any {
-        "$LATE_CSS($page, ${json_text(h.css)});"
+        "$LATE_CSS($page, ${h.quoted});"
     } else {
         ""
     }
