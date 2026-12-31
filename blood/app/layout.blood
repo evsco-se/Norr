@@ -282,6 +282,24 @@ fn Layout.hit(l: Layout, x: f32, y: f32) -> Act {
     if y < (if l.vertical { TOOLBAR } else { TAB_ROW }) && l.top > 0.0 { .Caption } else { .None }
 }
 
+/// What can change when a control gains or loses its highlight. The close
+/// button also lights its tab. No control paints the bare caption or address.
+fn Layout.hover_area(l: Layout, what: Act) -> Area {
+    match what {
+        .None | .Caption | .Address => NOWHERE
+        .Bar(_) => l.bar
+        .Add => l.add
+        .Tab(i) | .CloseTab(i) => {
+            for t in l.tabs { if t.index == i { return t.area } }
+            NOWHERE
+        }
+        _ => {
+            for b in l.buttons { if b.act == what { return b.area } }
+            NOWHERE
+        }
+    }
+}
+
 /// The place in the list that a tab gets when it is dropped here.
 fn Layout.slot(l: Layout, x: f32, y: f32) -> Option<u64> {
     let next: u64 = 0

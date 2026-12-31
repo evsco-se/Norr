@@ -164,8 +164,17 @@ fn App.measure_window(mut a: App) needs { Win } {
 
 priv fn App.hover(mut a: App, what: Act) needs { Win } {
     if a.window.hover == what { return }
+    let old = a.window.hover
     a.window.hover = what
-    a.redraw()
+    // A title or shield count waiting for the paint timer needs a full redraw.
+    if a.window.waits { return a.redraw() }
+    let s = a.window.scale
+    for action in [old, what] {
+        let r = a.layout.hover_area(action)
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        // Include subpixel edges at fractional display scales.
+        Win.invalidate(pixels(r.x, s) - 1, pixels(r.y, s) - 1, pixels(r.x + r.w, s) + 1, pixels(r.y + r.h, s) + 1)
+    }
 }
 
 /// The mouse outside the page and the menu.

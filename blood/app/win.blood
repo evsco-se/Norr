@@ -55,6 +55,7 @@ extern service Win {
     fn caption(text: [u8]) = "nw_caption"
     fn page_area(x: i32, y: i32, w: i32, h: i32) = "nw_page"
     fn redraw() = "nw_redraw"
+    fn invalidate(left: i32, top: i32, right: i32, bottom: i32) = "nw_invalidate"
     fn act(what: u32) = "nw_window"
     fn full_screen(on: bool) = "nw_full_screen"
     fn theme(dark: bool, back: u32, ink: u32, behind_page: u32) = "nw_theme"

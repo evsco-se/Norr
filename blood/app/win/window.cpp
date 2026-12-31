@@ -445,7 +445,7 @@ static void paint_frame() {
     if (IntersectRect(&exposed, &ps.rcPaint, &active->page)) FillRect(dc, &exposed, active->page_brush);
     RECT all;
     GetClientRect(active->window, &all);
-    RECT top{0, 0, all.right, active->page.top}, side{0, 0, active->page.left, all.bottom};
+    RECT top{active->page.left, 0, all.right, active->page.top}, side{0, 0, active->page.left, all.bottom};
     HDC outer = active->paint_dc;
     active->paint_dc = dc;
     for (uint32_t surface : {0u, 2u}) {
@@ -854,6 +854,11 @@ extern "C" void nw_redraw(void) {
     RECT top{0, 0, r.right, active->page.top}, side{0, 0, active->page.left, r.bottom};
     InvalidateRect(active->window, &top, FALSE);
     if (active->page.left > 0) InvalidateRect(active->window, &side, FALSE);
+}
+
+extern "C" void nw_invalidate(int32_t left, int32_t top, int32_t right, int32_t bottom) {
+    RECT area{left, top, right, bottom};
+    InvalidateRect(active->window, &area, FALSE);
 }
 
 HDC painting() { return active->paint_dc; }

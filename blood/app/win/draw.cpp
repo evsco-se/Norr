@@ -181,11 +181,28 @@ void draw_saved(uint32_t surface, HDC dc) {
     if (at == drawings.end() || surface >= at->second.size()) return;
     const List &list = at->second[surface];
     RECT bounds{list.x, list.y, list.x + list.w, list.y + list.h};
+    RECT clip{};
+    bool partial = GetClipBox(dc, &clip) != ERROR && !EqualRect(&clip, &bounds);
+    if (partial && !IntersectRect(&clip, &clip, &bounds)) return;
     if (list.w <= 0 || list.h <= 0 || FAILED(prepare()) || FAILED(target->BindDC(dc, &bounds))) return;
     target->SetDpi(96 * list.scale, 96 * list.scale);
     target->BeginDraw();
     target->Clear(color_of(list.back));
-    for (const Shape &shape : list.shapes) draw_shape(list, shape);
+    // DrawText performs text layout even for a run outside the visible DC.
+    // Its exact boxes are clipped above. Keep an extra pixel at the edges.
+    if (!partial || EqualRect(&clip, &bounds)) {
+        for (const Shape &s : list.shapes) draw_shape(list, s);
+    } else {
+        auto visible = D2D1::RectF((clip.left - list.x - 1) / list.scale, (clip.top - list.y - 1) / list.scale,
+                                   (clip.right - list.x + 1) / list.scale, (clip.bottom - list.y + 1) / list.scale);
+        for (const Shape &s : list.shapes) {
+            if (s.kind == TEXT && (s.x > visible.right || s.y > visible.bottom ||
+                s.x + s.w < visible.left || s.y + s.h < visible.top)) continue;
+            if (s.kind == GLYPH && (s.x - 12 > visible.right || s.y - 12 > visible.bottom ||
+                s.x + 12 < visible.left || s.y + 12 < visible.top)) continue;
+            draw_shape(list, s);
+        }
+    }
     if (FAILED(target->EndDraw())) {
         // Made again next time, together with the bitmaps that belong to it.
         bitmaps.clear();

@@ -121,6 +121,45 @@ static void try_draw(HDC dc) {
     must(nw_image((uint32_t)upto(9), icon.data(), icon.size()) == (icon.size() == 4096 || icon.empty()), "bildens storlek");
 }
 
+// En begränsad omritning ska ge exakt samma bild som en hel. Använd två
+// separata rektanglar som när pekaren flyttas mellan två knappar.
+static void try_hover(HDC dc, uint32_t *pixels) {
+    static const char text[] = "Flik 123 åäö";
+    for (float scale : {1.0f, 1.25f, 1.5f, 1.75f, 2.0f}) {
+        std::vector<Shape> list;
+        list.push_back({6, 0xad9aff, 0, 0, 800, 270, 0, 1, 0x8fe6d7});
+        for (int i = 0; i < 10; ++i) {
+            float x = 14.0f + i * 87.5f;
+            list.push_back({0, 0x383a49, x, 12, 72, 33, 7, 1});
+            list.push_back({2, 0xf2f1fc, x, 12, 72, 33, 0, 1, 0, sizeof(text) - 1, 13 | 400 << 8});
+            list.push_back({3, 0xc3b9ff, x + 7.5f, 60, 0, 0, 0, 1, 0xe710, 15, 15});
+        }
+        nw_draw(0, 15, 8, 870, 270, scale, 0x171821, list.data(), list.size(), (const uint8_t *)text, sizeof(text) - 1);
+        draw_saved(0, dc);
+        GdiFlush();
+        std::vector<uint32_t> full(pixels, pixels + 900 * 300);
+        for (int j = 0; j < 20; ++j) {
+            int x = (int)upto(500), y = (int)upto(110);
+            HRGN mask = CreateRectRgn(22 + x, y + 10, x + 58, y + 38);
+            HRGN next = CreateRectRgn(x + 99, y + 10, x + 144, y + 41);
+            CombineRgn(mask, mask, next, RGN_OR);
+            SelectClipRgn(dc, mask);
+            std::fill_n(pixels, 900 * 300, 0x213243);
+            draw_saved(0, dc);
+            GdiFlush();
+            for (int v = 0; v < 300; ++v) for (int u = 0; u < 900; ++u) {
+                bool inside = (u >= x + 22 && u < x + 58 && v >= y + 10 && v < y + 38) ||
+                              (u >= x + 99 && u < x + 144 && v >= y + 10 && v < y + 41);
+                int k = v * 900 + u;
+                must((pixels[k] & 0xffffff) == (inside ? full[k] & 0xffffff : 0x213243), "delvis omritning ändrade bilden");
+            }
+            SelectClipRgn(dc, nullptr);
+            DeleteObject(next);
+            DeleteObject(mask);
+        }
+    }
+}
+
 static Bytes read_file(const char *name) {
     Bytes out;
     if (FILE *f = nullptr; !fopen_s(&f, name, "rb") && f) {
@@ -368,6 +407,7 @@ int main(int count, char **args) {
     void *bits;
     SelectObject(dc, CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0));
     try_frames(mark, 2, dc);
+    try_hover(dc, static_cast<uint32_t *>(bits));
     Bytes ok(4096);
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(png.data(), (UINT)png.size()));

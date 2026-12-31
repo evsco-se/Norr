@@ -1,0 +1,31 @@
+/// The old and new highlights can sit in different parts of the window.
+namespace app
+
+test "a hover redraw covers the previous and next painted controls" {
+    for vertical in [false, true] {
+        for wide in [false, true] {
+            let l = Layout.new(Room { w: 1384.0, h: 828.0, count: 15, active: 12, pins: 2, bar: true, vertical, wide })
+            for b in l.buttons { assert l.hover_area(b.act) == b.area }
+            for t in l.tabs {
+                assert l.hover_area(.Tab(t.index)) == t.area
+                assert l.hover_area(.CloseTab(t.index)) == t.area
+            }
+            assert l.hover_area(.Bar(1)) == l.bar
+            assert l.hover_area(.Add) == l.add
+            assert l.hover_area(.None) == NOWHERE
+            assert l.hover_area(.Caption) == NOWHERE
+            assert l.hover_area(.Address) == NOWHERE
+            assert l.hover_area(.CloseTab(55)) == NOWHERE
+        }
+    }
+}
+
+test "a former hover after layout change cannot paint a removed control" {
+    let slim = Layout.new(Room { w: 548.0, h: 450.0, vertical: true, wide: false, count: 3 })
+    assert slim.hover_area(.Home) == NOWHERE
+    assert slim.hover_area(.Bar(0)) == NOWHERE
+    let hidden = Layout.new(Room { w: 1360.0, h: 850.0, full_screen: true })
+    assert hidden.hover_area(.Back) == NOWHERE
+    assert hidden.hover_area(.Tab(0)) == NOWHERE
+    assert hidden.hover_area(.Add) == NOWHERE
+}
