@@ -36,13 +36,13 @@ pub fn is_public_suffix(data: [u8], name: [u8]) -> bool {
 /// Walks from the last label to the left for as long as the list knows a longer name.
 priv fn suffix_start(data: [u8], text: [u8], from: u64, to: u64) -> u64 {
     let slots = place(data, AT_SUFFIXES)
-    let mask = word(data, AT_SUFFIXES + 4)
+    let size = word(data, AT_SUFFIXES + 4)
     let at = label_start(text, from, to)
     let best = at
     let parent = at
     let wildcard = false
     loop {
-        let found = find_suffix(data, slots, mask, text, at, to)
+        let found = find_suffix(data, slots, size, text, at, to)
         if wildcard {
             if found & SUFFIX_EXCEPTION != 0 { return parent }
             best = at
@@ -57,11 +57,11 @@ priv fn suffix_start(data: [u8], text: [u8], from: u64, to: u64) -> u64 {
 }
 
 /// The entry for `text[from..to]`, or 0.
-priv fn find_suffix(data: [u8], slots: u64, mask: u32, text: [u8], from: u64, to: u64) -> u32 {
+priv fn find_suffix(data: [u8], slots: u64, size: u32, text: [u8], from: u64, to: u64) -> u32 {
     let key = hash(text, from, to)
-    let i = key & mask
+    let i = first_slot(key, size)
     loop {
-        let slot = slots + i.to_u64() * 8
+        let slot = slots + i * 8
         let at = place(data, slot + 4)
         if at == 0 { return 0 }
         if word(data, slot) == key {
@@ -69,7 +69,7 @@ priv fn find_suffix(data: [u8], slots: u64, mask: u32, text: [u8], from: u64, to
             let len = (entry & 0xFFFF).to_u64()
             if len == to - from && data[at + 4..at + 4 + len].eq(text[from..to]) { return entry }
         }
-        i = (i + 1) & mask
+        i = next_slot(i, size)
     }
 }
 

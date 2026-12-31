@@ -8,7 +8,7 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 
 | Del | Läge | Kontrollerat |
 |---|---|---|
-| Filtermotor (`norr/filter`) | Portad | Mot Rust: 120 000 adresser och 17 697 sidor med alla sex listorna, 0 skillnader. Slumpade listor, 0 oväntade skillnader. |
+| Filtermotor (`norr/filter`) | Portad | Med alla sex listorna gav både det gamla och det nya indexet samma svar som Rust på 120 000 adresser och 17 697 sidor. Även 144 slumpade listor med 216 000 adresser gav samma svar. [Mätning av indexformat 2](bench/RESULTAT.md#ett-mindre-och-snabbare-filterindex). |
 | Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
 | Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
 | Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Genomgången, och bild mot bild med Rust-versionen |

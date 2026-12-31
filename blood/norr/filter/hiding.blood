@@ -330,18 +330,18 @@ priv fn add_name(data: [u8], name: [u8], mut out: Vec<u32>) {
 /// The record for a host or a name, or 0.
 priv fn find_record(data: [u8], header: u64, name: [u8]) -> u64 {
     let table = place(data, header)
-    let mask = word(data, header + 4)
+    let size = word(data, header + 4)
     let key = hash(name, 0, name.len())
-    let i = key & mask
+    let i = first_slot(key, size)
     loop {
-        let slot = table + i.to_u64() * 8
+        let slot = table + i * 8
         let at = place(data, slot + 4)
         if at == 0 { return 0 }
         if word(data, slot) == key && place(data, at) == name.len() {
             let from = at + 12 + (place(data, at + 4) + place(data, at + 8)) * 4
             if data[from..from + name.len()].eq(name) { return at }
         }
-        i = (i + 1) & mask
+        i = next_slot(i, size)
     }
 }
 

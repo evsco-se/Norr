@@ -20,8 +20,15 @@ pub struct Work {
     normal: std.bytes.Bytes
     lower: std.bytes.Bytes
     words: Vec<u32>
-    targets: Vec<u32>
+    targets: Targets
     regexes: Regexes
+}
+
+/// Only rules with `to=` need the target's domain numbers. Resolve them at most once per request,
+/// even if none of its domains occur in the lists.
+struct Targets {
+    numbers: Vec<u32>
+    ready: bool
 }
 
 pub fn Work.new() -> Work {
@@ -29,7 +36,7 @@ pub fn Work.new() -> Work {
         normal: std.bytes.Bytes.with_capacity(512),
         lower: std.bytes.Bytes.with_capacity(512),
         words: Vec.with_capacity(MAX_WORDS),
-        targets: [],
+        targets: Targets { numbers: [], ready: false },
         regexes: Regexes.new(),
     }
 }
@@ -66,9 +73,9 @@ priv fn add_domains(data: [u8], host: [u8], mut out: Vec<u32>) {
 
 priv fn add_buckets(data: [u8], header: u64, host: [u8], salt: u32, mut out: Vec<u64>) {
     let table = place(data, header)
-    let mask = word(data, header + 4)
+    let size = word(data, header + 4)
     each_parent(host) { i =>
-        let start = find_bucket(data, table, mask, hash(host, i, host.len()) ^ salt)
+        let start = find_bucket(data, table, size, hash(host, i, host.len()) ^ salt)
         if start != 0 { out.push(start) }
     }
 }
@@ -76,27 +83,27 @@ priv fn add_buckets(data: [u8], header: u64, host: [u8], salt: u32, mut out: Vec
 /// The number of a domain that some rule names.
 priv fn find_domain(data: [u8], name: [u8]) -> Option<u32> {
     let table = place(data, AT_DOMAINS)
-    let mask = word(data, AT_DOMAINS + 4)
+    let size = word(data, AT_DOMAINS + 4)
     let key = hash(name, 0, name.len())
-    let i = key & mask
+    let i = first_slot(key, size)
     loop {
-        let slot = table + i.to_u64() * 8
+        let slot = table + i * 8
         let at = place(data, slot + 4)
         if at == 0 { return .None }
         if word(data, slot) == key && place(data, at + 4) == name.len() && data[at + 8..at + 8 + name.len()].eq(name) { return .Some(word(data, at)) }
-        i = (i + 1) & mask
+        i = next_slot(i, size)
     }
 }
 
 /// Where the rules filed under `key` start, or 0.
 @inline
-priv fn find_bucket(data: [u8], table: u64, mask: u32, key: u32) -> u64 {
-    let i = key & mask
+priv fn find_bucket(data: [u8], table: u64, size: u32, key: u32) -> u64 {
+    let i = first_slot(key, size)
     loop {
-        let slot = table + i.to_u64() * 8
+        let slot = table + i * 8
         let at = place(data, slot + 4)
         if at == 0 || word(data, slot) == key { return at }
-        i = (i + 1) & mask
+        i = next_slot(i, size)
     }
 }
 
@@ -142,8 +149,8 @@ priv fn make_ask(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mu
     } else {
         return .None
     }
-    let start = domain_start(data, text, parts.host, parts.host_end)
-    let same = page.known && page.host.view_range(page.domain, page.host.len()).eq(text[start..parts.host_end])
+    let host = text[parts.host..parts.host_end]
+    let same = page.known && (page.host.view_of().eq(host) || page.host.view_range(page.domain, page.host.len()).eq(host[domain_start(data, host, 0, host.len())..]))
     need |= if same { FIRST_PARTY } else { THIRD_PARTY }
 
     w.lower.clear()
@@ -151,11 +158,9 @@ priv fn make_ask(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mu
     lower_all(mut w.lower)
     w.words.clear()
     add_words(w.lower, 0, w.lower.len(), false, false, mut w.words)
-    w.targets.clear()
-    add_domains(data, text[parts.host..parts.host_end], mut w.targets)
+    w.targets.ready = false
 
     // A short host such as `t` or `http` can also be found inside the scheme.
-    let host = text[parts.host..parts.host_end]
     let host_at = if parts.plain && host.len() > 5 && w.lower.view_range(parts.host, parts.host_end).eq(host) { parts.host } else { find_or_nowhere(w.lower, 0, host) }
     .Some(Ask { parts, need, host_at })
 }
@@ -170,44 +175,53 @@ priv fn find_or_nowhere(text: [u8], from: u64, needle: [u8]) -> u64 {
 priv fn find_rule(data: [u8], header: u64, own: [u64], page: Page, text: [u8], ask: Ask, mut w: Work) -> u32 {
     let lower: [u8] = w.lower
     for start in own {
-        let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
-        if hit != 0 { return hit }
-    }
-    let always = place(data, header + 8)
-    if always != 0 {
-        let hit = find_in_bucket(data, always, page, text, lower, w.targets, ask, mut w.regexes)
+        let hit = find_in_bucket(data, start, page, text, lower, mut w.targets, ask, mut w.regexes)
         if hit != 0 { return hit }
     }
     let table = place(data, header)
-    let mask = word(data, header + 4)
+    let size = word(data, header + 4)
     if word(data, header + 12) != 0 {
         let starts: Vec<u64> = []
         add_buckets(data, header, text[ask.parts.host..ask.parts.host_end], TARGET_KEY, mut starts)
         for start in starts {
-            let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
+            let hit = find_in_bucket(data, start, page, text, lower, mut w.targets, ask, mut w.regexes)
             if hit != 0 { return hit }
         }
     }
     for key in w.words {
-        let start = find_bucket(data, table, mask, key)
+        let start = find_bucket(data, table, size, key)
         if start != 0 {
-            let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
+            let hit = find_in_bucket(data, start, page, text, lower, mut w.targets, ask, mut w.regexes)
             if hit != 0 { return hit }
         }
     }
-    0
+    // Rules without a key include expensive regular expressions. Try them only after the
+    // indexed rules. When an exception matches, judge asks again for important rules alone.
+    let always = place(data, header + 8)
+    if always == 0 { return 0 }
+    find_in_bucket(data, always, page, text, lower, mut w.targets, ask, mut w.regexes)
 }
 
-priv fn find_in_bucket(data: [u8], start: u64, page: Page, text: [u8], lower: [u8], targets: [u32], ask: Ask, mut regexes: Regexes) -> u32 {
+priv fn find_in_bucket(data: [u8], start: u64, page: Page, text: [u8], lower: [u8], mut targets: Targets, ask: Ask, mut regexes: Regexes) -> u32 {
     let at = start
     loop {
         let mask = word(data, at)
         if mask & ask.need == ask.need {
-            let lists = place(data, at + 20)
-            if (lists == 0 || is_for(data, lists, page, targets)) && matches_pattern(data, at, mask, text, lower, ask, mut regexes) { return mask }
+            let lists = if mask & SHORT_HOST != 0 { 0 } else { place(data, at + 20) }
+            if mask & HAS_TO != 0 && !targets.ready {
+                targets.numbers.clear()
+                let host = text[ask.parts.host..ask.parts.host_end]
+                if page.known && page.host.view_of().eq(host) {
+                    for n in page.domains { targets.numbers.push(n) }
+                } else {
+                    add_domains(data, host, mut targets.numbers)
+                }
+                targets.ready = true
+            }
+            if (lists == 0 || is_for(data, lists, page, targets.numbers)) && matches_pattern(data, at, mask, text, lower, ask, mut regexes) { return mask }
         }
         if mask & LAST != 0 { return 0 }
-        at += RULE
+        at += if mask & SHORT_HOST != 0 { SHORT_RULE } else { RULE }
     }
 }
 
@@ -248,8 +262,8 @@ priv fn names_any(data: [u8], at: u64, count: u64, numbers: [u32]) -> bool {
 
 /// Compares the address with the rule at `at`.
 priv fn matches_pattern(data: [u8], at: u64, mask: u32, text: [u8], lower: [u8], ask: Ask, mut regexes: Regexes) -> bool {
-    let from = place(data, at + 4)
-    let pattern = data[from..from + place(data, at + 8)]
+    let first = word(data, at + 4)
+    let pattern = if mask & SHORT_HOST != 0 { data[..0] } else { data[first.to_u64()..first.to_u64() + place(data, at + 8)] }
     let url = if mask & MATCH_CASE != 0 { text } else { lower }
     if mask & HOST == 0 {
         if mask & (GLOB | REGEX) != 0 { return matches_special(at, mask, pattern, url, 0, mut regexes) }
@@ -261,8 +275,12 @@ priv fn matches_pattern(data: [u8], at: u64, mask: u32, text: [u8], lower: [u8],
             _ => url.eq(pattern)
         }
     }
-    let name = place(data, at + 12)
-    let host = data[name..name + place(data, at + 16)]
+    let (name, len) = if mask & SHORT_HOST != 0 {
+        ((first & HOST_POSITION).to_u64(), (first >> 24).to_u64())
+    } else {
+        (place(data, at + 12), place(data, at + 16))
+    }
+    let host = data[name..name + len]
     let own = text[ask.parts.host..ask.parts.host_end]
     let found = find_host(host, own, mask & HOST_GLOB != 0)
     if found == NOWHERE && !host.is_empty() { return false }

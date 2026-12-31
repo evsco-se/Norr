@@ -138,6 +138,71 @@ Rådata finns i [`radata/fas4`](radata/fas4). Mätningen från fas 2, innan någ
 - **Sidorna är konstgjorda.** Verkliga sidor har andra annonser, fler skript och ett riktigt nät emellan.
 - **Det här är en enda dator.** Andra datorer kan ge andra skillnader.
 
+## Ett mindre och snabbare filterindex
+
+Den 31 december jämförde vi ändringarna en i taget. Varje omgång hade ett uppvärmningsvarv och 20 räknade varv i växlande ordning. Vi körde releasebyggen med alla sex listorna och samma 120 000 adresser som i huvudmätningen. Tiden gäller den tredje genomgången av adresserna, som i `Matare.cs`. Alla varianter stoppade 47 263 anrop.
+
+| Omgång och ändring | Index, MB | µs per adress, median (kvartiler) |
+|---|---:|---:|
+| 1. Före (`fore`) | 10,58 | 2,079 (2,064–2,121) |
+| 1. Jämnare storlek på tabellerna (`tabell`) | 9,18 | 2,148 (2,110–2,213) |
+| 1. Dessutom kortare poster för enkla värdnamn (`kort`) | 7,54 | 2,219 (2,178–2,253) |
+| 1. Dessutom pröva nyckelord före reguljära uttryck (`ord`) | 7,54 | 2,084 (2,057–2,156) |
+| 2. Före (`fore`) | 10,58 | 2,076 (2,055–2,227) |
+| 2. Alla ändringar från omgång 1 (`ord`) | 7,54 | 2,041 (2,009–2,133) |
+| 2. Dessutom slå upp måldomäner först vid behov (`vard`) | 7,54 | 1,827 (1,809–1,855) |
+
+Det mindre indexet kostade först tid. Genom att pröva billigare regler först och spara in onödiga uppslag kom vi under ursprungstiden. I andra omgången sjönk medianen för kontroll av det färdiga indexet från 2,16 till 1,70 ms. Att bygga indexet från text tog 82,8 respektive 87,1 ms, oavgjort inom spridningen.
+
+Rådata för [första omgången](radata/filter2/matt.csv) och [andra omgången](radata/filter2/vard.csv) innehåller också uppvärmningen som varv 0. MB är här liksom i huvudmätningen 1 048 576 byte.
+
+## Var tar tiden och minnet vägen?
+
+Den 31 december undersökte vi version `47ad9da` med nya testprofiler, sex filterlistor och låst skärm. Vi använde releasebyggen och tillfälliga mätpunkter. Siffrorna här är till för att hitta orsaker och ingår inte i huvudtabellerna.
+
+### Start
+
+Median i ms från att processen startades, efter ett uppvärmningsvarv. Den här korta körningen med `-TillatLast` hade tre första och nio upprepade starter.
+
+| Händelse | Första | Upprepad |
+|---|---:|---:|
+| Blood börjar köra huvudprogrammet | 34 | 41 |
+| WebView2 får beställningen av första fliken | 59 | 64 |
+| Profilen är läst och verktygsfältet ritat | 175 | 151 |
+| WebView2 lämnar över fliken | 452 | 438 |
+| Norr ber fliken öppna adressen | 453 | 439 |
+| Testsidan är laddad | 565 | 542 |
+
+WebView2 arbetade redan medan Norr läste profilen och ritade. När fliken var klar tog det drygt en millisekund att begära sidan. Hanteringen av alla `WebResourceRequested` i programmet tog tillsammans ungefär 0,9 ms per start. Det måttet omfattar inte tiden inne i WebView2.
+
+### Tung JavaScript
+
+På testsidan skapas 16 000 element. Sidan ändrar sedan stilen på 4 000 rader och tvingar fram en ny layout fem gånger. Med en ny process per prov, 20 gånger per läge i växlande ordning, tog de sista fyra omräkningarna 96,3 ms (82,6–103,8) med skydd och 55,3 ms (50,3–63,7) med undantag för webbplatsen. Båda lägena använder samma nätverksfilter i WebView2 och samma startskript.
+
+För att skilja CSS från nätverk och skript upprepade vi bara layoutarbetet i tomma dokument i samma WebView2. Tabellen visar alla fem passen tillsammans, 20 prov per rad efter uppvärmning. Vi varierade stilmallen i testdokumentet. Webbläsarens skydd förblev på.
+
+| Regler i testdokumentet | Tid, ms |
+|---|---:|
+| Inga annonsregler | 101 (94–109) |
+| Alla 732 regler | 138 (132–154) |
+| Enbart de två reglerna som läser attributet `style` | 128 (121–137) |
+| Övriga 730 regler | 98 (94–104) |
+
+I ett nytt prov med alla regler tog originalet 169 ms (157–181), en omskrivning med `:is()` 167 ms (149–177) och omvänd ordning på villkoren 164 ms (158–186). Det blev oavgjort. Vi behöll originalet. En fördröjd kontroll skulle låta sidans skript läsa av en synlig annons innan den doldes.
+
+### Minne med en textflik
+
+Vi mätte de två versionerna två gånger vardera med `-TillatLast` och skilde på huvudprogrammet och webbmotorns processer. Här visas båda observationerna i MB.
+
+| Del | Rust | Blood |
+|---|---:|---:|
+| Huvudprogram, RAM | 6,31 / 6,42 | 7,09 / 7,09 |
+| Huvudprogram, reserverat | 9,00 / 9,09 | 17,23 / 17,22 |
+| WebView2, RAM | 87,15 / 87,87 | 90,37 / 87,93 |
+| WebView2, reserverat | 143,32 / 144,12 | 147,41 / 144,08 |
+
+I ett separat prov ökade det reserverade minnet i huvudprogrammet med 4 MB när databasen förbereddes och drygt 4 MB när Direct2D avslutade första ritningen. Vi har inte kunnat avgöra vilken del som begär de 4 MB under databasstarten. Mätningen visar heller inte hur mycket av samma arbete som ingår i Rusts siffror.
+
 ## Kör om
 
 ```powershell
