@@ -22,7 +22,8 @@ fn bare_range(url: [u8]) -> (u64, u64) {
     (from, if slash + 1 == n { slash } else { n })
 }
 
-priv fn bare(url: str) -> str {
+/// The part of an address that people type.
+pub fn bare(url: str) -> str {
     let (from, to) = bare_range(url)
     url[from..to].clone()
 }

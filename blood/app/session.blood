@@ -1,0 +1,178 @@
+/// The tabs from last time, and saving what has changed.
+namespace app
+
+/// Opens the first tabs. `start` is the address that Norr was started with, and `alone` leaves
+/// the tabs from last time out.
+fn App.start_session(mut a: App, start: Option<str>, alone: bool) needs { Desk } {
+    let old = norr.user.Session {}
+    if (try a.store.session()) is .Ok((saved, closed)) {
+        a.closed = [url.clone() for url in closed if norr.user.is_restorable(url) && !a.domains.covers(url)]
+        a.closed.truncate(norr.user.MAX_CLOSED)
+        if !alone {
+            old.tabs = [t.clone() for t in saved.tabs if norr.user.is_restorable(t.url) && !a.domains.covers(t.url)]
+            old.tabs.truncate(norr.user.MAX_SAVED_TABS)
+            old.active = saved.active
+        }
+        a.saved_session = saved
+    }
+    if a.settings.startup == "restore" && !old.tabs.is_empty() {
+        match start {
+            .Some(url) => {
+                a.add_waiting(old.tabs)
+                a.open(url, true, false)
+            }
+            .None => a.restore_tabs(old.tabs, old.active)
+        }
+        return
+    }
+    let pinned: Vec<norr.user.SavedTab> = [t.clone() for t in old.tabs if t.pinned]
+    let pages = if alone || start is .Some(_) { [] } else { norr.user.start_tabs(a.settings, pinned) }
+    a.add_waiting(pinned)
+    a.previous = [t.clone() for t in old.tabs if !t.pinned]
+    if pages.is_empty() {
+        let first = start ?? a.home()
+        return a.open(first, true, false)
+    }
+    for n in 0..pages.len() {
+        match pages[n] {
+            .Pin(i) => { if n == 0 { a.select(i) } }
+            .Open(url) => {
+                let url = url.clone()
+                if n == 0 {
+                    a.open(url, true, false)
+                    continue
+                }
+                // The rest are not loaded until they are chosen.
+                let private = a.needs_private(url)
+                a.start_private(private)
+                let id = a.new_id()
+                let title = a.label(url)
+                let t = Tab.new(id, url, private, title)
+                t.waiting = true
+                t.asleep = true
+                t.loading = false
+                a.tabs.push(t)
+            }
+        }
+    }
+    a.relayout()
+}
+
+/// Adds tabs that are not loaded until they are chosen. Pinned tabs come first.
+priv fn App.add_waiting(mut a: App, saved: [norr.user.SavedTab]) {
+    for s in saved {
+        let id = a.new_id()
+        let title = if s.title.is_empty() { a.label(s.url) } else { s.title.clone() }
+        let t = Tab.waiting(id, s, title)
+        if s.pinned {
+            let at = a.pins()
+            let _ = a.tabs.insert(at, t) ?? ()
+            if a.active >= at && a.tabs.len() > 1 { a.active += 1 }
+        } else {
+            a.tabs.push(t)
+        }
+    }
+}
+
+/// Opens tabs from before after those that are open. A start page that nobody has used goes away.
+fn App.restore_tabs(mut a: App, saved: [norr.user.SavedTab], active: u64) needs { Desk } {
+    if saved.is_empty() { return }
+    let before = a.tabs.len()
+    let blank: Option<u32> = if before == 1 && a.tabs[0].is_home() && !a.tabs[0].pinned { .Some(a.tabs[0].id) } else { .None }
+    let wanted = a.last_id + 1 + std.num.min(active, saved.len() - 1).to_u32()
+    a.add_waiting(saved)
+    a.select(a.place_of(wanted) ?? 0)
+    if blank is .Some(id) {
+        if a.place_of(id) is .Some(i) { a.close_tab(i) }
+    }
+}
+
+/// Saves which tabs are open, if that has changed.
+fn App.save_session(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+    let now = norr.user.Session {}
+    for i in 0..a.tabs.len() {
+        let t = a.tabs[i]
+        if t.private || t.is_home() || !norr.user.is_restorable(t.url) || a.needs_private(t.url) { continue }
+        if i <= a.active { now.active = now.tabs.len() }
+        now.tabs.push(norr.user.SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned })
+    }
+    if now == a.saved_session { return }
+    // The tabs from last time are kept until there is something to put in their place.
+    if now.tabs.is_empty() && !a.previous.is_empty() { return }
+    if (try a.store.save_session(now)) is .Ok(_) { a.saved_session = now }
+}
+
+/// Saves what has changed. The user is told once when that is not possible.
+fn App.save(mut a: App) needs { Win, std.sys.Fs, norr.user.Seal } {
+    let well = true
+    if a.unsaved.settings {
+        a.unsaved.settings = (try a.store.save_settings(a.settings)) is .Err(_)
+        if a.unsaved.settings { well = false }
+    }
+    if a.unsaved.bookmarks {
+        a.unsaved.bookmarks = (try a.store.save_bookmarks(a.bookmarks)) is .Err(_)
+        if a.unsaved.bookmarks { well = false }
+    }
+    if a.unsaved.closed {
+        a.unsaved.closed = (try a.store.save_closed(a.closed)) is .Err(_)
+        if a.unsaved.closed { well = false }
+    }
+    a.save_history()
+    if !well && !a.unsaved.told {
+        a.unsaved.told = true
+        a.notice("Kunde inte spara inställningarna. Kontrollera att datorn har ledigt utrymme och att profilmappen går att skriva i.")
+    }
+}
+
+fn App.save_history(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+    if !a.unsaved.history { return }
+    a.unsaved.history = (try a.store.save_history(a.history)) is .Err(_)
+}
+
+/// Every five seconds.
+fn App.tick(mut a: App) needs { Desk } {
+    a.ticks += 1
+    a.scripts_tick()
+    a.save_history()
+    a.save_session()
+    if a.ticks % 2 == 0 { a.save_icons() }
+    a.rest_tabs()
+    if a.ticks % 12 == 0 || a.unsaved.closed || a.unsaved.bookmarks { a.save() }
+    if a.ticks == 3 || a.ticks % 720 == 0 { a.update_filters(false) }
+}
+
+/// Remembers where the window is.
+priv fn App.remember_window(mut a: App) needs { Win } {
+    let (x, y, w, h, maximized) = (0i32, 0i32, 0i32, 0i32, false)
+    if !Win.placement(mut x, mut y, mut w, mut h, mut maximized) { return }
+    let place: Option<Vec<i32>> = .Some([x, y, w, h, if maximized { 1 } else { 0 }])
+    if a.settings.window == place { return }
+    a.settings.window = place
+    a.unsaved.settings = true
+}
+
+/// The user wants to close the window.
+fn App.ask_close(mut a: App) needs { Desk } {
+    if a.closing { return }
+    let _ = a.end_drag(.None)
+    if a.downloads.any_active() {
+        return Win.notice(ASKS_TO_QUIT, a.tr("En fil hämtas fortfarande. Vill du avsluta Norr och avbryta hämtningen?"), 2)
+    }
+    a.close_window()
+}
+
+fn App.close_window(mut a: App) needs { Desk } {
+    if a.closing { return }
+    a.hide_menu()
+    a.hide_panel()
+    a.closing = true
+    if a.tabs.any({ t => !t.private }) { a.remember_window() }
+    a.save_session()
+    a.save()
+    a.save_icons()
+    Win.timer(TICK_TIMER, 0)
+    Win.timer(PAINT_TIMER, 0)
+    for t in a.tabs { Web.close(t.id) }
+    a.tabs = []
+    Win.act(DESTROY)
+}

@@ -1,0 +1,442 @@
+/// The panel in the corner or at the side: the list of tabs, the ad blocker, bookmarks and the
+/// tools for scripts. It is a web page of Norr's own that sends messages.
+namespace app
+
+struct Panel {
+    /// Its number in the engine. 0 when there is no panel.
+    page: u32 = 0
+    /// What it was opened for: `tabs`, `shield`, `star` or `scripts`.
+    what: str = ""
+    /// Whether its page has begun. It never goes anywhere after that.
+    begun: bool = false
+    shown: bool = false
+    /// Beside the page and not on top of it.
+    docked: bool = false
+    w: u32 = 400
+    h: u32 = 450
+}
+
+const BAD: str = "Ogiltig åtgärd."
+const NOT_READY: str = "Vänta tills webbplatsen har laddats."
+priv const NO_PANEL: str = "Det gick inte att öppna menyn. Försök igen."
+priv const TOO_LARGE: str = "Meddelandet från panelen är för stort."
+priv const MAX_TEXT: u64 = 1 << 20
+
+/// The button that the panel belongs to.
+fn Panel.button(p: Panel) -> Act {
+    if !p.shown { return .None }
+    match p.what {
+        "tabs" => .Tabs
+        "shield" => .Shield
+        "star" => .Star
+        "scripts" => .Scripts
+        _ => .None
+    }
+}
+
+/// Opens the panel, or closes it when it shows this already.
+fn App.show_panel(mut a: App, what: str) needs { Desk } {
+    let was_open = a.panel.shown && a.panel.what == what
+    a.hide_panel()
+    if was_open || !a.ready { return }
+    let page = a.new_id()
+    a.panel = Panel { page, what: what.clone() }
+    if Web.open(page, 2) < 0 {
+        a.hide_panel()
+        a.notice(NO_PANEL)
+    }
+}
+
+fn App.hide_panel(mut a: App) needs { Desk } {
+    if a.panel.page == 0 { return }
+    a.end_code(true)
+    a.cancel_job()
+    let (page, docked) = (a.panel.page, a.panel.docked)
+    a.panel = Panel {}
+    Web.close(page)
+    if docked && a.active < a.tabs.len() { a.place_page(a.active) }
+    a.redraw()
+}
+
+/// An event from the page in the panel.
+fn App.panel_event(mut a: App, e: Event) needs { Desk } {
+    match e.kind {
+        PAGE_READY => {
+            if e.a < 0 || !Web.html(a.panel.page, a.panel_page()) {
+                a.post(.HidePanel)
+                a.notice(NO_PANEL)
+            }
+        }
+        ASK_GO => {
+            // The engine gives the page that Norr made such an address while it loads.
+            let url = e.words()
+            let own = !a.panel.begun && (url == "about:blank" || url.starts_with("data:text/html;charset=utf-8;base64,"))
+            a.panel.begun = true
+            Win.answer(if own { 0 } else { 1 })
+        }
+        MESSAGE => {
+            if e.b != 0 || e.more_words() != "about:blank" { return }
+            if e.a == 2 || e.text > MAX_TEXT { return a.say_error(a.panel.page, TOO_LARGE) }
+            a.post(.PanelMessage(e.words()))
+        }
+        _ => {}
+    }
+}
+
+/// The width that a docked panel takes from the page, in pixels.
+fn App.panel_width(a: App) -> i32 {
+    if !a.panel.docked { return 0 }
+    let s = a.window.scale
+    let room = a.window.w - pixels(a.layout.side, s)
+    let least = std.num.max(room - pixels(260.0, s), pixels(300.0, s))
+    std.num.min(std.num.min(pixels(a.panel.w.to_f32(), s), least), std.num.max(room, 0))
+}
+
+fn App.place_panel(a: App) needs { Web } {
+    let p = a.panel
+    if !p.shown || (a.is_picking() && !p.docked) { return }
+    let s = a.window.scale
+    let y = pixels(if p.docked { a.layout.top } else if a.layout.vertical { TOOLBAR } else if p.what == "tabs" { 41.0 } else { 90.0 }, s)
+    let margin = if p.docked { 0 } else { pixels(8.0, s) }
+    let w = if p.docked { a.panel_width() } else { std.num.min(pixels(p.w.to_f32(), s), a.window.w - 2 * margin) }
+    let h = if p.docked { a.window.h - y } else { std.num.min(pixels(p.h.to_f32(), s), a.window.h - y - margin) }
+    let corner = if p.docked { 0 } else { pixels(26.0, s) }
+    let _ = Web.place(p.page, a.window.w - std.num.max(w, 1) - margin, y, std.num.max(w, 1), std.num.max(h, 1), corner)
+}
+
+fn App.reveal_panel(mut a: App) needs { Win, Web } {
+    let first = !a.panel.shown
+    a.panel.shown = true
+    a.place_panel()
+    if !first { return }
+    let _ = Web.visible(a.panel.page, true)
+    let _ = Web.act(a.panel.page, FOCUS_PAGE)
+    a.redraw()
+}
+
+/// The page that the panel is about goes somewhere else.
+fn App.panel_leaves_page(mut a: App) needs { Desk } {
+    if a.panel.page == 0 { return }
+    if !a.panel.docked {
+        if a.panel.what != "shield" { a.post(.HidePanel) }
+        return
+    }
+    a.end_code(false)
+    a.stop_job("Sidan ändrades.")
+    a.tell_panel(std.json.encode<PageChanged>(PageChanged { private: a.tabs[a.active].private }))
+}
+
+@derive(std.Json)
+priv struct PageChanged {
+    event: str = "pageChanged"
+    private: bool
+}
+
+fn App.panel_page_loaded(a: App) needs { Desk } { if a.panel.docked { a.say_state(a.panel.page, "update") } }
+
+/// Sends a message to the panel, if there is one.
+fn App.tell_panel(a: App, json: str) needs { Web } { if a.panel.page != 0 { let _ = Web.post(a.panel.page, json) } }
+
+@derive(std.Json)
+priv struct ErrorNews {
+    event: str = "error"
+    text: str
+}
+
+fn App.say_error(a: App, to: u32, text: str) needs { Web } { let _ = Web.post(to, std.json.encode<ErrorNews>(ErrorNews { text: a.tr(text) })) }
+
+@derive(std.Json)
+priv struct TabView {
+    title: str
+    url: str
+    icon: Option<str>
+    private: bool
+    audio: bool
+    sleeping: bool
+}
+
+@derive(std.Json)
+priv struct StateNews {
+    event: str = "state"
+    screen: str
+    url: str
+    source: bool
+    pip: bool
+    origin: Option<str>
+    /// Only the passwords use this, and they are not part of the port.
+    secure: Option<str> = .None
+    title: str
+    tabs: Vec<TabView>
+    active: u64
+    bookmarks: Vec<norr.user.Bookmark>
+    blocked: u64
+    total: u64
+    protected: bool
+    video: bool
+    private: bool
+    browserAi: bool = false
+    document: str
+    youtube: bool
+    sleep: bool
+    cookies: bool
+    zoom: i64
+    canRestore: bool
+}
+
+/// Tells the panel or one of Norr's pages about the current tab and the bookmarks.
+fn App.say_state(a: App, to: u32, screen: str) needs { Desk } {
+    let t = a.tabs[a.active]
+    let own = t.is_home() || t.is_own() || t.source.is_shown()
+    let _ = Web.post(to, std.json.encode<StateNews>(StateNews {
+        screen: screen.clone(), url: if own { "" } else { t.url.clone() }, source: t.source.is_shown(), pip: t.is_floating()
+        origin: norr.script.origin(t.actual_url() ?? ""), title: t.title.clone()
+        tabs: [TabView { title: v.title.clone(), url: v.url.clone(), icon: a.icons.text_of_tab(v.id), private: v.private, audio: v.audio, sleeping: v.asleep } for v in a.tabs]
+        active: a.active, bookmarks: a.bookmarks.items.clone(), blocked: t.blocked, total: a.settings.blocked
+        protected: a.protects(t.private, t.url), video: t.video.installed, private: t.private, document: "${t.trip}"
+        youtube: has_video_filter(t.url), sleep: a.settings.sleep_tabs, cookies: a.settings.auto_accept_cookies
+        zoom: a.zoom_percent(), canRestore: !a.closed.is_empty()
+    }))
+}
+
+// What messages hold. A message that lacks something is refused as a whole.
+
+fn text_in(m: std.json.Cursor, name: str) -> str fails { norr.user.Refused } {
+    let found = try m.opt_str(name)
+    if found is .Ok(.Some(text)) { return text }
+    fail norr.user.Refused { text: BAD }
+}
+
+fn number_in(m: std.json.Cursor, name: str) -> u64 fails { norr.user.Refused } {
+    let found = try m.opt_u64(name)
+    if found is .Ok(.Some(n)) { return n }
+    fail norr.user.Refused { text: BAD }
+}
+
+fn is_set(m: std.json.Cursor, name: str) -> bool { m.bool_or(name, false) ?? false }
+
+fn value_in(m: std.json.Cursor, name: str) -> std.json.Cursor fails { norr.user.Refused } {
+    let found = try m.opt_field(name)
+    if found is .Ok(.Some(value)) { return value }
+    fail norr.user.Refused { text: BAD }
+}
+
+/// A message from the panel. The user has one panel, so an old message is about nothing now.
+fn App.panel_says(mut a: App, text: str) needs { Desk } {
+    if a.panel.page == 0 { return }
+    let to = a.panel.page
+    let problem = try {
+        a.panel_command(to, message(text)?)?
+        ""
+    } catch {
+        norr.user.Refused { text } => text
+        norr.script.Refused { text } => text
+    }
+    if !problem.is_empty() { a.say_error(to, problem) }
+}
+
+/// A message from one of Norr's own pages. All of it must be correct JSON.
+fn message(text: str) -> std.json.Cursor fails { norr.user.Refused } {
+    if (try std.json.Doc.parse(text)) is .Err(_) { fail norr.user.Refused { text: BAD } }
+    std.json.Cursor.new(text)
+}
+
+/// What the panel and the pages ask for. The answers go to `to`.
+fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+    let cmd = text_in(m, "cmd")?
+    match cmd {
+        "ready" => a.say_state(to, a.panel.what)
+        "resize" => {
+            let docked = is_set(m, "dock")
+            let before = a.panel_width()
+            a.panel.docked = docked
+            a.panel.w = std.num.clamp(m.u64_or("width", 400) ?? 400, 320, if docked { 860 } else { 540 }).to_u32()
+            a.panel.h = std.num.clamp(m.u64_or("height", 460) ?? 460, 60, 680).to_u32()
+            if before != a.panel_width() { a.place_page(a.active) }
+            if !a.is_picking() { a.reveal_panel() }
+        }
+        "close" => {
+            a.hide_panel()
+            let _ = Web.act(a.tabs[a.active].id, FOCUS_PAGE)
+        }
+        "action" => a.panel_action(m)?
+        "bookmarkIcons" => a.say_icons(to, value_in(m, "sites")?)?
+        "historyList" | "historyRemove" | "historyClear" => a.history_command(to, cmd, m)?
+        "privacyLock" => {}
+        "privacyUnlock" | "privacyAdd" | "privacyRemove" => fail norr.user.Refused { text: "Kunde inte starta Windows Hello." }
+        "bookmarkOpen" | "historyOpen" => a.open_saved(cmd, m)?
+        "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" => {
+            a.bookmark_command(to, cmd, m)?
+            a.bookmarks_changed()
+            a.say_state(to, "update")
+        }
+        "scriptList" | "scriptSave" | "scriptDelete" => a.script_list_command(to, cmd, m)?
+        "codeStart" | "codePage" | "codeEnd" | "fileSave" | "scriptPick" | "scriptRun" | "scriptCancel" => {
+            // Only the panel stays while the user looks at another page.
+            if to != a.panel.page { fail norr.user.Refused { text: BAD } }
+            a.script_command(cmd, m)?
+        }
+        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultFill" | "vaultReveal" => {
+            fail norr.user.Refused { text: "Lösenord finns inte i Norr-Blood." }
+        }
+        "vaultCancel" => {}
+        _ => fail norr.user.Refused { text: BAD }
+    }
+}
+
+priv fn App.panel_action(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let what: Act = match text_in(m, "action")? {
+        "new" => .Add
+        "private" => .AddPrivate
+        "restore" => .Restore
+        "downloads" => .Downloads
+        "source" => .ViewSource
+        "pip" => .PictureInPicture
+        "quit" => .Quit
+        "tab" => .Tab(number_in(m, "index")?)
+        "closeTab" => .CloseTab(number_in(m, "index") ?? a.active)
+        "zoomIn" => .ZoomIn
+        "zoomOut" => .ZoomOut
+        "zoomReset" => .ZoomReset
+        "sleep" => .SaveMemory
+        "cookies" => .AcceptCookies
+        "shield" => .ToggleShield
+        _ => fail norr.user.Refused { text: BAD }
+    }
+    let stays = what is .ZoomIn | .ZoomOut | .ZoomReset | .SaveMemory | .AcceptCookies | .ToggleShield
+    if !stays { a.hide_panel() }
+    a.act(what)
+    if stays { a.say_state(a.panel.page, "update") }
+}
+
+@derive(std.Json)
+priv struct IconList {
+    event: str = "bookmarkIcons"
+    icons: std.Map<str, str>
+}
+
+priv fn App.say_icons(a: App, to: u32, sites: std.json.Cursor) needs { Web } fails { norr.user.Refused } {
+    let icons: std.Map<str, str> = std.Map.new()
+    let walk = sites
+    for _ in 0..50 {
+        let next = try walk.next_elem()
+        let .Ok(.Some(site)) = next else { break }
+        let .Ok(name) = try site.as_str() else { continue }
+        for icon in a.icons.saved {
+            if icon.site == name { icons.insert(name.clone(), icon.text.clone()) }
+        }
+    }
+    let _ = Web.post(to, std.json.encode<IconList>(IconList { icons }))
+}
+
+@derive(std.Json)
+priv struct HistoryNews {
+    event: str = "history"
+    entries: Vec<norr.user.Visit>
+    canRestore: bool
+}
+
+fn App.say_history(a: App, to: u32) needs { Web } {
+    let entries: Vec<norr.user.Visit> = [v.clone() for v in a.history if !a.domains.covers(v.url)]
+    let _ = Web.post(to, std.json.encode<HistoryNews>(HistoryNews { entries, canRestore: !a.closed.is_empty() }))
+}
+
+priv fn App.history_command(mut a: App, to: u32, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    if cmd == "historyClear" {
+        a.forget_history(0)
+        if !Web.forget(a.tabs[a.active].id, 1, 0.0, TAG_FORGET) { a.say_error(to, "Norrs historik rensades, men WebView2 kunde inte rensa sin webbhistorik.") }
+    } else if cmd == "historyRemove" {
+        let url = text_in(m, "url")?
+        a.history.retain { v => v.url != url }
+        a.closed.retain { u => u != url }
+        a.unsaved.history = true
+        a.unsaved.closed = true
+        a.save_history()
+    }
+    a.say_history(to)
+}
+
+/// Forgets the visits since a time in milliseconds, and the tabs that were closed.
+fn App.forget_history(mut a: App, from: u64) needs { Desk } {
+    a.history.retain { v => v.visited < from }
+    a.closed = []
+    a.unsaved.history = true
+    a.unsaved.closed = true
+    a.save()
+}
+
+priv fn App.open_saved(mut a: App, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let url = ""
+    if cmd == "historyOpen" {
+        let wanted = text_in(m, "url")?
+        if !a.history.any({ v => v.url == wanted }) { fail norr.user.Refused { text: "Adressen finns inte kvar i historiken." } }
+        url = wanted
+    } else {
+        let i = number_in(m, "index")?
+        if i >= a.bookmarks.items.len() { fail norr.user.Refused { text: BAD } }
+        url = a.bookmarks.items[i].url.clone()
+    }
+    if is_set(m, "background") {
+        a.hide_panel()
+        a.open_beside(url, false)
+    } else if is_set(m, "newTab") {
+        a.open_beside(url, true)
+    } else {
+        a.navigate(url)
+    }
+}
+
+priv fn App.bookmark_command(mut a: App, to: u32, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let n = a.bookmarks.items.len()
+    let at = m.i64_or("index", -1) ?? -1
+    let place: Option<u64> = if at >= 0 && at.to_u64() < n { .Some(at.to_u64()) } else { .None }
+    if cmd == "bookmarkSave" {
+        let i = a.place_of(to) ?? a.active
+        if a.tabs[i].private || (at >= 0 && place is .None) { fail norr.user.Refused { text: BAD } }
+        return a.bookmarks.put(place, text_in(m, "url")?, text_in(m, "title")?, m.str_or("folder", "") ?? "")?
+    }
+    let .Some(from) = place else { fail norr.user.Refused { text: BAD } }
+    if cmd == "bookmarkDelete" {
+        let _ = a.bookmarks.items.try_remove(from)
+        return
+    }
+    let next = number_in(m, "to")?
+    if next >= n { fail norr.user.Refused { text: BAD } }
+    if a.bookmarks.items.try_remove(from) is .Some(item) { let _ = a.bookmarks.items.insert(next, item.clone()) ?? () }
+}
+
+@derive(std.Json)
+priv struct ScriptNews {
+    event: str = "scripts"
+    recipes: Vec<norr.script.Recipe>
+    message: str
+}
+
+priv fn App.script_list_command(a: App, to: u32, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+    let recipes = norr.script.load(a.profile)?
+    let message = ""
+    if cmd == "scriptSave" {
+        let recipe = recipe_in(m)?
+        match norr.script.place_of(recipes, recipe.id) {
+            .Some(i) => {
+                if recipes[i].origin != recipe.origin { fail norr.user.Refused { text: "Skriptets webbplats kan inte ändras." } }
+                recipes[i] = recipe
+            }
+            .None => recipes.push(recipe)
+        }
+        message = "Skriptet har sparats."
+    } else if cmd == "scriptDelete" {
+        let id = text_in(m, "id")?
+        recipes.retain { r => r.id != id }
+        message = "Skriptet har tagits bort."
+    }
+    if !message.is_empty() {
+        norr.script.save(a.profile, recipes)?
+        message = a.tr(message)
+    }
+    let _ = Web.post(to, std.json.encode<ScriptNews>(ScriptNews { recipes, message }))
+}
+
+fn recipe_in(m: std.json.Cursor) -> norr.script.Recipe fails { norr.user.Refused } {
+    let .Ok(recipe) = try value_in(m, "recipe")?.decode<norr.script.Recipe>() else { fail norr.user.Refused { text: BAD } }
+    recipe
+}

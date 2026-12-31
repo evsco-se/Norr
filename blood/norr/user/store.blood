@@ -278,3 +278,43 @@ priv fn Store.run(mut s: Store, sql: str, values: [bsqlite.OwnedVal]) needs { st
     let written = try s.db.exec_params(sql, values)
     if written is .Err(e) { fail failed("session", e) }
 }
+
+/// A file that was downloaded.
+@derive(std.Json, Eq)
+pub struct SavedDownload {
+    id: u64 = 0
+    path: str = ""
+    url: str = ""
+    size: i64 = 0
+    /// Milliseconds since 1970.
+    started: u64 = 0
+    /// `active`, `done` or `stopped`.
+    state: str = ""
+}
+
+pub const MAX_DOWNLOADS: u64 = 200
+
+/// The downloads, newest first.
+pub fn Store.downloads(mut s: Store) -> Vec<SavedDownload> needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    let read = try s.db.query_params("SELECT payload FROM downloads ORDER BY started DESC,id DESC LIMIT ?1", [.Int(MAX_DOWNLOADS.to_i64())])
+    let table = match read {
+        .Ok(t) => t
+        .Err(e) => fail failed("downloads", e)
+    }
+    let out: Vec<SavedDownload> = []
+    for i in 0..table.len() {
+        let .Some(item) = opened<SavedDownload>(table, i, 0) else { fail StoreFailed { at: "downloads", code: "sealed" } }
+        out.push(item)
+    }
+    out
+}
+
+pub fn Store.save_download(mut s: Store, item: SavedDownload) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    let .Ok(sealed) = try seal_json<SavedDownload>(item) else { fail StoreFailed { at: "downloads", code: "seal" } }
+    s.run("REPLACE INTO downloads(id,started,payload) VALUES(?1,?2,?3)", [.Int(item.id.to_i64()), .Int(item.started.to_i64()), bsqlite.OwnedVal.blob(sealed)])?
+    s.run("DELETE FROM downloads WHERE id IN (SELECT id FROM downloads ORDER BY started DESC,id DESC LIMIT -1 OFFSET ?1)", [.Int(MAX_DOWNLOADS.to_i64())])?
+}
+
+pub fn Store.remove_downloads(mut s: Store, ids: [u64]) needs { std.sys.Fs } fails { StoreFailed } {
+    for id in ids { s.run("DELETE FROM downloads WHERE id=?1", [.Int(id.to_i64())])? }
+}

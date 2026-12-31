@@ -1,0 +1,319 @@
+/// The look of the window around the page.
+namespace app
+
+priv const DANGER: u32 = 0xc42b42
+
+/// How a button looks now.
+priv struct Face {
+    glyph: u32
+    label: str = ""
+    on: bool = true
+    /// Shown in the user's color.
+    lit: bool = false
+    color: u32
+}
+
+fn App.paint(a: App, surface: u32) needs { Win } {
+    match surface {
+        MENU => a.draw_menu()
+        SIDE => a.draw_side()
+        _ => a.draw_top()
+    }
+}
+
+priv fn App.is_hot(a: App, what: Act) -> bool { a.window.hover == what }
+
+/// Whether the menu or the panel of a button is open.
+priv fn App.is_open(a: App, what: Act) -> bool { what != .None && (a.open_menu() == what || a.panel.button() == what) }
+
+priv fn App.face(a: App, what: Act) -> Face {
+    let t = a.theme
+    let tab = a.tabs[a.active]
+    match what {
+        .Back => Face { glyph: 0xe72b, on: tab.back, color: t.ink }
+        .Forward => Face { glyph: 0xe72a, on: tab.forward, color: t.ink }
+        .Reload => Face { glyph: if tab.loading { 0xe711 } else { 0xe72c }, color: t.ink }
+        .Home => Face { glyph: 0xe80f, color: t.ink }
+        .Star => {
+            let can = tab.is_web() && !tab.private && !tab.source.is_shown()
+            let saved = can && a.bookmarks.find(tab.url) is .Some(_)
+            Face { glyph: if saved { 0xe735 } else { 0xe734 }, on: can, lit: saved, color: t.ink }
+        }
+        .SiteIcon => {
+            Face { glyph: if tab.private { 0xe72e } else if tab.url.starts_with("http://") { 0xe7ba } else if tab.is_home() { 0xe721 } else { 0xe774 }, color: t.ink }
+        }
+        .Shield => {
+            let on = a.protects(tab.private, tab.url)
+            let label = if !on { a.tr("Av") } else if tab.blocked > 99 { "99+" } else { "${tab.blocked}" }
+            Face { glyph: 0xea18, label, lit: on, color: t.ink }
+        }
+        .Bookmarks => Face { glyph: 0xe8a4, color: t.ink }
+        .Downloads => Face { glyph: 0xe896, color: t.ink }
+        .Menu => Face { glyph: 0xe712, color: t.ink }
+        .ToggleSidebar => Face { glyph: 0xe700, color: t.ink }
+        .Tabs => Face { glyph: if a.layout.vertical { 0xe71c } else { 0xe70d }, color: t.ink }
+        .History => Face { glyph: 0xe81c, color: t.ink }
+        .Settings => Face { glyph: 0xe713, color: t.ink }
+        .AddPrivate => Face { glyph: 0xe72e, color: t.ink }
+        .Minimize => Face { glyph: 0xe921, color: t.ink }
+        .Maximize => Face { glyph: if a.window.maximized { 0xe923 } else { 0xe922 }, color: t.ink }
+        .Quit => Face { glyph: 0xe8bb, color: t.ink }
+        _ => Face { glyph: 0, color: t.ink }
+    }
+}
+
+priv fn App.draw_button(a: App, mut c: Canvas, b: Button) {
+    let (t, f) = (a.theme, a.face(b.act))
+    let hot = f.on && a.is_hot(b.act)
+    let open = a.is_open(b.act)
+    let window = b.act is .Minimize | .Maximize | .Quit
+    let round: f32 = if window && !a.layout.vertical { 0.0 } else { 8.0 }
+    let color = if !f.on { t.quiet } else if open || f.lit { t.accent } else if hot && b.act == .Quit { 0xffffff } else { f.color }
+    if hot || (open && b.act == .Tabs && !a.layout.vertical) {
+        // What lies on the row of tabs is lit more than what lies on the toolbar and at the side.
+        if b.act == .Quit { c.fill(b.area, round, DANGER) } else if b.area.y < 10.0 && !a.layout.vertical { c.fill(b.area, round, t.hover) } else { c.tint(b.area, round, t.veil, 0.063) }
+    } else if open || f.lit {
+        c.tint(b.area, round, t.accent, 0.13)
+    }
+    let y = b.area.y + b.area.h / 2.0
+    let size: u32 = if window || (b.act == .Tabs && !a.layout.vertical) { 12 } else { 15 }
+    if f.label.is_empty() || b.area.w < 50.0 { return c.glyph(f.glyph, b.area.x + b.area.w / 2.0, y, size, color) }
+    c.glyph(f.glyph, b.area.x + 15.5, y, size, color)
+    c.words(f.label, area(b.area.x + 28.0, b.area.y, b.area.w - 30.0, b.area.h), text_style(11, 600, LEFT), color)
+}
+
+priv const VEIL: f32 = 0.086
+
+/// The tabs at the top, the toolbar and the bookmark bar.
+priv fn App.draw_top(a: App) needs { Win } {
+    let l = a.layout
+    let t = a.theme
+    if l.top == 0.0 { return }
+    let c = Canvas { x: l.side, y: 0.0 }
+    let from: f32 = if l.vertical { 0.0 } else { TAB_ROW }
+    if !l.vertical { a.draw_tabs(mut c) }
+    c.fill(area(l.side, from, l.w - l.side, l.top - from), 0.0, t.surface)
+    a.draw_field(mut c)
+    for b in l.buttons {
+        if b.area.x >= l.side && (l.vertical || b.area.y >= TAB_ROW) { a.draw_button(mut c, b) }
+    }
+    let end = if l.bar.h > 0.0 { l.bar.y } else { l.top }
+    c.tint(area(l.side, end - 1.0, l.w - l.side, 1.0), 0.0, t.veil, VEIL)
+    if l.bar.h > 0.0 { a.draw_bar(mut c) }
+    c.show(TOP, l.w - l.side, l.top, a.window.scale, if l.vertical { t.surface } else { t.behind_tabs })
+}
+
+priv fn App.draw_field(a: App, mut c: Canvas) {
+    let (f, t, private) = (a.layout.field, a.theme, a.tabs[a.active].private)
+    c.fill(f, 11.0, t.well)
+    c.outline(f, 11.0, if private { t.private } else if a.window.writes { t.accent } else { t.field_edge }, 1.0)
+    if private && f.w > 245.0 {
+        let label = area(f.x + f.w - 125.0, f.y + 7.0, 86.0, 22.0)
+        c.tint(label, 7.0, t.private, 0.13)
+        c.words(a.tr("Inkognito"), label, text_style(11, 400, CENTER), t.private)
+    }
+}
+
+/// The icon of a tab with its middle at `x`, `y`.
+priv fn App.draw_icon(a: App, mut c: Canvas, i: u64, x: f32, y: f32, active: bool) {
+    let t = a.theme
+    let tab = a.tabs[i]
+    if tab.private {
+        c.fill(area(x - 11.0, y - 11.0, 22.0, 22.0), 7.0, t.private_back)
+        c.glyph(0xe72e, x, y, 12, t.private)
+    } else if tab.is_home() {
+        c.logo(x, y, 1.0, t.accent)
+    } else if a.icons.image_of_tab(tab.id) is .Some(image) {
+        c.image(image, x, y, if tab.asleep { 0.6 } else { 1.0 })
+    } else {
+        c.glyph(0xe774, x, y, 15, if active { t.accent } else { t.muted })
+    }
+}
+
+/// The symbol for sound or sleep, and its color.
+priv fn App.status(a: App, i: u64) -> Option<(u32, u32)> {
+    let t = a.theme
+    let tab = a.tabs[i]
+    if tab.muted {
+        .Some((0xe74f, t.muted))
+    } else if tab.asleep {
+        .Some((0xe708, t.faint))
+    } else if tab.audio {
+        .Some((0xe767, t.accent))
+    } else {
+        .None
+    }
+}
+
+/// The row of tabs at the top.
+priv fn App.draw_tabs(a: App, mut c: Canvas) {
+    let l = a.layout
+    let t = a.theme
+    let hover = a.window.hover
+    for place in l.tabs {
+        let (i, x, w) = (place.index, place.area.x, place.area.w)
+        let active = i == a.active
+        let tab = a.tabs[i]
+        if active {
+            c.fill(area(x, 6.0, w - 2.0, 45.0), 11.0, t.surface)
+        } else if hover == .Tab(i) || hover == .CloseTab(i) {
+            c.fill(area(x, 6.0, w - 2.0, 34.0), 9.0, t.hover)
+        } else if i + 1 != a.active {
+            c.fill(area(x + w - 1.0, 15.0, 1.0, 18.0), 0.0, t.rule)
+        }
+        a.draw_icon(mut c, i, x + 20.0, 24.0, active)
+        if tab.pinned {
+            if tab.audio && !tab.muted { c.fill(area(x + 26.0, 29.0, 6.0, 6.0), 3.0, t.accent) }
+            continue
+        }
+        let close = x + w - 21.0
+        let room = w - 72.0
+        if a.status(i) is .Some((glyph, color)) {
+            c.glyph(glyph, close - 20.0, 24.0, 12, color)
+            room -= 18.0
+        }
+        c.words(tab.title, area(x + 37.0, 9.0, room, 30.0), PLAIN, if active { t.ink } else if tab.asleep { t.faint } else { t.muted })
+        if hover == .CloseTab(i) { c.fill(area(close - 10.0, 14.0, 20.0, 20.0), 5.0, t.hover) }
+        c.glyph(0xe711, close, 24.0, 12, t.muted)
+    }
+    let add = area(l.add.x + 2.0, 8.0, 30.0, 30.0)
+    if hover == .Add { c.fill(add, 7.0, t.hover) }
+    c.glyph(0xe710, add.x + 15.0, 23.0, 15, t.ink)
+    for b in l.buttons {
+        if b.area.y < 10.0 { a.draw_button(mut c, if b.act == .Tabs { Button { act: .Tabs, area: area(b.area.x + 5.0, 8.0, 30.0, 30.0) } } else { b }) }
+    }
+    if a.mark is .Some((false, x)) {
+        c.fill(area(x - 1.5, 9.0, 3.0, 27.0), 1.5, t.accent)
+        c.fill(area(x - 3.5, 7.0, 7.0, 7.0), 3.5, t.accent)
+        c.fill(area(x - 3.5, 31.0, 7.0, 7.0), 3.5, t.accent)
+    }
+}
+
+/// The tabs at the side.
+priv fn App.draw_side(a: App) needs { Win } {
+    let l = a.layout
+    let t = a.theme
+    let hover = a.window.hover
+    if l.side == 0.0 { return }
+    let h = a.window.h.to_f32() / a.window.scale
+    let wide = l.side > 100.0
+    let c = Canvas { x: 0.0, y: 0.0 }
+    let clear = a.settings.translucency
+    let own = if a.tabs[a.active].private { t.private } else { t.accent }
+    if clear { c.shade(area(0.0, 0.0, l.side, h), own, t.private) }
+    c.tint(area(l.side - 1.0, 0.0, 1.0, h), 0.0, t.veil, VEIL)
+    if wide {
+        c.logo(30.4, 28.2, 1.26, t.accent)
+        c.words("Norr", area(51.0, 13.0, 90.0, 30.0), text_style(19, 650, LEFT), t.ink)
+    }
+    c.tint(l.add, 11.0, own, if hover == .Add { 0.24 } else { 0.11 })
+    let add_y = l.add.y + l.add.h / 2.0
+    if wide {
+        c.glyph(0xe710, l.add.x + 18.0, add_y, 15, own)
+        c.words(a.tr("Ny flik"), area(l.add.x + 38.0, l.add.y, l.add.w - 94.0, l.add.h), text_style(13, 600, LEFT), t.ink)
+        c.words("Ctrl T", area(l.add.x + l.add.w - 51.0, l.add.y, 44.0, l.add.h), text_style(11, 400, CENTER), t.muted)
+        c.words("${a.tr("Flikar")}   ${a.tabs.len()}", area(18.0, l.start - 31.0, l.side - 70.0, 26.0), text_style(11, 600, LEFT), t.quiet)
+    } else {
+        c.glyph(0xe710, l.add.x + l.add.w / 2.0, add_y, 15, own)
+    }
+    for b in l.buttons {
+        if b.area.x < l.side { a.draw_button(mut c, b) }
+    }
+    for place in l.tabs {
+        let (i, r) = (place.index, place.area)
+        let active = i == a.active
+        let tab = a.tabs[i]
+        let y = r.y + r.h / 2.0
+        let color = if tab.private { t.private } else { t.accent }
+        if active {
+            if clear { c.tint(r, 11.0, color, if t.light { 0.12 } else { 0.17 }) } else { c.fill(r, 11.0, if t.light { 0xffffff } else { 0x353648 }) }
+            c.outline(r, 11.0, color, 0.20)
+            c.fill(area(r.x + 1.0, y - 8.0, 3.0, 16.0), 1.5, color)
+        } else if hover == .Tab(i) || hover == .CloseTab(i) {
+            c.tint(r, 11.0, t.veil, 0.063)
+        }
+        let status: Option<(u32, u32)> = if tab.muted { .Some((0xe74f, t.quiet)) } else if tab.audio { .Some((0xe767, color)) } else if tab.pinned { .Some((0xe718, t.quiet)) } else if tab.asleep { .Some((0xe708, t.quiet)) } else { .None }
+        let icon_x = if wide { r.x + 20.0 } else { r.x + r.w / 2.0 }
+        if tab.private { c.glyph(0xe72e, icon_x, y, 15, color) } else { a.draw_icon(mut c, i, icon_x, y, active) }
+        if !wide {
+            if status is .Some(_) { c.fill(area(r.x + r.w - 10.0, r.y + r.h - 10.0, 5.0, 5.0), 2.5, if tab.asleep { t.quiet } else { color }) }
+            continue
+        }
+        let room = r.w - 50.0
+        if place.close.w > 0.0 {
+            room -= 23.0
+            let x = r.x + r.w - 17.0
+            if hover == .CloseTab(i) { c.tint(area(x - 11.0, y - 11.0, 22.0, 22.0), 6.0, t.veil, 0.063) }
+            c.glyph(0xe711, x, y, 11, t.muted)
+        }
+        if status is .Some((glyph, tone)) {
+            room -= 19.0
+            c.glyph(glyph, r.x + 39.0 + room + 11.0, y, 12, tone)
+        }
+        c.words(tab.title, area(r.x + 39.0, r.y, room, r.h), text_style(13, if active { 600 } else { 400 }, LEFT), if active { t.ink } else if tab.asleep { t.quiet } else { t.muted })
+    }
+    if a.tabs.len() > l.capacity {
+        // How much of the list that is seen.
+        let whole = l.capacity.to_f32() * SIDE_ROW
+        let part = l.capacity.to_f32() / a.tabs.len().to_f32()
+        c.tint(area(l.side - 6.0, l.start + whole * l.first.to_f32() / a.tabs.len().to_f32(), 3.0, whole * part), 1.5, t.quiet, 0.52)
+    }
+    if a.mark is .Some((false, y)) { c.fill(area(10.0, y - 3.0, l.side - 20.0, 2.0), 1.0, own) }
+    c.tint(area(10.0, h - 58.0, l.side - 20.0, 1.0), 0.0, t.veil, VEIL)
+    c.show(SIDE, l.side, h, a.window.scale, t.side)
+}
+
+priv fn App.draw_bar(a: App, mut c: Canvas) {
+    let (t, y) = (a.theme, a.layout.bar.y + BAR / 2.0 - 2.0)
+    for i in 0..a.bar.len() {
+        let b = a.bar[i]
+        if b.what is .Hint {
+            c.words(b.text, area(b.x, y - 14.0, b.w, 28.0), PLAIN, t.muted)
+            continue
+        }
+        if a.is_hot(.Bar(i)) || a.is_open(.Bar(i)) { c.fill(area(b.x, y - 14.0, b.w, 28.0), 7.0, t.hover) }
+        if b.what is .More(_) {
+            c.glyph(0xe712, b.x + b.w / 2.0, y, 12, t.ink)
+            continue
+        }
+        if b.icon != 0 { c.image(b.icon, b.x + 16.0, y, 1.0) } else if b.what is .Folder(_) { c.glyph(0xe8b7, b.x + 16.0, y, 15, t.accent) } else { c.glyph(0xe774, b.x + 16.0, y, 15, t.muted) }
+        c.words(b.text, area(b.x + 30.0, y - 15.0, b.w - 38.0, 30.0), PLAIN, t.ink)
+    }
+    if a.mark is .Some((true, x)) { c.fill(area(x - 1.0, a.layout.bar.y + 3.0, 2.0, 27.0), 1.0, t.accent) }
+}
+
+/// What the pointer is over, for the texts that come up when it rests there.
+fn App.set_tips(a: App) needs { Win } {
+    let l = a.layout
+    let buttons = l.buttons.clone()
+    buttons.push(Button { act: .Add, area: l.add })
+    // There is a fixed number of them, so those that are not in use lie outside the window.
+    for n in 0..TIPS {
+        let (r, text) = if n < buttons.len() { (buttons[n].area, a.tip(buttons[n].act)) } else { (NOWHERE, "") }
+        let s = a.window.scale
+        Win.tip(n.to_u32(), pixels(r.x, s), pixels(r.y, s), pixels(r.w, s), pixels(r.h, s), text)
+    }
+}
+
+priv const TIPS: u64 = 20
+
+priv fn App.tip(a: App, what: Act) -> str {
+    a.tr(match what {
+        .Back => "Bakåt  (Alt + ←)"
+        .Forward => "Framåt  (Alt + →)"
+        .Reload => "Läs in igen eller avbryt  (Ctrl + R)"
+        .Home => "Startsida  (Alt + Home)"
+        .Star => "Spara eller redigera bokmärke  (Ctrl + D)"
+        .Shield => "Annons- och spårningsskydd  (Ctrl + Skift + S)"
+        .Bookmarks => "Bokmärken  (Ctrl + Skift + B)"
+        .Downloads => "Hämtade filer  (Ctrl + J)"
+        .Menu => "Meny  (Alt + F)"
+        .ToggleSidebar => "Sidofält"
+        .AddPrivate => "Ny inkognitoflik"
+        .History => "Historik"
+        .Settings => "Inställningar"
+        .Tabs => "Flikar"
+        .Add => "Ny flik"
+        _ => ""
+    })
+}

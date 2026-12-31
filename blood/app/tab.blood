@@ -1,0 +1,258 @@
+/// A tab: what it shows and what is known about its page.
+namespace app
+
+/// The start page, and the site of all of Norr's own pages.
+const HOME: str = "https://norr.invalid/"
+
+struct Tab {
+    /// Also the number of its page in the engine. Never used again.
+    id: u32
+    private: bool
+    /// What the address field shows.
+    url: str
+    /// The address of the document that the engine has. It differs for a page's source.
+    page: str
+    title: str
+    source: Source = Source {}
+    pinned: bool = false
+    /// Waits to be opened until it is chosen.
+    waiting: bool = false
+    loading: bool = false
+    back: bool = false
+    forward: bool = false
+    asleep: bool = false
+    audio: bool = false
+    muted: bool = false
+    has_icon: bool = false
+    /// The site whose icon was asked for, and the number of that question.
+    icon_site: str = ""
+    icon_question: u32 = 0
+    /// Requests that were stopped since the page was opened.
+    blocked: u64 = 0
+    /// The number that the engine gave the latest trip to an address.
+    trip: i64 = 0
+    /// Whether the engine has made the page.
+    ready: bool = false
+    video: VideoFilter = VideoFilter {}
+    /// The file that the user opened. Only that one may be shown.
+    file: str = ""
+    /// The page as the filter engine and the settings see it. Made when the first request comes.
+    asker: Option<norr.filter.Page> = .None
+    protected: Option<bool> = .None
+    hiding: Option<Hiding> = .None
+    /// The trip where the rules to hide with were in place before the page was shown.
+    hid_early: i64 = 0
+    /// A link that was clicked with the middle button, and when.
+    middle: Option<(str, u64)> = .None
+    /// The number of a window that a page asked for and this tab is to be.
+    window: u32 = 0
+    rest: Rest = Rest {}
+    main: Frame = Frame { id: 0 }
+    frames: Vec<Frame> = []
+}
+
+/// What to hide on a page.
+struct Hiding {
+    style: norr.filter.PageStyle
+    css: str
+}
+
+fn Tab.new(id: u32, url: str, private: bool, title: str) -> Tab {
+    Tab { id, private, url: url.clone(), page: url.clone(), title: title.clone(), source: Source.new(url), loading: true }
+}
+
+/// A tab from the last session. Nothing is loaded until the user chooses it.
+fn Tab.waiting(id: u32, saved: norr.user.SavedTab, title: str) -> Tab {
+    Tab { id, private: false, url: saved.url.clone(), page: "", title: title.clone(), source: Source.new(saved.url), pinned: saved.pinned, waiting: true, asleep: true }
+}
+
+fn is_web(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+/// The address without what comes after `#`.
+fn without_fragment(url: str) -> str {
+    let end = url.find("#") ?? url.len()
+    url[..end].clone()
+}
+
+/// Whether two addresses are the same document.
+fn same_document(a: str, b: str) -> bool { without_fragment(a) == without_fragment(b) }
+
+fn Tab.is_home(t: Tab) -> bool { t.url == HOME }
+
+/// Whether it shows one of Norr's own pages, except the start page.
+fn Tab.is_own(t: Tab) -> bool { norr.user.page_name(t.page) is .Some(_) }
+
+/// Whether it shows a page from the web.
+fn Tab.is_web(t: Tab) -> bool { !t.is_home() && !t.is_own() && norr.user.web_url(t.url) is .Some(_) }
+
+/// Whether the page may go to an address by itself.
+fn Tab.allows(t: Tab, url: str) -> bool { is_web(url) || (url.starts_with("file:///") && same_document(url, t.file)) }
+
+/// Notes that the document has another address.
+fn Tab.set_page(mut t: Tab, url: str) {
+    if t.page == url { return }
+    t.page = url.clone()
+    t.forget_rules()
+}
+
+/// After new filter lists or settings, so that the page is looked up again.
+fn Tab.forget_rules(mut t: Tab) {
+    t.asker = .None
+    t.protected = .None
+    t.hiding = .None
+}
+
+/// The address of the page, but not when it shows a source.
+fn Tab.actual_url(t: Tab) -> Option<str> { if t.ready && !t.source.is_shown() { .Some(t.page.clone()) } else { .None } }
+
+/// The source of a page has a tab of its own. The engine then says that it is at the page itself,
+/// also when the user goes on from there and comes back, so Norr has to keep track.
+@derive(Eq)
+enum SourceMode {
+    Page
+    First
+    Source
+    Away
+    Returning
+}
+
+struct Source {
+    mode: SourceMode = .Page
+    /// The page whose source is shown.
+    first: str = ""
+}
+
+priv const SOURCE_PREFIX: str = "view-source:"
+
+/// The page in an address like `view-source:https://example.com/`.
+fn source_target(url: str) -> Option<str> {
+    if !url.starts_with(SOURCE_PREFIX) { return .None }
+    let inner = url[SOURCE_PREFIX.len()..].clone()
+    if !is_web(inner) { return .None }
+    .Some(without_fragment(norr.user.web_url(inner)?.text))
+}
+
+fn source_of(page: str) -> str { "$SOURCE_PREFIX$page" }
+
+fn Source.new(url: str) -> Source {
+    match source_target(url) {
+        .Some(page) => Source { mode: .First, first: page }
+        .None => Source {}
+    }
+}
+
+fn Source.is_shown(s: Source) -> bool { s.mode == .First || s.mode == .Source || s.mode == .Returning }
+
+/// What the address field shows when the engine is at `url`.
+fn Source.display(s: Source, url: str) -> str { if s.mode == .Source { source_of(url) } else { url.clone() } }
+
+/// A trip has begun. `kind` is 0 for a reload, 1 for back or forward, 2 for a new document.
+fn Source.starts(mut s: Source, url: str, redirected: bool, kind: i64) -> str {
+    match s.mode {
+        .Page => {}
+        .First => s.mode = if s.first == url { .Source } else { .Page }
+        _ => {
+            if !redirected && kind != 0 {
+                s.mode = if kind != 2 && s.first == url { .Returning } else { .Away }
+            }
+        }
+    }
+    s.display(url)
+}
+
+/// A trip is over. Answers true when the tab shows the source again.
+fn Source.arrived(mut s: Source, page: str, back: bool) -> bool {
+    match s.mode {
+        .Page | .First => {}
+        .Source => s.first = page.clone()
+        _ => {
+            if back {
+                s.mode = .Away
+            } else if s.mode == .Returning && s.first == page {
+                s.mode = .Source
+                return true
+            } else {
+                s.mode = .Page
+                s.first = ""
+            }
+        }
+    }
+    false
+}
+
+/// The address for step `index` of the tab's history.
+fn Source.step_url(s: Source, index: u64, url: str) -> str { if index == 0 && s.mode != .Page && s.first == url { source_of(url) } else { url.clone() } }
+
+/// YouTube puts its advertising in the video, so it is taken away by a script that must be in
+/// place before the page. While the script is being changed, the page is held back.
+struct VideoFilter {
+    installed: bool = false
+    busy: bool = false
+    /// The settings changed again while it was busy.
+    again: bool = false
+    reload: bool = false
+    /// Whether the tab has begun its first trip.
+    started: bool = false
+    /// The first trip began before all of Norr's scripts were in place.
+    early: bool = false
+}
+
+/// What decides whether the page may sleep.
+struct Rest {
+    /// When the tab was hidden.
+    hidden_at: Option<u64> = .None
+    /// The page has something that would be lost, until its next document.
+    refused: bool = false
+    /// Asked to sleep but not yet asleep.
+    pending: bool = false
+    /// Whether the page can be fetched again with the same result.
+    reloadable: bool = false
+    low_memory: bool = false
+    /// The number of the question to the frames, and how many have answered.
+    question: u32 = 0
+    waits_for: u64 = 0
+    children: u64 = 0
+    /// How many frames were asked, and the documents they had.
+    asked: Vec<(u32, u64)> = []
+}
+
+/// The page itself or a page inside it, as far as video and sound are concerned.
+struct Frame {
+    id: u32
+    /// Raised for each document.
+    document: u64 = 0
+    /// When the user asked for picture in picture.
+    asked_at: Option<u64> = .None
+    floating: bool = false
+    playing: bool = false
+    /// The page has a call, a camera or something the user has written.
+    keeps: bool = false
+}
+
+fn Frame.reset(mut f: Frame) {
+    f.document += 1
+    f.asked_at = .None
+    f.floating = false
+    f.playing = false
+    f.keeps = false
+}
+
+priv fn Frame.is_active(f: Frame) -> bool { f.floating || f.playing || f.keeps }
+
+fn Tab.is_playing(t: Tab) -> bool { t.main.is_active() || t.frames.any { f => f.is_active() } }
+
+fn Tab.is_floating(t: Tab) -> bool { t.main.floating || t.frames.any { f => f.floating } }
+
+/// Whether the tab may sleep now. `after` is how long it must have been hidden, in seconds.
+fn Tab.may_rest(t: Tab, now: u64, after: u64) -> bool {
+    let .Some(since) = t.rest.hidden_at else { return false }
+    !t.waiting && !t.loading && !t.rest.pending && t.rest.waits_for == 0 && !t.rest.refused && now - since >= after * 1_000_000_000 && !t.audio && !t.is_playing()
+}
+
+/// Whether the page of a sleeping tab can be thrown away and fetched again when it is needed.
+fn Tab.may_be_dropped(t: Tab, now: u64, after: u64) -> bool {
+    t.asleep && t.may_rest(now, after) && !t.private && t.rest.reloadable && !t.source.is_shown() && !t.url.starts_with(HOME) && norr.user.web_url(t.url) is .Some(_)
+}
+
+/// A frame by its number. 0 is the page itself.
+fn Tab.frame_place(t: Tab, id: u32) -> Option<u64> { t.frames.find_index { f => f.id == id } }

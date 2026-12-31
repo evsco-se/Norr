@@ -1,0 +1,318 @@
+/// Where every event goes.
+namespace app
+
+priv const KEY_ESCAPE: i64 = 0x1B
+
+/// Takes care of one event. The events that ask something are answered before this returns, since
+/// the engine waits for that.
+fn App.handle(mut a: App, e: Event) needs { Desk } {
+    if a.closing || a.tabs.is_empty() { return }
+    match e.kind {
+        SIZED => a.sized(e)
+        ASK_CAPTION => Win.answer(if a.hit(a.spot(e)) == .Caption { 1 } else { 0 })
+        POINTER => a.pointer(e)
+        WHEEL => { if e.page == 1 { a.menu_wheel(e.c) } else { a.wheel(e.a, e.c) } }
+        KEY => Win.answer(if a.key(e.a, e.b, e.c) { 1 } else { 0 })
+        TYPED => a.typed()
+        FIELD_FOCUS => a.field_focus(e.a != 0)
+        TICK => { if e.a == TICK_TIMER.to_i64() { a.tick() } else { a.redraw() } }
+        LATER => a.run_task()
+        ASK_CLOSE => a.ask_close()
+        ACTIVE => {
+            if e.a == 0 {
+                a.hide_menu()
+                if !a.panel.docked { a.hide_panel() }
+            }
+        }
+        MOVED => a.hide_menu()
+        ASK_DROP => {
+            let spot = a.spot(e)
+            let at = a.target_at(spot.x, spot.y)
+            a.mark_target(at)
+            Win.answer(if at is .Some(_) { 1 } else { 0 })
+        }
+        DROP_LEFT => a.mark_target(.None)
+        DROPPED => {
+            let spot = a.spot(e)
+            a.dropped(spot.x, spot.y, e.c, e.words())
+        }
+        IN_MENU => a.menu_pointer(e)
+        HANDED => a.handed(e.words())
+        PAINT => a.paint(e.page)
+        CHOSEN => a.chosen(e.a.to_u32(), e.b != 0, e.words())
+        ENGINE => a.engine_ready(e.a)
+        HELPER => a.filters_built(e.a == 0)
+        _ => {
+            if e.page != 0 && e.page == a.panel.page { return a.panel_event(e) }
+            if a.place_of(e.page) is .Some(i) { a.page_event(i, e) }
+        }
+    }
+}
+
+/// An event from the page of a tab.
+priv fn App.page_event(mut a: App, i: u64, e: Event) needs { Desk } {
+    match e.kind {
+        PAGE_READY => a.page_ready(i, e.a)
+        ASK_GO => Win.answer(if a.ask_go(i, e, e.words()) { 0 } else { 1 })
+        SOURCE => a.source_changed(i, e.a != 0, e.words())
+        HISTORY => a.history_changed(i, e.a != 0, e.b != 0)
+        TITLE => a.title_changed(i, e.words())
+        LOADED => a.loaded(i, e.a, e.b != 0, e.words())
+        ASK_WINDOW => Win.answer(if a.ask_window(i, e.a.to_u32(), e.words()) { 1 } else { 0 })
+        ASK_LOAD => Win.answer(a.ask_load(i, e))
+        CONTENT => a.content_begins(i, e.a)
+        DOCUMENT => a.document_read(i, e.a, e.words())
+        MESSAGE => a.page_says(i, e)
+        SOUND => a.sound_changed(i, e.a != 0)
+        FULL_SCREEN => { if i == a.active { a.post(.FullScreen(e.a != 0)) } }
+        FAILED => {
+            // Chromium recovers from everything except the loss of its main process.
+            if e.a == 0 {
+                a.save_session()
+                a.post(.Fatal("Webbmotorn avslutades oväntat. Starta Norr igen för att fortsätta."))
+            }
+        }
+        ASK_RIGHT => Win.answer(if a.refuses(i, e.a) { 1 } else { 0 })
+        ASK_SAVE => Win.answer(if a.ask_save(i, e.a.to_u32(), e.words(), e.more_words()) { 1 } else { 0 })
+        SAVING => a.saving(e)
+        ICON => { if e.a < 0 { a.want_icon(i) } else { a.icon_known(i, e.a, e.bytes()) } }
+        DONE => a.script_done(i, e.a.to_u32(), e.b != 0, e)
+        SHUT => a.post(.Close(e.page))
+        ASLEEP => a.slept(i, e.a.to_u32(), e.b != 0)
+        PAGE_FOCUS => {
+            a.hide_menu()
+            if !a.panel.docked { a.hide_panel() }
+        }
+        FRAME => a.frame_changed(i, e.a.to_u32(), e.b)
+        _ => {}
+    }
+}
+
+/// Whether the settings refuse a permission. The numbers are those of WebView2, which come in the
+/// same order as the settings.
+priv fn App.refuses(mut a: App, i: u64, kind: i64) -> bool needs { Desk } {
+    let names = norr.user.permissions()
+    if kind > 0 && kind <= names.len().to_i64() && a.settings.blocked_permissions.contains(names[(kind - 1).to_u64()]) { return true }
+    // A page that uses the camera or the microphone does not go to sleep.
+    if kind == 1 || kind == 2 { a.media_says(i, 0, "retain") }
+    false
+}
+
+/// A script or another request that Norr made is done.
+priv fn App.script_done(mut a: App, i: u64, tag: u32, well: bool, e: Event) needs { Desk } {
+    let number = tag >> 8
+    match tag & 0xFF {
+        TAG_VIDEO => a.video_filter_ready(i, well)
+        TAG_EARLY => { if well && e.words() == "true" { a.hid_early(i) } }
+        TAG_REST => a.rest_answered(i, number, well, e.words())
+        TAG_SCORE => a.video_scored(i, number, well, e.words())
+        TAG_PLAYER => { if !well { a.media_says(i, number, "failed") } }
+        TAG_BACK | TAG_FORWARD | TAG_BACK_FRONT | TAG_FORWARD_FRONT => a.steps_known(i, tag & 0xFF, well, e.words())
+        TAG_FORGET => a.forgotten(well)
+        TAG_RIGHTS => a.rights_known(well, e.words())
+        TAG_RIGHT_RESET => a.right_was_reset(well)
+        TAG_STEPS_RUN => a.job_done(i, number, well, e.words())
+        _ => {}
+    }
+}
+
+priv fn App.hit(a: App, at: Spot) -> Act {
+    if a.window.full_screen { return .None }
+    a.bar_hit(at.x, at.y) ?? a.layout.hit(at.x, at.y)
+}
+
+/// Where in the window something happened. Windows counts in pixels, and Norr in units that are
+/// as large on every screen.
+priv fn App.spot(a: App, e: Event) -> Spot { Spot { x: e.a.to_f32() / a.window.scale, y: e.b.to_f32() / a.window.scale } }
+
+priv fn App.sized(mut a: App, e: Event) needs { Desk } {
+    let was_minimized = a.window.minimized
+    a.window.minimized = e.c & 2 != 0
+    a.window.maximized = e.c & 1 != 0
+    if a.window.minimized && !a.panel.docked { a.hide_panel() }
+    if was_minimized != a.window.minimized { a.show_page(a.active, !a.window.minimized) }
+    if a.window.minimized { return }
+    a.measure_window()
+    a.window.follow = true
+    a.resize()
+}
+
+/// Asks Windows how large the window is and how large everything in it should be.
+fn App.measure_window(mut a: App) needs { Win } {
+    let (w, h, dpi, maximized) = (0i32, 0i32, 96u32, false)
+    Win.size(mut w, mut h, mut dpi, mut maximized)
+    a.window.w = w
+    a.window.h = h
+    a.window.scale = dpi.to_f32() / 96.0
+    a.window.maximized = maximized
+}
+
+priv fn App.hover(mut a: App, what: Act) needs { Win } {
+    if a.window.hover == what { return }
+    a.window.hover = what
+    a.redraw()
+}
+
+/// The mouse outside the page and the menu.
+priv fn App.pointer(mut a: App, e: Event) needs { Desk } {
+    let place = a.spot(e)
+    let at = a.hit(place)
+    let dragging = !(a.drag is .None)
+    match e.page {
+        MOVE => {
+            a.window.mouse = place
+            if !a.drag_to(place) { a.hover(at) }
+        }
+        LEAVE => { if !dragging { a.hover(.None) } }
+        DOWN => { if !dragging { a.pressed(e.c, at, place) } }
+        UP => a.released(e, at, place)
+        CANCEL => {
+            a.window.pressed = .None
+            let _ = a.end_drag(.None)
+        }
+        _ => {}
+    }
+}
+
+priv fn App.pressed(mut a: App, button: i64, at: Act, place: Spot) needs { Desk } {
+    if button != 0 && button != 2 { return }
+    if button == 0 { a.menu.closed_by = a.open_menu() }
+    a.hide_menu()
+    let keeps_panel = if button == 0 { at is .Star | .Shield | .Tabs | .Menu } else { !(at is .Back | .Forward | .Reload | .Home) }
+    if !a.panel.docked && !keeps_panel { a.hide_panel() }
+    a.window.pressed_at = place
+    a.window.pressed = .Some((button, at))
+}
+
+priv fn App.released(mut a: App, e: Event, at: Act, place: Spot) needs { Desk } {
+    let front = e.d != 0
+    match e.c {
+        1 => {
+            if !(a.drag is .None) { return }
+            a.hide_menu()
+            match at {
+                .Tab(i) | .CloseTab(i) => a.tab_menu(i, place.x)
+                .Bar(i) => a.bar_menu(.Some(i), place.x)
+                _ => { if a.layout.bar.holds(place.x, place.y) { a.bar_menu(.None, place.x) } }
+            }
+        }
+        3 => a.act(.Back)
+        4 => a.act(.Forward)
+        _ => {
+            let .Some((button, what)) = a.window.pressed else { return }
+            if button != e.c { return }
+            a.window.pressed = .None
+            if a.end_drag(.Some(place)) || at != what { return }
+            // A click on the button of an open menu only closes that menu.
+            let closed_by = a.menu.closed_by
+            a.menu.closed_by = .None
+            if closed_by == what && what != .None { return }
+            if button == 0 { a.act(what) } else { a.middle_click(what, front) }
+        }
+    }
+}
+
+/// Scrolls the tabs at the side.
+priv fn App.wheel(mut a: App, px: i64, turned: i64) needs { Win } {
+    let l = a.layout
+    if px.to_f32() / a.window.scale >= l.side || l.capacity >= a.tabs.len() { return }
+    let turns = a.window.wheel + turned
+    a.window.wheel = turns % 120
+    let steps = turns / 120 * 3
+    let last = (a.tabs.len() - l.capacity).to_i64()
+    let first = std.num.clamp(l.first.to_i64() - steps, 0, last).to_u64()
+    if first == l.first { return }
+    a.window.first = first
+    a.window.hover = .None
+    a.relayout()
+}
+
+/// A key. `place` is 0 for the window, 1 for the address field and 2 for a page.
+priv fn App.key(mut a: App, key: i64, mods: i64, place: i64) -> bool needs { Desk } {
+    if place == 2 {
+        let what = shortcut(key, mods, a.tabs.len(), a.active, a.layout.vertical)
+        if what == .None { return false }
+        a.post(.Do(what))
+        return true
+    }
+    // Backspace and Delete.
+    a.erased = key == 0x08 || key == 0x2E
+    if key == KEY_ESCAPE && !(a.drag is .None) {
+        a.window.pressed = .None
+        return a.end_drag(.None)
+    }
+    if a.menu.kind != .Closed && mods & 1 == 0 && a.menu_key(key, mods) { return true }
+    if key == KEY_ESCAPE && a.window.full_screen {
+        a.set_full_screen(false)
+        return true
+    }
+    let what = shortcut(key, mods, a.tabs.len(), a.active, a.layout.vertical)
+    if what == .None && mods == 1 { what = if key == 'F' { .Find } else if key == 'P' { .Print } else { .None } }
+    if what != .None {
+        a.hide_menu()
+        a.act(what)
+        return true
+    }
+    place == 1 && a.field_key(key, mods)
+}
+
+priv fn App.field_focus(mut a: App, on: bool) needs { Desk } {
+    a.window.writes = on
+    if on {
+        if !a.panel.docked { a.hide_panel() }
+        a.redraw()
+    } else {
+        if a.menu.kind == .Suggestions { a.hide_menu() }
+        a.sync(true)
+    }
+}
+
+/// Another Norr was started with an address, or with none.
+priv fn App.handed(mut a: App, text: str) needs { Desk } {
+    let url: Option<str> = if norr.user.web_url(text) is .Some(page) { .Some(page.text) } else { norr.user.local_file(text) }
+    let .Some(address) = url else { return Win.answer(0) }
+    Win.answer(1)
+    a.post(.Open { url: address, front: true, private: false })
+    Win.act(TO_FRONT)
+}
+
+/// A dialog has been answered.
+priv fn App.chosen(mut a: App, id: u32, yes: bool, path: str) needs { Desk } {
+    match id {
+        ASKS_TO_QUIT => { if yes { a.close_window() } }
+        PICKS_FOLDER => { if yes { a.folder_chosen(path) } }
+        PICKS_SCRIPT_FILE => a.script_file_chosen(if yes { path } else { "" })
+        SAYS_FAREWELL => a.close_window()
+        _ => { if id >= PICKS_DOWNLOAD { a.save_chosen(id - PICKS_DOWNLOAD, if yes { path } else { "" }) } }
+    }
+}
+
+/// The last message before Norr ends.
+const SAYS_FAREWELL: u32 = 4
+
+/// Does the first of the things that have been waiting.
+priv fn App.run_task(mut a: App) needs { Desk } {
+    let .Some(task) = a.tasks.try_remove(0) else { return }
+    match task {
+        .Do(what) => a.act(what)
+        .Open { url, front, private } => a.open(url, front, private)
+        .Adopt { url, window, front, private } => a.open_window(url, window, front, private)
+        .Go(id, url) => { if a.place_of(id) == .Some(a.active) { a.navigate(url) } }
+        .Close(id) => { if a.place_of(id) is .Some(i) { a.close_tab(i) } }
+        .PrivateFailed(id) => {
+            let .Some(i) = a.place_of(id) else { return }
+            if a.tabs.len() == 1 { a.open(HOME, true, false) }
+            a.close_tab(i)
+            a.notice("Kunde inte starta inkognito. Sidan öppnades inte. Uppdatera Microsoft Edge WebView2 Runtime och försök igen.")
+        }
+        .FullScreen(on) => a.set_full_screen(on)
+        .Notice(text) => Win.notice(0, a.tr(text), 0)
+        .Fatal(text) => Win.notice(SAYS_FAREWELL, a.tr(text), 1)
+        .SaveAs(number) => a.save_as(number)
+        .Message(id, trip, text) => {
+            if a.place_of(id) is .Some(i) && a.tabs[i].trip == trip && !a.tabs[i].private { a.own_page_says(i, text) }
+        }
+        .PanelMessage(text) => a.panel_says(text)
+        .HidePanel => a.hide_panel()
+    }
+}

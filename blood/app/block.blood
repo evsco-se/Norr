@@ -1,0 +1,214 @@
+/// The ad blocker at work: requests, what is hidden on pages, and YouTube.
+namespace app
+
+/// The filter file in use, and the scripts that go with it.
+linear struct Filter {
+    /// The file is only mapped, so that Windows can take back what is not used.
+    map: std.ReadMap
+    work: norr.filter.Work
+    /// The filter's name for each kind of request that WebView2 has.
+    kinds: Vec<u32>
+    /// Runs first in every page.
+    first_script: str
+    video_data: str
+    video_player: str
+    ad_scan: str
+}
+
+/// WebView2's kinds of request, in its order. Norr only blocks a document inside another page.
+priv const KINDS: [str; 15] = ["other", "subdocument", "stylesheet", "image", "media", "font", "script", "xmlhttprequest", "xmlhttprequest", "other", "other", "websocket", "other", "other", "ping"]
+
+const DOCUMENT_KIND: i64 = 1
+
+fn Filter.new(move map: std.ReadMap) -> Filter needs { Win } {
+    Filter {
+        map, work: norr.filter.Work.new(), kinds: [norr.filter.kind_of(k) for k in KINDS]
+        first_script: "$MIDDLE_SCRIPT${asset("activity.js")}"
+        video_data: asset("youtube-data.js"), video_player: asset("youtube-player.js"), ad_scan: asset("ad-scan.js")
+    }
+}
+
+/// Takes another filter file into use.
+fn App.change_filter(mut a: App, move map: std.ReadMap) {
+    let old = std.mem.replace(mut a.filter.map, map)
+    let _ = try old.close()
+    for t in mut a.tabs { t.forget_rules() }
+}
+
+/// What to do with something that a page wants to load.
+fn App.ask_load(mut a: App, i: u64, e: Event) -> i64 needs { Win, Web } {
+    let url = e.words()
+    let private = a.tabs[i].private
+    let whole_page = e.a == DOCUMENT_KIND && same_document(url, a.tabs[i].page)
+    if e.a == DOCUMENT_KIND {
+        if !private && a.needs_private(url) { return NOT_PRIVATE }
+        if whole_page { a.tabs[i].rest.reloadable = e.b != 0 }
+    }
+    if url.starts_with(HOME) {
+        if a.own_document(url, private) is .Some(html) {
+            Web.own_page(html)
+            return OWN_PAGE
+        }
+    }
+    if !whole_page && a.should_block(i, url, e.a) {
+        a.tabs[i].blocked += 1
+        if !private { a.settings.blocked += 1 }
+        if i == a.active { a.redraw_soon() }
+        return BLOCKED
+    }
+    if e.a == DOCUMENT_KIND && a.tabs[i].video.busy && has_video_filter(url) { HOLD } else { PASS }
+}
+
+priv fn App.should_block(mut a: App, i: u64, url: str, kind: i64) -> bool {
+    if a.tabs[i].protected is .None { a.tabs[i].protected = .Some(a.protects(a.tabs[i].private, a.tabs[i].page)) }
+    if a.tabs[i].protected != .Some(true) { return false }
+    let data = a.filter.map.view_of()
+    if a.tabs[i].asker is .None { a.tabs[i].asker = .Some(norr.filter.Page.open(data, a.tabs[i].page)) }
+    let .Some(page) = a.tabs[i].asker else { return false }
+    let place = if kind > 0 && kind < a.filter.kinds.len().to_i64() { kind.to_u64() } else { 0 }
+    norr.filter.should_block(data, page, url, a.filter.kinds[place], mut a.filter.work)
+}
+
+/// Puts the rules in the page before anything is shown.
+const EARLY_CSS: str = r"((url, css) => {
+    if (location.href !== url) return false;
+    const key = Symbol.for('norr.css');
+    if (document[key]) return false;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    Object.defineProperty(document, key, {value: sheet});
+    return true;
+})"
+
+/// Puts them back if the page took them away, or in place if it was too early before.
+priv const LATE_CSS: str = r"((url, css) => {
+    if (location.href !== url) return;
+    const sheet = document[Symbol.for('norr.css')];
+    if (sheet instanceof CSSStyleSheet) {
+        if (!document.adoptedStyleSheets.includes(sheet))
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        return;
+    }
+    if (!css) return;
+    const style = document.createElement('style');
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+})"
+
+/// Finds what to hide on the page of a tab. Answers false when that is nothing.
+fn App.find_hiding(mut a: App, i: u64) -> bool {
+    if a.tabs[i].hiding is .None {
+        let data = a.filter.map.view_of()
+        let style = norr.filter.PageStyle.open(data, a.tabs[i].page, mut a.filter.work)
+        let css = style.css(data)
+        a.tabs[i].hiding = .Some(Hiding { style, css })
+    }
+    !a.hiding_css(i).is_empty()
+}
+
+fn App.hiding_css(a: App, i: u64) -> str {
+    let .Some(h) = a.tabs[i].hiding else { return "" }
+    h.css.clone()
+}
+
+/// The rules were in place before the page of this trip was shown.
+fn App.hid_early(mut a: App, i: u64) {
+    a.tabs[i].hid_early = a.tabs[i].trip
+}
+
+/// Hides advertising boxes when the document has been read, and starts looking for the names that
+/// the page uses.
+fn App.hide_boxes(mut a: App, i: u64, url: str) needs { Web } {
+    let any = a.find_hiding(i)
+    let .Some(h) = a.tabs[i].hiding else { return }
+    let scan = h.style.scan_names
+    if !any && !scan { return }
+    let page = json_text(url)
+    let script = if a.tabs[i].hid_early == a.tabs[i].trip {
+        "$LATE_CSS($page);"
+    } else if any {
+        "$LATE_CSS($page, ${json_text(h.css)});"
+    } else {
+        ""
+    }
+    if scan { script = "$script(${a.filter.ad_scan})($page)" }
+    let _ = Web.run(a.tabs[i].id, 0, 0, script)
+}
+
+/// The page uses these names for its elements. Hides those that the filter lists point out.
+fn App.hide_names(mut a: App, i: u64, names: str) needs { Web } {
+    let .Some(page) = a.tabs[i].actual_url() else { return }
+    if names.len() > 200_000 || !is_web(page) || !a.protects(a.tabs[i].private, page) { return }
+    let list: Vec<str> = []
+    for name in names.split(" ") {
+        if list.len() == 4000 { break }
+        list.push(name.clone())
+    }
+    let _ = a.find_hiding(i)
+    let .Some(h) = a.tabs[i].hiding else { return }
+    let css = h.style.css_for(a.filter.map.view_of(), list)
+    if !css.is_empty() { let _ = Web.run(a.tabs[i].id, 0, 0, "window[Symbol.for('norr.hide')]?.(${json_text(css)})") }
+}
+
+priv const VIDEO_HOSTS: [str; 6] = ["www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"]
+
+/// Whether advertising is taken out of the videos on this site.
+fn has_video_filter(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let host = norr.user.host_of(url) ?? ""
+    VIDEO_HOSTS.any { h => h == host }
+}
+
+/// Puts the script for the current settings in place of the one before.
+fn App.install_video_filter(mut a: App, i: u64, reload: bool) needs { Web } {
+    if reload { a.tabs[i].video.reload = true }
+    if !a.tabs[i].ready { return }
+    if a.tabs[i].video.busy {
+        a.tabs[i].video.again = true
+        return
+    }
+    a.tabs[i].video.busy = true
+    let exceptions = if a.tabs[i].private { a.private_exceptions.clone() } else { a.settings.exceptions.clone() }
+    let sites: Vec<str> = [h.clone() for h in VIDEO_HOSTS if !exceptions.contains(h)]
+    let script = """
+        (() => {
+        if (window !== window.top || location.protocol !== 'https:' ||
+            !${std.json.encode<Vec<str>>(sites)}.includes(location.hostname)) return;
+        try { (${a.filter.video_data})(); } catch {}
+        try { (${a.filter.video_player})(); } catch {}
+        })();
+        """
+    if !Web.start_script(a.tabs[i].id, 1, TAG_VIDEO, script) { a.video_filter_ready(i, false) }
+}
+
+/// The script is in place, or could not be put there. The tab begins its first trip now if it has
+/// not done that already.
+fn App.video_filter_ready(mut a: App, i: u64, well: bool) needs { Web } {
+    a.tabs[i].video.installed = well
+    a.tabs[i].video.busy = false
+    if a.tabs[i].video.again {
+        a.tabs[i].video.again = false
+        return a.install_video_filter(i, false)
+    }
+    let reload = a.tabs[i].video.reload
+    a.tabs[i].video.reload = false
+    let id = a.tabs[i].id
+    Web.release(id)
+    if a.tabs[i].video.started {
+        if reload { let _ = Web.act(id, RELOAD) }
+        return
+    }
+    a.tabs[i].video.started = true
+    let window = a.tabs[i].window
+    a.tabs[i].window = 0
+    if window != 0 && Web.adopt(window, id) { return }
+    let url = a.tabs[i].url.clone()
+    a.go_first(i, url)
+}
+
+/// The first trip of a tab.
+priv fn App.go_first(mut a: App, i: u64, url: str) needs { Web } {
+    if url.starts_with("file:///") { a.tabs[i].file = url.clone() }
+    let _ = Web.go(a.tabs[i].id, url)
+}

@@ -1,0 +1,374 @@
+/// Menus, and the suggestions under the address field.
+namespace app
+
+@derive(Copy, Eq)
+enum MenuKind {
+    Closed
+    Menu
+    Suggestions
+}
+
+/// What a row in a menu does.
+enum Pick {
+    Nothing
+    Do(Act)
+    /// Opens an address: in this tab, or in a new one behind it.
+    Open(str)
+    OpenBehind(str)
+    /// An address from the suggestions.
+    Go(str)
+    Copy(str)
+    /// The bookmarks in a folder.
+    Folder(str)
+    OpenFolder(str)
+    EditBookmark(str)
+    DeleteBookmark(str)
+    ForTab(TabAct, u32)
+    LastSession
+}
+
+@derive(Copy, Eq)
+enum TabAct {
+    Reload
+    Duplicate
+    Pin
+    Mute
+    Close
+    CloseOthers
+    CloseRight
+}
+
+enum Row {
+    Line
+    /// How large the page is shown, in percent.
+    Zoom(i64)
+    Item { glyph: u32, icon: u32, text: str, detail: str, pick: Pick, on: bool }
+}
+
+struct Menu {
+    kind: MenuKind = .Closed
+    /// The button that it belongs to.
+    anchor: Act = .None
+    /// The button that closed it when it was pressed, so that it does not open the menu again.
+    closed_by: Act = .None
+    rows: Vec<Row> = []
+    hover: Option<u64> = .None
+    /// The button in the zoom row: 0 smaller, 1 reset, 2 larger.
+    zoom: Option<u64> = .None
+    scroll: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+priv const PAD: f32 = 6.0
+
+/// The zoom buttons: how far from the right edge, and how wide.
+priv const ZOOM_AT: [f32; 3] = [118.0, 72.0, 26.0]
+priv const ZOOM_HALF: [f32; 3] = [17.0, 26.0, 17.0]
+
+fn row(glyph: u32, text: str, detail: str, move pick: Pick) -> Row { Row.Item { glyph, icon: 0, text: text.clone(), detail: detail.clone(), pick, on: true } }
+
+/// A row that may be turned off.
+fn row_if(on: bool, glyph: u32, text: str, detail: str, move pick: Pick) -> Row { Row.Item { glyph, icon: 0, text: text.clone(), detail: detail.clone(), pick, on } }
+
+fn icon_row(icon: u32, glyph: u32, text: str, detail: str, move pick: Pick) -> Row { Row.Item { glyph, icon, text: text.clone(), detail: detail.clone(), pick, on: true } }
+
+fn Row.height(r: Row) -> f32 {
+    match r {
+        .Line => 9.0
+        .Zoom(_) => 36.0
+        .Item { .. } => 32.0
+    }
+}
+
+fn Row.is_usable(r: Row) -> bool {
+    match r {
+        .Line => false
+        .Zoom(_) => true
+        .Item { pick, on, .. } => on && !(pick is .Nothing)
+    }
+}
+
+priv fn Menu.length(m: Menu) -> f32 {
+    let sum = 2.0 * PAD
+    for r in m.rows { sum += r.height() }
+    sum
+}
+
+/// The usable row at `y`.
+fn Menu.row_at(m: Menu, y: f32) -> Option<u64> {
+    let top = PAD - m.scroll
+    for i in 0..m.rows.len() {
+        let next = top + m.rows[i].height()
+        if y >= top && y < next { return if m.rows[i].is_usable() { .Some(i) } else { .None } }
+        top = next
+    }
+    .None
+}
+
+/// The zoom button at `x` in the row `at`.
+fn Menu.zoom_at(m: Menu, at: Option<u64>, x: f32) -> Option<u64> {
+    if !(m.rows[at?] is .Zoom(_)) { return .None }
+    for z in 0..3 {
+        if std.f32.abs(x - (m.w - ZOOM_AT[z])) < ZOOM_HALF[z] { return .Some(z) }
+    }
+    .None
+}
+
+/// The next usable row after or before the chosen one.
+fn Menu.next_row(m: Menu, forward: bool) -> Option<u64> {
+    let n = m.rows.len()
+    if n == 0 { return .None }
+    let i = m.hover ?? if forward { n - 1 } else { 0 }
+    for _ in 0..n {
+        i = if forward { (i + 1) % n } else { (i + n - 1) % n }
+        if m.rows[i].is_usable() { return .Some(i) }
+    }
+    .None
+}
+
+/// Scrolls so that a row is seen.
+priv fn Menu.reveal(mut m: Menu, at: u64) {
+    let top = PAD
+    for i in 0..at { top += m.rows[i].height() }
+    let least = std.f32.max(top + m.rows[at].height() + PAD - m.h, 0.0)
+    m.scroll = std.f32.clamp(m.scroll, least, std.f32.max(top - PAD, least))
+}
+
+/// Where a menu is shown.
+@derive(Copy)
+struct MenuPlace {
+    x: f32
+    y: f32
+    /// The least width.
+    w: f32
+    /// `x` is the right edge.
+    from_right: bool = false
+}
+
+fn App.show_menu(mut a: App, kind: MenuKind, anchor: Act, move rows: Vec<Row>, at: MenuPlace) needs { Desk } {
+    if rows.is_empty() { return a.hide_menu() }
+    let w = at.w
+    if kind == .Menu {
+        for r in rows {
+            if r is .Item { text, detail, pick, .. } {
+                if pick is .Go(_) | .Folder(_) | .Open(_) | .OpenBehind(_) { continue }
+                let more: f32 = if detail.is_empty() { 0.0 } else { Win.measure(detail, PLAIN) + 10.0 }
+                w = std.f32.max(w, std.f32.min(std.f32.ceil(Win.measure(text, PLAIN) + more + 66.0), 520.0))
+            }
+        }
+        if !a.panel.docked { a.hide_panel() }
+        Win.act(FOCUS_WINDOW)
+    }
+    let closed_by = a.menu.closed_by
+    a.menu = Menu { kind, anchor, closed_by, rows }
+    let s = a.window.scale
+    let (pw, ph) = (pixels(w, s), pixels(a.menu.length(), s))
+    let x = pixels(if at.from_right { at.x - w } else { at.x }, s)
+    if !Win.menu(x, pixels(at.y, s), mut pw, mut ph, pixels(120.0, s)) { return a.hide_menu() }
+    a.menu.w = pw.to_f32() / s
+    a.menu.h = ph.to_f32() / s
+    Win.menu_redraw()
+    a.redraw()
+}
+
+fn App.hide_menu(mut a: App) needs { Win } {
+    if a.menu.kind == .Closed { return }
+    let closed_by = a.menu.closed_by
+    a.menu = Menu { closed_by }
+    Win.menu_hide()
+    a.redraw()
+}
+
+/// The menu button that is shown as pressed.
+fn App.open_menu(a: App) -> Act { if a.menu.kind == .Menu { a.menu.anchor } else { .None } }
+
+priv fn App.point_at(mut a: App, at: Option<u64>, zoom: Option<u64>) needs { Win } {
+    if a.menu.hover == at && a.menu.zoom == zoom { return }
+    a.menu.hover = at
+    a.menu.zoom = zoom
+    Win.menu_redraw()
+}
+
+/// The arrow keys. In the suggestions, the address field shows the chosen one.
+priv fn App.step_menu(mut a: App, forward: bool) needs { Win } {
+    let .Some(i) = a.menu.next_row(forward) else { return }
+    a.menu.reveal(i)
+    let zoom: Option<u64> = if a.menu.rows[i] is .Zoom(_) { .Some(2) } else { .None }
+    a.point_at(.Some(i), zoom)
+    Win.menu_redraw()
+    if a.menu.kind != .Suggestions { return }
+    if a.menu.rows[i] is .Item { pick: .Go(url), .. } {
+        a.set_address(norr.user.display(url))
+        Win.field_select(0x7FFFFFFF, 0x7FFFFFFF)
+    }
+}
+
+/// A key while a menu is open. Answers whether it was for the menu.
+fn App.menu_key(mut a: App, key: i64, mods: i64) -> bool needs { Desk } {
+    let menu = a.menu.kind == .Menu
+    match key {
+        0x28 => a.step_menu(true)
+        0x26 => a.step_menu(false)
+        0x09 if menu => a.step_menu(mods & 2 == 0)
+        0x25 | 0x27 if menu && a.menu.zoom is .Some(_) => {
+            let z = a.menu.zoom ?? 1
+            let next = if key == 0x27 { std.num.min(z + 1, 2) } else if z > 0 { z - 1 } else { 0 }
+            let row = a.menu.hover
+            a.point_at(row, .Some(next))
+        }
+        0x0D | 0x20 if menu || (key == 0x0D && a.menu.hover is .Some(_)) => {
+            let row = a.menu.hover
+            a.pick_row(row, true, mods & 4 != 0)
+        }
+        0x1B => {
+            a.hide_menu()
+            if menu {
+                let _ = Web.act(a.tabs[a.active].id, FOCUS_PAGE)
+            } else {
+                a.sync(true)
+                a.focus_address()
+            }
+        }
+        _ => {
+            if !menu { return false }
+            if a.menu.row_with_letter(key) is .Some(i) { a.point_at(.Some(i), .None) }
+        }
+    }
+    true
+}
+
+/// The next row whose text begins with a letter.
+priv fn Menu.row_with_letter(m: Menu, key: i64) -> Option<u64> {
+    if key < 0x20 || key > 0xFF { return .None }
+    let letter: Vec<u8> = []
+    let _ = letter.push_scalar(key.to_u32())
+    let start = norr.text.lower(letter.into_str_lossy())
+    let n = m.rows.len()
+    let from: u64 = if m.hover is .Some(i) { i + 1 } else { 0 }
+    for step in 0..n {
+        let i = (from + step) % n
+        if m.rows[i] is .Item { text, on, .. } {
+            if on && norr.text.lower(text).starts_with(start) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The mouse in the menu. `x`, `y` is in pixels.
+fn App.menu_pointer(mut a: App, e: Event) needs { Desk } {
+    let (x, y) = (e.a.to_f32() / a.window.scale, e.b.to_f32() / a.window.scale)
+    let at = a.menu.row_at(y)
+    let zoom = a.menu.zoom_at(at, x)
+    match e.page {
+        MOVE => a.point_at(at, zoom)
+        LEAVE => a.point_at(.None, .None)
+        UP => {
+            if e.c != 1 {
+                a.point_at(at, zoom)
+                return a.pick_row(at, e.c == 0, false)
+            }
+            // The right button on a bookmark opens the menu for it.
+            if !(a.menu.anchor is .Bar(_)) { return }
+            if a.menu.rows[at ?? return] is .Item { pick: .Open(url), .. } {
+                let url = url.clone()
+                a.hide_menu()
+                a.bookmark_menu(url)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn App.menu_wheel(mut a: App, turned: i64) needs { Win } {
+    let most = std.f32.max(a.menu.length() - a.menu.h, 0.0)
+    a.menu.scroll = std.f32.clamp(a.menu.scroll - turned.to_f32() / 120.0 * 64.0, 0.0, most)
+    Win.menu_redraw()
+}
+
+priv fn App.pick_row(mut a: App, at: Option<u64>, front: bool, new_tab: bool) needs { Desk } {
+    let .Some(i) = at else { return }
+    if i >= a.menu.rows.len() || !a.menu.rows[i].is_usable() { return }
+    if a.menu.rows[i] is .Zoom(_) {
+        let .Some(z) = a.menu.zoom else { return }
+        a.act(match z {
+            0 => .ZoomOut
+            1 => .ZoomReset
+            _ => .ZoomIn
+        })
+        a.menu.rows[i] = .Zoom(a.zoom_percent())
+        return Win.menu_redraw()
+    }
+    let .Item { pick, .. } = a.menu.rows[i].clone() else { return }
+    let anchor = a.menu.anchor
+    a.hide_menu()
+    a.picked(pick, front, new_tab, anchor)
+}
+
+fn App.zoom_percent(a: App) -> i64 needs { Web } { std.f64.round(Web.zoom(a.tabs[a.active].id, 0.0) * 100.0).to_i64() }
+
+priv fn App.picked(mut a: App, pick: Pick, front: bool, new_tab: bool, anchor: Act) needs { Desk } {
+    match pick {
+        .Nothing => {}
+        .Do(what) => a.act(what)
+        .Open(url) => if front { a.navigate(url) } else { a.open_beside(url, false) }
+        .OpenBehind(url) => a.open_beside(url, false)
+        .Go(url) => if front && !new_tab { a.navigate(url) } else { a.open_beside(url, front) }
+        .Copy(text) => { if !Win.copy(text) { a.notice("Det gick inte att kopiera adressen.") } }
+        .Folder(name) => {
+            let rows = a.bookmark_rows(a.in_folder(name))
+            let at = MenuPlace { x: a.layout.w - 8.0, y: a.layout.top - 2.0, w: 300.0, from_right: true }
+            a.show_menu(.Menu, anchor, rows, at)
+        }
+        .OpenFolder(name) => a.open_folder(name)
+        .EditBookmark(url) => {
+            if a.bookmarks.find(url) is .Some(i) { a.open(norr.user.page_url("bokmarken#redigera-$i"), true, false) }
+        }
+        .DeleteBookmark(url) => {
+            a.bookmarks.items.retain { b => b.url != url }
+            a.bookmarks_changed()
+        }
+        .ForTab(what, id) => { if a.place_of(id) is .Some(i) { a.tab_act(what, i) } }
+        .LastSession => {
+            let tabs = a.previous.clone()
+            a.previous = []
+            a.restore_tabs(tabs, 0)
+        }
+    }
+}
+
+fn App.draw_menu(a: App) needs { Win } {
+    let m = a.menu
+    let t = a.theme
+    let c = Canvas { x: 0.0, y: 0.0 }
+    let top = PAD - m.scroll
+    for i in 0..m.rows.len() {
+        let (h, from) = (m.rows[i].height(), top)
+        top += h
+        if from >= m.h { break }
+        if top <= 0.0 { continue }
+        let y = from + h / 2.0
+        let hover = m.hover == .Some(i)
+        match m.rows[i] {
+            .Line => c.fill(area(12.0, y - 0.5, m.w - 24.0, 1.0), 0.0, t.rule)
+            .Zoom(percent) => {
+                c.glyph(0xe71e, 24.0, y, 15, t.muted)
+                c.words(a.tr("Zoom"), area(44.0, y - 15.0, 120.0, 30.0), PLAIN, t.ink)
+                for z in 0..3 {
+                    let (x, half): (f32, f32) = (m.w - ZOOM_AT[z], if z == 1 { 26.0 } else { 15.0 })
+                    let box = area(x - half, y - 14.0, 2.0 * half, 28.0)
+                    if hover && m.zoom == .Some(z) { c.fill(box, 7.0, t.hover) }
+                    if z == 1 { c.words("$percent %", box, text_style(12, 400, CENTER), t.ink) } else { c.glyph(if z == 0 { 0xe738 } else { 0xe710 }, x, y, 12, t.ink) }
+                }
+            }
+            .Item { glyph, icon, text, detail, on, .. } => {
+                if hover { c.fill(area(5.0, y - 15.0, m.w - 10.0, 30.0), 7.0, t.hover) }
+                if icon != 0 { c.image(icon, 24.0, y, 1.0) } else { c.glyph(glyph, 24.0, y, 15, if !on { t.faint } else if hover { t.accent } else { t.muted }) }
+                let more: f32 = if detail.is_empty() { 0.0 } else { std.f32.min(Win.measure(detail, PLAIN) + 4.0, m.w * 0.42) }
+                c.words(text, area(44.0, y - 15.0, m.w - 62.0 - more, 30.0), PLAIN, if on { t.ink } else { t.faint })
+                c.words(detail, area(m.w - 14.0 - more, y - 15.0, more, 30.0), PLAIN, if on { t.muted } else { t.faint })
+            }
+        }
+    }
+    c.show(MENU, m.w, m.h, a.window.scale, t.surface)
+}

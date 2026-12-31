@@ -1,0 +1,145 @@
+/// Starts Norr.
+namespace app
+
+/// Everything that the window needs.
+layer Desk = { Win, Web, Dpapi, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv }
+
+/// Windows seals what the profile keeps about the user, so that only the same account can read it.
+layer Dpapi: norr.user.Seal needs { Win } {
+    fn seal(plain: [u8]) -> Vec<u8> fails { norr.user.SealFailed } { sealed(false, plain)? }
+    fn open(sealed_text: [u8]) -> Vec<u8> fails { norr.user.SealFailed } { sealed(true, sealed_text)? }
+}
+
+priv fn sealed(open: bool, text: [u8]) -> Vec<u8> needs { Win } fails { norr.user.SealFailed } {
+    let room: Vec<u8> = Vec.filled(text.len() + 512, 0)
+    loop {
+        let size = Win.seal(open, text, mut room)
+        if size < 0 { fail norr.user.SealFailed { code: (0 - size).to_i32() } }
+        if size.to_u64() <= room.len() {
+            room.truncate(size.to_u64())
+            return room
+        }
+        room = Vec.filled(size.to_u64(), 0)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { Desk } {
+        let args = std.os.args()
+        let profile = profile_folder()
+        if args.len() == 2 && args[0] == UPDATE_COMMAND { return update_command(profile, args[1]) }
+        if args.len() == 3 && args[0] == BUILD_COMMAND { return build_command(args[1], args[2]) }
+        run(profile, args)
+        Win.end()
+        0
+    }
+}
+
+/// Norr-Blood has a profile of its own, so that it never touches the one of the Rust version.
+priv fn profile_folder() -> str needs { std.sys.Env } {
+    if (try std.os.env("NORR_PROFILE")) is .Ok(path) && !path.is_empty() { return path }
+    std.path.join(std.os.env("LOCALAPPDATA") ?? ".", "Norr-Blood")
+}
+
+/// A number for the profile, so that two programs can tell whether they have the same one.
+priv fn profile_number(profile: str) -> u64 {
+    let lower = std.text.ascii_lower_str(profile)
+    let text: [u8] = lower
+    norr.filter.hash_more(0x6e6f7272, text, 0, text.len())
+}
+
+/// The page that an argument asks for.
+priv fn page_for(arg: str) -> Option<str> {
+    match arg {
+        "--bookmarks" => .Some(norr.user.page_url("bokmarken"))
+        "--history" => .Some(norr.user.page_url("historik"))
+        "--settings" => .Some(norr.user.page_url("installningar"))
+        _ => .None
+    }
+}
+
+priv const NO_PROFILE: str = "Norr kunde inte öppna sin profil. Den kan vara öppen i ett annat program, eller vara skadad. Inget har ändrats.\n\n"
+
+priv fn run(profile: str, args: [str]) needs { Desk } {
+    let private = args.any { arg => arg == "--incognito" }
+    let alone = private || args.any({ arg => arg == "--new-window" })
+    let start: Option<str> = .None
+    for arg in args {
+        if start is .Some(_) { break }
+        start = page_for(arg)
+        if start is .None && !arg.starts_with("--") { start = address_of(arg) }
+    }
+    let number = profile_number(profile)
+    if !private && Win.hand_over(number, start ?? HOME) { return }
+
+    if (try std.sys.Fs.make_dir_all(profile)) is .Err(_) { return Win.alert("Norr kunde inte skapa profilmappen $profile.") }
+    let store = norr.user.Store.open(profile) catch { e => return Win.alert("$NO_PROFILE$e") }
+    let read = try store.load()
+    let (settings, bookmarks) = match read {
+        .Ok(both) => both
+        .Err(e) => {
+            store.close()
+            return Win.alert("$NO_PROFILE$e")
+        }
+    }
+    let .Some((map, status)) = first_filter(profile) else {
+        store.close()
+        return Win.alert("Filterfilen filter.dat saknas bredvid programmet eller är skadad. Bygg eller installera Norr-Blood igen.")
+    }
+    let theme = Theme.of(settings)
+    let place = settings.window.clone() ?? []
+    let (x, y, w, h): (i32, i32, i32, i32) = if !alone && place.len() == 5 && place[2] >= 400 && place[3] >= 300 && Win.on_screen(place[0], place[1], place[2]) { (place[0], place[1], place[2], place[3]) } else { (0, 0, 0, 0) }
+    let opened = Win.open("Norr", x, y, w, h, !theme.light)
+    if opened < 0 {
+        store.close()
+        let _ = try map.close()
+        return Win.alert("Norr kunde inte öppna sitt fönster ($opened).")
+    }
+    Win.mark(number)
+    let a = App {
+        profile: profile.clone(), store, domains: norr.user.PrivateDomains.load(profile), history: [], closed: [], previous: []
+        words: Words.load(settings.language), theme, filter: Filter.new(map), updating: Updating { status }
+        layout: Layout.new(Room { w: 1280.0, h: 840.0 }), settings, bookmarks
+    }
+    a.begin(start, private, alone)
+    let e = Event { kind: 0, page: 0, a: 0, b: 0, c: 0, d: 0, text: 0, more: 0 }
+    while Win.wait(mut e) { a.handle(e) }
+    a.end()
+}
+
+/// Something that the user wrote after the program's name.
+priv fn address_of(arg: str) -> Option<str> needs { std.sys.Fs } {
+    if norr.user.web_url(norr.text.trim(arg)) is .Some(url) { return .Some(url.text) }
+    if norr.user.local_file(arg) is .Some(url) { return .Some(url) }
+    norr.user.resolve(arg, "")
+}
+
+priv fn App.begin(mut a: App, start: Option<str>, private: bool, alone: bool) needs { Desk } {
+    a.measure_window()
+    a.apply_theme()
+    a.load_icons()
+    match try a.store.history() {
+        .Ok(visits) => a.history = visits
+        // Nothing is written over a history that cannot be read.
+        .Err(_) => a.notice("Det gick inte att läsa historiken med det här Windows-kontot.")
+    }
+    if Web.engine(std.path.join(a.profile, "WebView2")) < 0 {
+        a.post(.Fatal("Kunde inte starta WebView2. Kontrollera installationen och profilmappen."))
+    }
+    if private { a.open(start ?? HOME, true, true) } else { a.start_session(start, alone) }
+    if a.domains.names is .None {
+        a.notice("Det gick inte att läsa domänlistan. Norr öppnar alla webbplatser i inkognito tills listan kan läsas igen.")
+    }
+    a.resize()
+    let maximized = !alone && a.settings.window is .Some(place) && place.len() == 5 && place[4] == 1
+    Win.show(maximized)
+    Win.timer(TICK_TIMER, 5000)
+}
+
+/// Lets go of the files, last of all.
+priv fn App.end(move a: App) needs { std.sys.Fs } {
+    let App { store, filter, .. } = a
+    store.close()
+    let Filter { map, .. } = filter
+    let _ = try map.close()
+}

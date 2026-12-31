@@ -1,0 +1,323 @@
+/// What the pages in the tabs tell and ask.
+namespace app
+
+/// Notes the middle button, which `new window` events do not tell about.
+priv const MIDDLE_SCRIPT: str = """
+if (window === window.top && !document[Symbol.for("norr.middle")]) {
+  document[Symbol.for("norr.middle")] = true;
+  addEventListener("auxclick", event => {
+    if (!event.isTrusted || event.button !== 1 || event.shiftKey) return;
+    const link = event.composedPath().find(node => node.matches?.("a[href],area[href]"));
+    if (typeof link?.href === "string")
+        window.chrome.webview.postMessage("norr:middle:" + link.href);
+  }, {capture: true, passive: true});
+}
+"""
+
+/// The tags of scripts, so that their answers find the way. A number may follow, 8 bits up.
+const TAG_VIDEO: u32 = 1
+const TAG_EARLY: u32 = 2
+const TAG_REST: u32 = 3
+const TAG_SCORE: u32 = 4
+const TAG_PLAYER: u32 = 5
+const TAG_BACK: u32 = 6
+const TAG_FORWARD: u32 = 7
+const TAG_BACK_FRONT: u32 = 8
+const TAG_FORWARD_FRONT: u32 = 9
+const TAG_FORGET: u32 = 10
+const TAG_RIGHTS: u32 = 11
+const TAG_RIGHT_RESET: u32 = 12
+const TAG_STEPS_RUN: u32 = 13
+
+fn json_text(text: str) -> str { std.json.encode<str>(text) }
+
+/// The engine has started, so the waiting tabs get their pages.
+fn App.engine_ready(mut a: App, result: i64) needs { Desk } {
+    if result < 0 { return a.post(.Fatal("Kunde inte starta WebView2. Kontrollera installationen och profilmappen.")) }
+    a.ready = true
+    for i in 0..a.tabs.len() { a.connect(i) }
+}
+
+/// The color scheme and the download folder belong to the engine's profile, which the tabs share.
+fn App.apply_profile(a: App, id: u32) needs { Web } {
+    let scheme = match a.settings.color_scheme {
+        "light" => 1
+        "dark" => 2
+        _ => 0
+    }
+    Web.profile(id, scheme, a.settings.download_dir)
+}
+
+/// The engine has made a page.
+fn App.page_ready(mut a: App, i: u64, result: i64) needs { Desk } {
+    if result < 0 { return a.page_failed(i) }
+    let id = a.tabs[i].id
+    a.tabs[i].ready = true
+    a.apply_profile(id)
+    if a.settings.default_zoom != 100 { let _ = Web.zoom(id, a.settings.default_zoom.to_f64() / 100.0) }
+    if a.tabs[i].muted { Web.mute(id, true) }
+    let _ = Web.start_script(id, 0, 0, a.filter.first_script)
+    a.show_page(i, i == a.active && !a.window.minimized)
+    a.install_video_filter(i, false)
+    let url = a.tabs[i].url.clone()
+    if !a.tabs[i].video.started && a.tabs[i].window == 0 && is_web(url) && !has_video_filter(url) {
+        // This page has no use for the script that is on its way in.
+        a.tabs[i].video.early = true
+        a.tabs[i].video.started = true
+        a.go(i, url)
+    }
+    if i == a.active && !a.tabs[i].is_home() && !Win.field_focused() { let _ = Web.act(id, FOCUS_PAGE) }
+}
+
+/// Whether a trip to an address may go on.
+fn App.ask_go(mut a: App, i: u64, e: Event, url: str) -> bool needs { Desk } {
+    if !a.tabs[i].allows(url) { return false }
+    let redirected = e.b != 0
+    if !a.tabs[i].private && a.needs_private(url) {
+        let shows_source = a.tabs[i].source.is_shown() && (a.tabs[i].trip == 0 || redirected)
+        let front = i == a.active
+        a.post(.Open { url: if shows_source { source_of(url) } else { url.clone() }, front, private: true })
+        return false
+    }
+    if a.tabs[i].trip != e.a {
+        a.tabs[i].trip = e.a
+        a.tabs[i].wake()
+        a.tabs[i].rest.reloadable = false
+        a.tabs[i].middle = .None
+        a.tabs[i].blocked = 0
+        if i == a.active { a.panel_leaves_page() }
+    }
+    a.tabs[i].loading = true
+    a.clear_icon(i)
+    a.tabs[i].set_page(url)
+    let shown = a.tabs[i].source.starts(url, redirected, e.c)
+    if a.tabs[i].url != shown { a.tabs[i].title = a.label(shown) }
+    a.tabs[i].url = shown
+    if i == a.active { a.sync(false) } else { a.redraw_soon() }
+    true
+}
+
+/// The page has another address. Answers whether that changes what is shown.
+priv fn App.moved_to(mut a: App, i: u64, url: str) -> bool {
+    if !a.tabs[i].allows(url) { return false }
+    a.tabs[i].set_page(url)
+    let shown = a.tabs[i].source.display(url)
+    if a.tabs[i].url == shown { return false }
+    a.tabs[i].url = shown
+    true
+}
+
+fn App.source_changed(mut a: App, i: u64, new_document: bool, url: str) needs { Desk } {
+    let before = a.tabs[i].page.clone()
+    let changed = a.moved_to(i, url)
+    // A page that goes to another address by itself, without a new document.
+    if !new_document && !a.tabs[i].loading && !same_document(before, a.tabs[i].page) { a.note_visit(i) }
+    if changed && i == a.active { a.sync(false) }
+}
+
+fn App.history_changed(mut a: App, i: u64, back: bool, forward: bool) needs { Win } {
+    if a.tabs[i].back == back && a.tabs[i].forward == forward { return }
+    a.tabs[i].back = back
+    a.tabs[i].forward = forward
+    if i == a.active { a.redraw_soon() }
+}
+
+fn App.title_changed(mut a: App, i: u64, text: str) needs { Win } {
+    if a.tabs[i].source.is_shown() { return }
+    let clean = norr.text.printable(text, 200)
+    let title = if norr.text.trim(clean).is_empty() { a.label(a.tabs[i].url) } else { clean }
+    if a.tabs[i].title == title { return }
+    a.tabs[i].title = title
+    if i == a.active { a.retitle() }
+    a.redraw_soon()
+}
+
+/// The document of a trip has begun, and nothing is shown of it yet.
+fn App.content_begins(mut a: App, i: u64, trip: i64) needs { Desk } {
+    a.tabs[i].main.reset()
+    if trip != a.tabs[i].trip { return }
+    let id = a.tabs[i].id
+    a.tabs[i].rest.refused = false
+    if a.tabs[i].video.early {
+        a.tabs[i].video.early = false
+        let _ = Web.run(id, 0, 0, a.filter.first_script)
+    }
+    let page = a.tabs[i].page.clone()
+    if page.starts_with(HOME) || !is_web(page) || a.tabs[i].source.is_shown() || !a.protects(a.tabs[i].private, page) { return }
+    if a.find_hiding(i) {
+        let css = json_text(a.hiding_css(i))
+        let _ = Web.run(id, 0, TAG_EARLY, "$EARLY_CSS(${json_text(page)}, $css)")
+    }
+}
+
+/// The document of a trip has been read.
+fn App.document_read(mut a: App, i: u64, trip: i64, url: str) needs { Desk } {
+    if trip != a.tabs[i].trip || url.starts_with(HOME) || !is_web(url) || a.tabs[i].source.is_shown() { return }
+    if a.settings.auto_accept_cookies && i == a.active && !a.window.minimized { a.answer_cookies(i, true) }
+    if a.protects(a.tabs[i].private, url) { a.hide_boxes(i, url) }
+}
+
+/// A trip is over.
+fn App.loaded(mut a: App, i: u64, trip: i64, well: bool, url: str) needs { Desk } {
+    if trip != a.tabs[i].trip { return }
+    let _ = a.moved_to(i, url)
+    a.tabs[i].loading = false
+    let (page, back) = (a.tabs[i].page.clone(), a.tabs[i].back)
+    if a.tabs[i].source.arrived(page, back) {
+        a.tabs[i].url = a.tabs[i].source.display(page)
+        a.tabs[i].title = a.label(a.tabs[i].url)
+    }
+    if a.tabs[i].source.mode == .Source { let _ = Web.run(a.tabs[i].id, 0, 0, SOURCE_THEME) }
+    if well { a.note_visit(i) } else { a.tabs[i].rest.reloadable = false }
+    if !a.tabs[i].has_icon { a.want_icon(i) }
+    if i == a.active {
+        a.panel_page_loaded()
+        a.sync(false)
+    } else {
+        a.save_memory_of(i)
+        a.redraw_soon()
+    }
+}
+
+/// The colors of a page's source.
+priv const SOURCE_THEME: str = r"
+(() => {
+    if (!document.querySelector('td.line-number')) return;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      :root { color-scheme: dark; background: #171821; color: #e5e4f2; accent-color: #c3acff }
+      body, table { font: 14px/1.5 Consolas, monospace }
+      .line-number, .line-gutter-backdrop, form { background: #252733; color: #bfbfce; border-color: #393b4a }
+      .line-content { padding-inline-start: 10px; color: #e5e4f2 }
+      .html-tag { color: #c3acff }
+      .html-attribute-name { color: #f7bb8d }
+      .html-attribute-value { color: #8fe1c4 }
+      .html-comment, .html-doctype { color: #bfbfce }
+      a { color: #87caff }
+    `);
+    document.adoptedStyleSheets = [sheet];
+})();
+"
+
+/// Adds the page to the history.
+fn App.note_visit(mut a: App, i: u64) needs { std.sys.Clock } {
+    if a.tabs[i].private { return }
+    let .Some(url) = a.tabs[i].actual_url() else { return }
+    if url == HOME || a.needs_private(url) { return }
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    if norr.user.Visit.new(url, a.tabs[i].title, now) is .Some(visit) {
+        norr.user.add_visit(mut a.history, visit.clone())
+        a.unsaved.history = true
+    }
+}
+
+/// A page wants to open a window. That becomes a tab.
+fn App.ask_window(mut a: App, i: u64, window: u32, url: str) -> bool needs { Desk } {
+    if !is_web(url) { return false }
+    let front = true
+    if a.tabs[i].middle is .Some((link, at)) {
+        if link == url && std.sys.Clock.now() - at < 1_000_000_000 { front = false }
+    }
+    a.tabs[i].middle = .None
+    let private = a.tabs[i].private
+    if url.starts_with(HOME) || (!private && a.needs_private(url)) {
+        a.post(.Open { url: url.clone(), front, private })
+        return false
+    }
+    a.post(.Adopt { url: url.clone(), window, front, private })
+    true
+}
+
+fn App.sound_changed(mut a: App, i: u64, on: bool) needs { Desk } {
+    a.tabs[i].audio = on
+    if on { a.tabs[i].wake() } else { a.save_memory_of(i) }
+    a.redraw()
+}
+
+/// A message from a page. Everything in it is untrusted: `from` says which address it is from.
+fn App.page_says(mut a: App, i: u64, e: Event) needs { Desk } {
+    let (id, trip) = (a.tabs[i].id, a.tabs[i].trip)
+    if e.a == 2 { return }
+    let from = e.more_words()
+    if e.b != 0 {
+        // Frames may only tell about their video and sound.
+        if e.a != 1 || e.text > 100 { return }
+        let text = e.words()
+        if text.starts_with("norr:media:") { a.media_says(i, e.b.to_u32(), text["norr:media:".len()..].clone()) }
+        return
+    }
+    let top = a.tabs[i].page.clone()
+    if a.tabs[i].is_own() {
+        if norr.user.page_name(from) is .Some(_) { a.post(.Message(id, trip, e.words())) }
+        return
+    }
+    let on_start_page = a.tabs[i].is_home() && from == HOME && top == HOME
+    if e.a == 0 {
+        if on_start_page && !a.tabs[i].private && !a.tabs[i].source.is_shown() { a.post(.Message(id, trip, e.words())) }
+        return
+    }
+    let text = e.words()
+    if text.starts_with("norr:names:") { return a.hide_names(i, text["norr:names:".len()..].clone()) }
+    if text.starts_with("norr:media:") { return a.media_says(i, 0, text["norr:media:".len()..].clone()) }
+    if i != a.active || a.tabs[i].source.is_shown() { return }
+    if text.starts_with("norr:middle:") {
+        let link = text["norr:middle:".len()..].clone()
+        if link.len() <= 16384 && is_web(link) { a.tabs[i].middle = .Some((link, std.sys.Clock.now())) }
+    } else if on_start_page {
+        if text.len() > 16384 { return }
+        if norr.user.resolve(text, a.settings.search_address()) is .Some(url) { a.post(.Go(id, url)) }
+    } else {
+        a.script_says(i, from, text)
+    }
+}
+
+/// Answers the questions about cookies on the page, or stops looking for them.
+fn App.answer_cookies(a: App, i: u64, on: bool) needs { Win, Web } {
+    let t = a.tabs[i]
+    if !t.ready || t.page == HOME || !is_web(t.page) || t.source.is_shown() { return }
+    let script = if on { "(${asset("cookies.js")})(${json_text(t.page)})" } else { "window.dispatchEvent(new Event('norr:stop-cookie-scan'))" }
+    let _ = Web.run(t.id, 0, 0, script)
+}
+
+/// Asks where back or forward leads, to open that in a new tab.
+fn App.ask_steps(mut a: App, i: u64, forward: bool, front: bool) needs { Win, Web } {
+    let tag = match (forward, front) {
+        (false, false) => TAG_BACK
+        (true, false) => TAG_FORWARD
+        (false, true) => TAG_BACK_FRONT
+        (true, true) => TAG_FORWARD_FRONT
+    }
+    if !Web.steps(a.tabs[i].id, tag) { a.notice(NO_STEPS) }
+}
+
+const NO_STEPS: str = "Det gick inte att läsa flikens historik."
+
+@derive(std.Json)
+priv struct Step { url: str }
+
+@derive(std.Json)
+priv struct Steps {
+    currentIndex: u64
+    entries: Vec<Step>
+}
+
+/// The engine's list of the pages that the tab has been to.
+fn App.steps_known(mut a: App, i: u64, tag: u32, well: bool, reply: str) needs { Win } {
+    if i != a.active { return }
+    if !well { return a.notice(NO_STEPS) }
+    let forward = tag == TAG_FORWARD || tag == TAG_FORWARD_FRONT
+    if step_address(reply, a.tabs[i].page, forward) is .Some((index, url)) {
+        let private = a.tabs[i].private
+        a.post(.Open { url: a.tabs[i].source.step_url(index, url), front: tag >= TAG_BACK_FRONT, private })
+    }
+}
+
+/// The step before or after the current one in the engine's list, if that is about `page`.
+fn step_address(reply: str, page: str, forward: bool) -> Option<(u64, str)> {
+    let .Ok(all) = try std.json.decode<Steps>(reply) else { return .None }
+    let now = all.currentIndex
+    if now >= all.entries.len() || all.entries[now].url != page || (!forward && now == 0) { return .None }
+    let index = if forward { now + 1 } else { now - 1 }
+    if index >= all.entries.len() { return .None }
+    .Some((index, norr.user.web_url(all.entries[index].url)?.text))
+}

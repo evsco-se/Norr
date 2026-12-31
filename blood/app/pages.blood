@@ -1,0 +1,359 @@
+/// What Norr's own pages ask for: settings, bookmarks, history, downloads and the start page.
+namespace app
+
+/// A message from one of the pages or from the start page.
+fn App.own_page_says(mut a: App, i: u64, text: str) needs { Desk } {
+    let to = a.tabs[i].id
+    let page = a.tabs[i].actual_url() ?? ""
+    if page == HOME { return a.start_page_says(to, text) }
+    let .Some(name) = norr.user.page_name(page) else { return }
+    let problem = try {
+        a.page_command(to, name, message(text)?)?
+        ""
+    } catch {
+        norr.user.Refused { text } => text
+        norr.script.Refused { text } => text
+    }
+    if !problem.is_empty() { a.say_error(to, problem) }
+}
+
+priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+    let cmd = text_in(m, "cmd")?
+    if page == "om" {
+        if cmd != "ready" { fail norr.user.Refused { text: BAD } }
+        return a.say_about(to)
+    }
+    match cmd {
+        "ready" => {
+            a.say_state(to, page)
+            a.say_settings(to)
+        }
+        "settingsGet" => a.say_settings(to)
+        "startupUseOpen" => {
+            a.settings.startup_pages = a.open_pages()?
+            a.settings.startup = "pages"
+            a.unsaved.settings = true
+            a.say_settings(to)
+        }
+        "settingsSet" => {
+            let key = text_in(m, "key")?
+            a.settings.set(key, value_in(m, "value")?)?
+            a.settings_changed(key)
+            a.say_settings(to)
+        }
+        "settingsReset" => {
+            a.settings.reset()
+            a.update_start_pages()
+            a.settings_changed("")
+            a.say_settings(to)
+        }
+        "shieldOff" => {
+            let host = text_in(m, "host")?
+            a.settings.exceptions.retain { e => e != host }
+            a.unsaved.settings = true
+            for t in mut a.tabs { t.forget_rules() }
+            a.say_settings(to)
+        }
+        "pickFolder" => {
+            a.asks_folder = to
+            Win.pick(PICKS_FOLDER, 2, a.settings.download_dir, "")
+        }
+        "filtersUpdate" => {
+            a.update_filters(true)
+            a.say_settings(to)
+        }
+        "clearData" => a.clear_data(to, m)?
+        "permissions" => a.ask_rights(to)?
+        "permissionReset" => {
+            let kind = number_in(m, "kind")?
+            if !Web.reset_right(to, kind.to_u32(), text_in(m, "origin")?, TAG_RIGHT_RESET) { fail norr.user.Refused { text: BAD } }
+        }
+        "downloads" => {
+            let list = a.downloads_message(m.str_or("op", "list") ?? "list", m.opt_u64("id") ?? .None)?
+            let _ = Web.post(to, list)
+        }
+        "import" => a.import_bookmarks(to, text_in(m, "from")?)?
+        "bookmarkFolder" => {
+            let (from, next) = (text_in(m, "from")?, norr.text.trim(text_in(m, "to")?))
+            if from.is_empty() || next.char_count() > 80 { fail norr.user.Refused { text: "Ange ett mappnamn på högst 80 tecken." } }
+            for b in mut a.bookmarks.items {
+                if b.folder == from { b.folder = next.clone() }
+            }
+            a.bookmarks_changed()
+            a.say_state(to, "update")
+        }
+        "open" => {
+            let .Some(url) = norr.user.web_url(text_in(m, "url")?) else { fail norr.user.Refused { text: BAD } }
+            a.open_beside(url.text, true)
+        }
+        "scripts" => a.act(.Scripts)
+        "bookmarkOpen" | "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" | "bookmarkIcons" | "historyList" | "historyRemove" | "historyClear" | "historyOpen" => a.panel_command(to, m)?
+        "privacyLock" | "privacyAdd" | "privacyRemove" | "privacyUnlock" | "scriptList" | "scriptDelete" => a.panel_command(to, m)?
+        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultReveal" | "vaultCancel" => a.panel_command(to, m)?
+        _ => fail norr.user.Refused { text: BAD }
+    }
+}
+
+/// A setting has another value, or all of them when `key` is empty.
+priv fn App.settings_changed(mut a: App, key: str) needs { Desk } {
+    let all = key.is_empty()
+    a.unsaved.settings = true
+    if all || key == "ui_theme" || key == "language" || key == "accent" { a.refresh_appearance() }
+    if all || key == "sidebar" { a.window.keep_wide = !all && a.settings.sidebar }
+    if all || key == "vertical_tabs" || key == "sidebar" || key == "bookmark_bar" { a.resize() }
+    if all || key == "search_engine" || key == "search_custom" { a.apply_theme() }
+    if all || key == "color_scheme" || key == "download_dir" {
+        if a.tabs.find_index({ t => t.ready && !t.private }) is .Some(i) { a.apply_profile(a.tabs[i].id) }
+    }
+    if (all || key == "sleep_tabs") && !a.settings.sleep_tabs { a.wake_all() }
+    if key == "filter_ublock" || key == "filter_swedish" || key == "filter_updates" { a.update_filters(false) }
+    a.redraw()
+}
+
+fn App.folder_chosen(mut a: App, path: str) needs { Desk } {
+    let text = json_text(path)
+    if (try a.settings.set("download_dir", std.json.Cursor.new(text))) is .Err(e) { return a.say_error(a.asks_folder, e.text) }
+    a.settings_changed("download_dir")
+    a.say_settings(a.asks_folder)
+}
+
+/// The addresses of the tabs that can be opened when Norr starts.
+priv fn App.open_pages(a: App) -> Vec<str> fails { norr.user.Refused } {
+    let pages: Vec<str> = []
+    for t in a.tabs {
+        if t.private || t.pinned || t.source.is_shown() || pages.len() == 20 { continue }
+        let .Ok(url) = try norr.user.start_address(t.url) else { continue }
+        if !a.domains.covers(url) && !pages.contains(url) { pages.push(url) }
+    }
+    if pages.is_empty() { fail norr.user.Refused { text: "Det finns inga vanliga webbflikar att lägga till i det här fönstret." } }
+    pages
+}
+
+@derive(std.Json)
+priv struct About {
+    event: str = "about"
+    version: str
+    engine: str
+    license: str
+    notices: str
+    cc: str
+    mpl: str
+}
+
+fn engine_version() -> str needs { Web } { read_text(64, { mut out => Web.version(mut out) }) }
+
+const VERSION: str = "0.8.1"
+
+priv fn App.say_about(a: App, to: u32) needs { Win, Web } {
+    let _ = Web.post(to, std.json.encode<About>(About {
+        version: "$VERSION-blood", engine: engine_version(), license: asset("LICENSE"), notices: asset("THIRD-PARTY.txt")
+        cc: asset("CC-BY-SA-3.0.txt"), mpl: asset("MPL-2.0.txt")
+    }))
+}
+
+@derive(std.Json)
+priv struct FilterView {
+    updated: u64
+    names: Vec<str>
+    error: Option<str>
+    busy: bool
+}
+
+@derive(std.Json)
+priv struct SettingsNews {
+    event: str = "settings"
+    values: std.json.Value
+    engines: Vec<Vec<str>>
+    browsers: Vec<str>
+    tint: str
+    version: str
+    engine: str
+    profile: str
+    filters: FilterView
+}
+
+fn App.say_settings(a: App, to: u32) needs { Web, std.sys.Fs, std.sys.Env } {
+    let values = "{"
+    for r in a.settings.rows() {
+        if r.0 == "start_page" || r.0 == "window" { continue }
+        if values.len() > 1 { values.push(",") }
+        values.push("${json_text(r.0)}:${r.1}")
+    }
+    values.push("}")
+    let status = a.updating.status
+    let _ = Web.post(to, std.json.encode<SettingsNews>(SettingsNews {
+        values: std.json.Value.parse(values) ?? .Null
+        engines: [[e.id.clone(), e.name.clone()] for e in norr.user.search_engines()]
+        browsers: [b.clone() for b in ["chrome", "brave", "edge"] if bookmark_file(b) is .Some(_)]
+        tint: color_text(a.theme.accent), version: VERSION, engine: engine_version(), profile: a.profile.clone()
+        filters: FilterView { updated: status.updated, names: status.names.clone(), error: status.error.clone(), busy: a.updating.busy }
+    }))
+}
+
+/// Tells the first of Norr's own pages that is open, after something in the background.
+fn App.refresh_settings_page(a: App) needs { Web, std.sys.Fs, std.sys.Env } {
+    for t in a.tabs {
+        if norr.user.page_name(t.actual_url() ?? "") is .Some(_) { return a.say_settings(t.id) }
+    }
+}
+
+/// The bookmarks of another browser: those of the profile that was used last.
+priv fn bookmark_file(browser: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let folder = match browser {
+        "chrome" => r"Google\Chrome"
+        "brave" => r"BraveSoftware\Brave-Browser"
+        "edge" => r"Microsoft\Edge"
+        _ => return .None
+    }
+    let .Ok(root) = try std.os.env("LOCALAPPDATA") else { return .None }
+    let best: Option<(str, i64)> = .None
+    for n in 0..10 {
+        let profile = if n == 0 { "Default" } else { "Profile $n" }
+        let path = "$root\\$folder\\User Data\\$profile\\Bookmarks"
+        let .Ok(what) = try std.sys.Fs.stat(path) else { continue }
+        if what.kind != .File { continue }
+        let newer = if best is .Some((_, time)) { what.modified.ns >= time } else { true }
+        if newer { best = .Some((path, what.modified.ns)) }
+    }
+    let (path, _) = best?
+    .Some(path)
+}
+
+@derive(std.Json)
+priv struct Imported {
+    event: str = "imported"
+    count: u64
+}
+
+/// The most that is read of another browser's bookmarks.
+priv const MAX_IMPORT: u64 = 64 << 20
+
+priv fn App.import_bookmarks(mut a: App, to: u32, from: str) needs { Desk } fails { norr.user.Refused } {
+    let .Some(file) = bookmark_file(from) else { fail norr.user.Refused { text: "Hittade inga bokmärken från den webbläsaren." } }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(file, MAX_IMPORT) else { fail norr.user.Refused { text: "Det gick inte att läsa bokmärkena." } }
+    let .Some(items) = norr.user.chromium_bookmarks(bytes.into_str_lossy()) else { fail norr.user.Refused { text: "Bokmärksfilen har ett okänt format." } }
+    let count = a.bookmarks.import(items)
+    a.bookmarks_changed()
+    a.say_state(to, "update")
+    let _ = Web.post(to, std.json.encode<Imported>(Imported { count }))
+}
+
+priv fn App.clear_data(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let kinds: u32 = 0
+    let walk = value_in(m, "kinds")?
+    loop {
+        let .Ok(next) = try walk.next_elem() else { fail norr.user.Refused { text: BAD } }
+        let .Some(kind) = next else { break }
+        kinds = kinds | (match kind.as_str() ?? "" {
+            "history" => 1
+            "cookies" => 2
+            "cache" => 4
+            _ => fail norr.user.Refused { text: BAD }
+        })
+    }
+    if kinds == 0 { fail norr.user.Refused { text: "Välj vad du vill rensa." } }
+    let hours = m.u64_or("hours", 0) ?? 0
+    let now = std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+    let from: f64 = if hours == 0 { 0.0 } else { std.f64.max(now - hours.to_f64() * 3600.0, 0.0) }
+    if kinds & 1 != 0 {
+        a.forget_history((from * 1000.0).to_u64())
+        a.previous = []
+        a.saved_session = norr.user.Session {}
+        let _ = try a.store.save_session(a.saved_session)
+    }
+    a.asks_clear = to
+    if !Web.forget(to, kinds, from, TAG_FORGET) {
+        a.asks_clear = 0
+        fail norr.user.Refused { text: "Det gick inte att rensa all webbläsardata." }
+    }
+}
+
+@derive(std.Json)
+priv struct Cleared {
+    event: str = "cleared"
+    ok: bool
+}
+
+fn App.forgotten(mut a: App, well: bool) needs { Web } {
+    if a.asks_clear != 0 { let _ = Web.post(a.asks_clear, std.json.encode<Cleared>(Cleared { ok: well })) }
+    a.asks_clear = 0
+}
+
+priv fn App.ask_rights(mut a: App, to: u32) needs { Web } fails { norr.user.Refused } {
+    a.asks_rights = to
+    if !Web.rights(to, TAG_RIGHTS) { fail norr.user.Refused { text: "Uppdatera Microsoft Edge WebView2 Runtime för att se behörigheter." } }
+}
+
+@derive(std.Json)
+priv struct Right {
+    origin: str
+    kind: i64
+    allowed: bool
+}
+
+@derive(std.Json)
+priv struct RightList {
+    event: str = "permissions"
+    entries: Vec<Right>
+}
+
+/// Each line is a kind, 1 when it is allowed, and the site.
+fn App.rights_known(a: App, well: bool, text: str) needs { Web } {
+    let entries: Vec<Right> = []
+    for line in text.split("\n") {
+        let parts: Vec<str> = [p.clone() for p in line.split(" ")]
+        if parts.len() == 3 { entries.push(Right { origin: parts[2].clone(), kind: std.num.parse_i64(parts[0]) ?? 0, allowed: parts[1] == "1" }) }
+    }
+    if well || entries.is_empty() { let _ = Web.post(a.asks_rights, std.json.encode<RightList>(RightList { entries })) }
+}
+
+fn App.right_was_reset(mut a: App, well: bool) needs { Web } {
+    let to = a.asks_rights
+    if !well { return a.say_error(to, BAD) }
+    if (try a.ask_rights(to)) is .Err(e) { a.say_error(to, e.text) }
+}
+
+// ── The start page ──
+
+@derive(std.Json)
+priv struct StartNews {
+    event: str
+    value: Option<norr.user.StartPage> = .None
+    url: Option<str> = .None
+    text: Option<str> = .None
+}
+
+priv fn App.start_page_says(mut a: App, to: u32, text: str) needs { Desk } {
+    let answer = try { a.start_command(to, text)? } catch { norr.user.Refused { text } => StartNews { event: "startError", text: .Some(text) } }
+    let _ = Web.post(to, std.json.encode<StartNews>(answer))
+}
+
+priv fn App.start_command(mut a: App, to: u32, text: str) -> StartNews needs { Desk } fails { norr.user.Refused } {
+    if (try std.json.Doc.parse(text)) is .Err(_) { fail norr.user.Refused { text: BAD } }
+    let m = std.json.Cursor.new(text)
+    match text_in(m, "cmd")? {
+        "startReady" => StartNews { event: "startUpdated", value: .Some(a.settings.start_page.clone()) }
+        "startValidate" => StartNews { event: "startValidated", url: .Some(norr.user.start_address(m.str_or("url", "") ?? "")?) }
+        "startSave" => {
+            let .Ok(page) = try value_in(m, "value")?.decode<norr.user.StartPage>() else { fail norr.user.Refused { text: "Kontrollera inställningarna." } }
+            page.check()?
+            let before = a.settings.start_page.clone()
+            a.settings.start_page = page.clone()
+            if (try a.store.save_settings(a.settings)) is .Err(_) {
+                a.settings.start_page = before
+                fail norr.user.Refused { text: "Kunde inte spara startsidan på datorn. Försök igen." }
+            }
+            a.update_start_pages()
+            StartNews { event: "startSaved" }
+        }
+        _ => fail norr.user.Refused { text: BAD }
+    }
+}
+
+/// Shows the new settings on every open start page.
+priv fn App.update_start_pages(a: App) needs { Web } {
+    let news = std.json.encode<StartNews>(StartNews { event: "startUpdated", value: .Some(a.settings.start_page.clone()) })
+    for t in a.tabs {
+        if !t.private && t.actual_url() == .Some(HOME) { let _ = Web.post(t.id, news) }
+    }
+}

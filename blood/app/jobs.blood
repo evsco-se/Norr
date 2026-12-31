@@ -1,0 +1,275 @@
+/// Scripts at work on the current page: steps that Norr carries out, code of the user's own in a
+/// worker, and picking an element.
+namespace app
+
+struct Scripts {
+    /// Whether steps are carried out or an element is being picked.
+    running: bool = false
+    job: Option<Job> = .None
+    code: Option<Code> = .None
+    /// A file that a script wants to save, while the user chooses where.
+    file: Option<ScriptFile> = .None
+}
+
+priv struct Job {
+    tab: u32
+    trip: i64
+    site: str
+    token: str
+    pick: bool
+    started: u64
+}
+
+/// Code that runs in a worker in the panel. It reaches the page only through calls that Norr checks.
+priv struct Code {
+    run: u64
+    tab: u32
+    trip: i64
+    site: str
+    token: str
+    /// The calls that wait for an answer from the page. The number of each is in its tag.
+    calls: Vec<u64> = []
+}
+
+priv struct ScriptFile {
+    run: u64
+    id: u64
+    text: str
+}
+
+priv const CHANGED: str = "Sidan eller skriptet har ändrats. Kör skriptet igen."
+/// A script may take 30 seconds. After that the page has stopped answering.
+priv const PATIENCE: u64 = 35 * SECOND
+/// Which kind of answer it is, in the number of a tag.
+priv const MAX_CALLS: u64 = 0xFFFFFF
+
+fn App.is_picking(a: App) -> bool { a.scripts.job is .Some(job) && job.pick }
+
+priv fn templates() -> norr.script.Templates needs { Win } {
+    norr.script.Templates {
+        tools: asset("script-tools.js"), elements: asset("script-elements.js"), page: asset("code-page.js")
+        overlay: asset("code-overlay-state.js"), run: asset("run-steps.js"), pick: asset("picker.js")
+    }
+}
+
+/// A secret that tells the answers from Norr's own code from what the page may send.
+priv fn new_token() -> str needs { std.sys.Random } fails { norr.user.Refused } {
+    let .Ok(bytes) = try std.sys.Random.bytes(24) else { fail norr.user.Refused { text: "Det gick inte att starta skriptet." } }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// The page that a script is to run on. It must be loaded and be the one in the address field.
+priv fn App.target(a: App) -> str fails { norr.user.Refused } {
+    let t = a.tabs[a.active]
+    if !t.loading && t.actual_url() is .Some(url) && url == t.url { return url }
+    fail norr.user.Refused { text: NOT_READY }
+}
+
+fn App.script_command(mut a: App, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+    match cmd {
+        "scriptPick" => {
+            let kind = text_in(m, "kind")?
+            let (url, token) = a.begin_job()?
+            let js = templates().pick_element(url, token, kind, a.tr(norr.script.pick_prompt(kind)))?
+            a.start_job(url, token, js, true)?
+        }
+        "scriptRun" => {
+            let recipe = recipe_in(m)?
+            let (url, token) = a.begin_job()?
+            let js = templates().run_steps(url, recipe, token)?
+            a.start_job(url, token, js, false)?
+        }
+        "scriptCancel" => a.stop_job("Avbrutet.")
+        "codeStart" => a.start_code(m)?
+        "codePage" => a.call_page(m)?
+        "codeEnd" => {
+            let run = m.opt_u64("run") ?? .None
+            if a.scripts.code is .Some(c) && run == .Some(c.run) { a.end_code(m.bool_or("clear", true) ?? true) }
+        }
+        _ => a.save_file(m)?
+    }
+}
+
+priv fn App.begin_job(a: App) -> (str, str) needs { std.sys.Random } fails { norr.user.Refused } {
+    if a.scripts.job is .Some(_) || a.scripts.code is .Some(_) { fail norr.user.Refused { text: "Ett skript körs redan." } }
+    let url = a.target()?
+    if norr.script.origin(url) is .None { fail norr.user.Refused { text: "Öppna en webbplats först." } }
+    (url, new_token()?)
+}
+
+priv fn App.start_job(mut a: App, url: str, token: str, js: str, pick: bool) needs { Desk } fails { norr.user.Refused } {
+    let t = a.tabs[a.active]
+    let (tab, trip) = (t.id, t.trip)
+    if !Web.run(tab, 0, 0, js) { fail norr.user.Refused { text: NOT_READY } }
+    a.scripts.job = .Some(Job { tab, trip, site: norr.script.origin(url) ?? "", token: token.clone(), pick, started: std.sys.Clock.now() })
+    a.scripts.running = true
+    if pick && !a.panel.docked {
+        // The user has to see the page to pick something on it.
+        a.panel.shown = false
+        let _ = Web.place(a.panel.page, 0, 0, 0, 0, 0)
+        let _ = Web.act(tab, FOCUS_PAGE)
+        a.redraw()
+    }
+}
+
+@derive(std.Json)
+priv struct JobNews {
+    event: str = "scriptResult"
+    pick: bool
+    ok: bool
+    text: str
+    by: Option<str>
+}
+
+priv fn App.finish_job(mut a: App, pick: bool, ok: bool, text: str, by: Option<str>) needs { Desk } {
+    a.scripts.job = .None
+    a.scripts.running = false
+    if pick { a.reveal_panel() }
+    a.tell_panel(std.json.encode<JobNews>(JobNews { pick, ok, text: if ok { text.clone() } else { a.tr(text) }, by: by.clone() }))
+}
+
+/// Stops what is going on, without a word to the panel.
+fn App.cancel_job(mut a: App) needs { Web } {
+    let .Some(job) = a.scripts.job.clone() else { return }
+    a.scripts.job = .None
+    a.scripts.running = false
+    if a.place_of(job.tab) is .Some(i) && a.tabs[i].trip == job.trip { let _ = Web.run(job.tab, 0, 0, norr.script.CANCEL) }
+}
+
+/// Stops what is going on and tells why.
+fn App.stop_job(mut a: App, why: str) needs { Desk } {
+    if a.scripts.job is .None { return }
+    let pick = a.is_picking()
+    a.cancel_job()
+    a.finish_job(pick, false, why, .None)
+}
+
+fn App.scripts_tick(mut a: App) needs { Desk } {
+    if a.scripts.job is .Some(job) && std.sys.Clock.now() - job.started > PATIENCE { a.stop_job("Tiden gick ut.") }
+}
+
+@derive(std.Json)
+priv struct JobReply {
+    norr: str = ""
+    ok: bool = false
+    text: str
+    by: Option<str> = .None
+}
+
+/// The page sent a text. It is the answer to a job only when it has the secret of that job.
+fn App.script_says(mut a: App, i: u64, from: str, text: str) needs { Desk } {
+    let .Some(job) = a.scripts.job.clone() else { return }
+    if text.len() > 8192 { return }
+    let .Ok(reply) = try std.json.decode<JobReply>(text) else { return }
+    let t = a.tabs[i]
+    let same_page = t.id == job.tab && i == a.active && t.trip == job.trip
+    let same_site = norr.script.origin(from) == .Some(job.site.clone()) && norr.script.origin(t.actual_url() ?? "") == .Some(job.site.clone())
+    if !same_page || !same_site || reply.norr != job.token || reply.text.char_count() > 512 { return }
+    let by: Option<str> = .None
+    if job.pick && reply.by is .Some(kind) && norr.script.is_pick(kind, reply.text) { by = .Some(kind.clone()) }
+    if job.pick && reply.ok && by is .None { return a.finish_job(true, false, "Väljaren är ogiltig. Prova ett annat element.", .None) }
+    a.finish_job(job.pick, reply.ok, reply.text, by)
+}
+
+/// Whether the code still belongs to the page that is shown.
+priv fn App.code_is_valid(a: App, run: u64) -> bool {
+    let .Some(c) = a.scripts.code else { return false }
+    let t = a.tabs[a.active]
+    let .Ok(url) = try a.target() else { return false }
+    a.panel.docked && c.run == run && c.tab == t.id && c.trip == t.trip && norr.script.origin(url) == .Some(c.site.clone())
+}
+
+@derive(std.Json)
+priv struct CodeReady {
+    event: str = "codeReady"
+    run: u64
+}
+
+priv fn App.start_code(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+    let run = number_in(m, "run")?
+    if !a.panel.docked || a.scripts.job is .Some(_) || a.scripts.code is .Some(_) {
+        fail norr.user.Refused { text: "Öppna kodredigeraren och avsluta pågående skript först." }
+    }
+    let recipe = recipe_in(m)?
+    recipe.check()?
+    if recipe.code is .None { fail norr.user.Refused { text: BAD } }
+    let url = a.target()?
+    if norr.script.origin(url) != .Some(recipe.origin.clone()) { fail norr.user.Refused { text: norr.script.WRONG_SITE } }
+    let t = a.tabs[a.active]
+    a.scripts.code = .Some(Code { run, tab: t.id, trip: t.trip, site: recipe.origin, token: new_token()? })
+    a.tell_panel(std.json.encode<CodeReady>(CodeReady { run }))
+}
+
+@derive(std.Json)
+priv struct CodeReply {
+    event: str = "codeReply"
+    run: u64
+    id: u64
+    ok: bool
+    value: std.json.Value = .Null
+    error: Option<str> = .None
+}
+
+priv fn App.refuse_call(a: App, run: u64, id: u64, why: str) needs { Web } {
+    a.tell_panel(std.json.encode<CodeReply>(CodeReply { run, id, ok: false, error: .Some(why.clone()) }))
+}
+
+/// The code wants to do something on the page.
+priv fn App.call_page(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let (run, id) = (number_in(m, "run")?, number_in(m, "id")?)
+    if !a.code_is_valid(run) { return a.refuse_call(run, id, CHANGED) }
+    let op = text_in(m, "op")?
+    let .Some(code) = a.scripts.code.clone() else { return }
+    let args: std.json.Value = if (try value_in(m, "args")?.decode<std.json.Value>()) is .Ok(v) { v.clone() } else { .Null }
+    match try templates().call_page(code.site, code.token, op, args) {
+        .Err(e) => a.refuse_call(run, id, e.text)
+        .Ok(js) => {
+            let number = code.calls.len()
+            if number == MAX_CALLS || !Web.run(code.tab, 0, TAG_STEPS_RUN | number.to_u32() << 8, js) { return a.refuse_call(run, id, NOT_READY) }
+            code.calls.push(id)
+            a.scripts.code = .Some(code)
+        }
+    }
+}
+
+/// The page has answered a call.
+fn App.job_done(mut a: App, i: u64, number: u32, well: bool, reply: str) needs { Desk } {
+    let .Some(code) = a.scripts.code else { return }
+    if a.tabs[i].id != code.tab || number.to_u64() >= code.calls.len() || !a.code_is_valid(code.run) { return }
+    let (run, id) = (code.run, code.calls[number.to_u64()])
+    if !well { return a.refuse_call(run, id, "Sidan gav inget giltigt svar.") }
+    match try norr.script.page_value(reply) {
+        .Ok(value) => a.tell_panel(std.json.encode<CodeReply>(CodeReply { run, id, ok: true, value }))
+        .Err(e) => a.refuse_call(run, id, e.text)
+    }
+}
+
+/// The code has ended. `clear` takes away what it has put on the page.
+fn App.end_code(mut a: App, clear: bool) needs { Desk } {
+    let .Some(code) = a.scripts.code.clone() else { return }
+    let valid = a.code_is_valid(code.run)
+    a.scripts.code = .None
+    a.scripts.file = .None
+    if !clear || !valid { return }
+    if (try templates().call_page(code.site, code.token, "remove", std.json.Value.parse("[]") ?? .Null)) is .Ok(js) { let _ = Web.run(code.tab, 0, 0, js) }
+}
+
+/// The code wants to save a text. The user chooses where.
+priv fn App.save_file(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let (run, id, name, text) = (number_in(m, "run")?, number_in(m, "id")?, text_in(m, "name")?, text_in(m, "text")?)
+    let known = a.scripts.code is .Some(c) && c.run == run
+    if !a.panel.docked || !known || a.scripts.file is .Some(_) { fail norr.user.Refused { text: BAD } }
+    a.scripts.file = .Some(ScriptFile { run, id, text })
+    Win.pick(PICKS_SCRIPT_FILE, 0, norr.script.file_name(name), "")
+}
+
+fn App.script_file_chosen(mut a: App, path: str) needs { Desk } {
+    let .Some(file) = a.scripts.file.clone() else { return }
+    a.scripts.file = .None
+    if path.is_empty() { return a.refuse_call(file.run, file.id, a.tr("Filen sparades inte.")) }
+    // The user may have written another ending, but it still has to be a file with data.
+    let cut = path.rfind("\\") ?? 0
+    let target = "${path[..cut]}\\${norr.script.file_name(path[cut + 1..].clone())}"
+    if (try std.sys.Fs.write(target, std.bytes.of_str(file.text))) is .Err(_) { return a.refuse_call(file.run, file.id, a.tr("Det gick inte att spara filen.")) }
+    a.tell_panel(std.json.encode<CodeReply>(CodeReply { run: file.run, id: file.id, ok: true, value: std.json.Value.parse(json_text(target)) ?? .Null }))
+}

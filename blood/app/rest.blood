@@ -1,0 +1,245 @@
+/// Hidden tabs that go to sleep, and video.
+namespace app
+
+const SECOND: u64 = 1_000_000_000
+
+fn Tab.wake(mut t: Tab) needs { Web } {
+    if t.waiting { return }
+    let resume = t.asleep || t.rest.pending
+    if !resume && !t.rest.low_memory { return }
+    if t.rest.low_memory { t.rest.low_memory = !Web.low_memory(t.id, false) }
+    if resume { Web.wake(t.id) }
+    t.asleep = false
+}
+
+fn App.wake_all(mut a: App) needs { Web } {
+    for t in mut a.tabs { t.wake() }
+}
+
+/// Asks the engine to use less memory for a tab that is hidden and quiet.
+fn App.save_memory_of(mut a: App, i: u64) needs { Web, std.sys.Clock } {
+    if a.settings.sleep_tabs && a.tabs[i].ready && !a.tabs[i].rest.low_memory && a.tabs[i].may_rest(std.sys.Clock.now(), 0) {
+        a.tabs[i].rest.low_memory = Web.low_memory(a.tabs[i].id, true)
+    }
+}
+
+/// Puts tabs to sleep when they have been hidden long enough. Those that have slept even longer
+/// are taken away and fetched again when the user returns, if the settings say so.
+fn App.rest_tabs(mut a: App) needs { Desk } {
+    if a.tabs.len() <= 1 || a.drag is .Tab(_) || !a.settings.sleep_tabs { return }
+    let now = std.sys.Clock.now()
+    let (after, drop_after) = (a.settings.sleep_after.to_u64(), a.settings.discard_after.to_u64() * 60)
+    let changed = false
+    for i in 0..a.tabs.len() {
+        if i == a.active || !a.tabs[i].may_rest(now, after) { continue }
+        if !a.tabs[i].asleep {
+            a.put_to_sleep(i)
+        } else if drop_after != 0 && a.tabs[i].may_be_dropped(now, drop_after) && !a.downloads.any_active() && !a.scripts.running && !a.needs_private(a.tabs[i].url) {
+            if Web.sleeping(a.tabs[i].id) {
+                a.drop_page(i)
+                changed = true
+            } else {
+                a.tabs[i].wake()
+            }
+        }
+    }
+    if changed { a.redraw() }
+}
+
+/// Keeps the tab but not its page.
+priv fn App.drop_page(mut a: App, i: u64) needs { Win, Web } {
+    let old = a.tabs[i].id
+    let id = a.new_id()
+    let saved = norr.user.SavedTab { url: a.tabs[i].url.clone(), title: a.tabs[i].title.clone(), pinned: a.tabs[i].pinned }
+    let t = Tab.waiting(id, saved, saved.title)
+    t.muted = a.tabs[i].muted
+    t.has_icon = a.tabs[i].has_icon
+    a.icons.move_tab(old, id)
+    a.tabs[i] = t
+    Web.close(old)
+}
+
+/// A page from the web is asked first whether it has something that would be lost, like a form
+/// that is half filled in. Each frame answers with how many frames it has itself.
+priv fn App.put_to_sleep(mut a: App, i: u64) needs { Desk } {
+    if a.tabs[i].url.starts_with(HOME) || a.tabs[i].source.is_shown() { return a.suspend(i) }
+    let id = a.tabs[i].id
+    let asked: Vec<(u32, u64)> = [(0, a.tabs[i].main.document)]
+    for f in a.tabs[i].frames { asked.push((f.id, f.document)) }
+    a.tabs[i].rest.question = a.tabs[i].rest.question + 1 & 0xFFFFFF
+    let tag = TAG_REST | a.tabs[i].rest.question << 8
+    a.tabs[i].rest.waits_for = asked.len()
+    a.tabs[i].rest.children = 0
+    a.tabs[i].rest.asked = asked.clone()
+    for (frame, _) in asked {
+        if !Web.run(id, frame, tag, "document[Symbol.for('norr.safeToSleep')]?.()") { return a.refuse_rest(i) }
+    }
+}
+
+priv fn App.refuse_rest(mut a: App, i: u64) needs { Web } {
+    a.tabs[i].rest.waits_for = 0
+    a.tabs[i].rest.refused = true
+    a.tabs[i].wake()
+}
+
+/// A frame has answered. When all have, and none is new or has changed, the page may sleep.
+fn App.rest_answered(mut a: App, i: u64, question: u32, well: bool, reply: str) needs { Desk } {
+    if a.tabs[i].rest.waits_for == 0 || a.tabs[i].rest.question != question { return }
+    let answer: Option<u64> = try std.num.parse_u64(reply)
+    let .Some(children) = answer else { return a.refuse_rest(i) }
+    if !well || children > 100_000 { return a.refuse_rest(i) }
+    a.tabs[i].rest.children += children
+    a.tabs[i].rest.waits_for -= 1
+    if a.tabs[i].rest.waits_for > 0 { return }
+    let now: Vec<(u32, u64)> = [(0, a.tabs[i].main.document)]
+    for f in a.tabs[i].frames { now.push((f.id, f.document)) }
+    if a.tabs[i].rest.children + 1 != now.len() || a.tabs[i].rest.asked != now { return a.refuse_rest(i) }
+    a.suspend(i)
+}
+
+priv fn App.suspend(mut a: App, i: u64) needs { Web, std.sys.Clock } {
+    if i == a.active || !a.tabs[i].may_rest(std.sys.Clock.now(), a.settings.sleep_after.to_u64()) { return }
+    a.tabs[i].rest.pending = Web.sleep(a.tabs[i].id, a.tabs[i].trip.to_u32())
+    if !a.tabs[i].rest.pending { a.tabs[i].rest.refused = true }
+}
+
+/// The engine has put a page to sleep, or refused.
+fn App.slept(mut a: App, i: u64, trip: u32, well: bool) needs { Desk } {
+    if !a.tabs[i].rest.pending { return }
+    a.tabs[i].rest.pending = false
+    let same = a.tabs[i].trip.to_u32() == trip
+    if !well {
+        if same { a.tabs[i].rest.refused = true }
+        return
+    }
+    a.tabs[i].asleep = true
+    if same && i != a.active && a.settings.sleep_tabs && a.tabs[i].may_rest(std.sys.Clock.now(), 0) {
+        a.save_memory_of(i)
+    } else {
+        a.tabs[i].wake()
+    }
+    a.redraw_soon()
+}
+
+/// A page has a new frame, or lost one, or a frame has another document.
+fn App.frame_changed(mut a: App, i: u64, id: u32, news: i64) needs { Web } {
+    match news {
+        0 => {
+            if a.tabs[i].rest.pending || a.tabs[i].asleep {
+                a.tabs[i].rest.refused = true
+                a.tabs[i].wake()
+            }
+            // A frame that cannot be followed makes the count wrong, so the page stays awake.
+            if id != 0 { a.tabs[i].frames.push(Frame { id }) }
+        }
+        1 => a.tabs[i].frames.retain { f => f.id != id }
+        _ => { if a.tabs[i].frame_place(id) is .Some(n) { a.tabs[i].frames[n].reset() } }
+    }
+}
+
+priv const MISSING: str = "Hittade ingen video som är redo att spelas. Starta videon och försök igen."
+priv const NO_FLOATING: str = "Det går inte att visa den här videon i bild-i-bild."
+
+/// What a page or one of its frames says about its video and sound. 0 is the page itself.
+fn App.media_says(mut a: App, i: u64, frame: u32, status: str) needs { Desk } {
+    let f = if frame == 0 {
+        a.tabs[i].main.clone()
+    } else {
+        let .Some(n) = a.tabs[i].frame_place(frame) else { return }
+        a.tabs[i].frames[n].clone()
+    }
+    let asked = f.asked_at is .Some(at) && std.sys.Clock.now() - at < 60 * SECOND
+    let (wake, quiet) = (false, false)
+    match status {
+        "retain" => {
+            f.keeps = true
+            wake = true
+        }
+        "playing" => {
+            f.playing = true
+            wake = true
+        }
+        "paused" => {
+            f.playing = false
+            quiet = true
+        }
+        "pip" if asked => {
+            f.floating = true
+            wake = true
+        }
+        "inline" => f.floating = false
+        "done" | "failed" | "missing" => {
+            f.asked_at = .None
+            if asked && status != "done" && i == a.active { a.notice(if status == "missing" { MISSING } else { NO_FLOATING }) }
+        }
+        _ => {}
+    }
+    if frame == 0 {
+        a.tabs[i].main = f
+    } else if a.tabs[i].frame_place(frame) is .Some(n) {
+        a.tabs[i].frames[n] = f
+    }
+    if wake { a.tabs[i].wake() }
+    if quiet { a.save_memory_of(i) }
+}
+
+/// Looks for the video to show in a window of its own. Every frame gives its best video a score.
+struct VideoSearch {
+    tab: u32 = 0
+    trip: i64 = 0
+    /// Tells this search from the ones before it.
+    number: u32 = 0
+    /// The frames that were asked. 0 is the page itself.
+    frames: Vec<u32> = []
+    waits_for: u64 = 0
+    best: f64 = 0.0
+    frame: u32 = 0
+}
+
+priv fn video_script(probe: bool, label: str) -> str needs { Win } {
+    if probe { "(${asset("media.js")})('pip',true)" } else { "(${asset("media.js")})('pip',false,null,${json_text(label)})" }
+}
+
+fn App.find_video(mut a: App) needs { Desk } {
+    let i = a.active
+    let id = a.tabs[i].id
+    let _ = Web.act(id, FOCUS_PAGE)
+    if a.tabs[i].source.is_shown() || !a.tabs[i].ready { return a.notice(MISSING) }
+    let number = a.video_search.number + 1 & 0xFF
+    let frames: Vec<u32> = [0]
+    for f in a.tabs[i].frames { frames.push(f.id) }
+    a.video_search = VideoSearch { tab: id, trip: a.tabs[i].trip, number, frames: frames.clone(), waits_for: frames.len() }
+    if frames.len() == 1 { return a.float_video(i, 0) }
+    let script = video_script(true, "")
+    for n in 0..frames.len() {
+        let which = n.to_u32() | number << 16
+        if !Web.run(id, frames[n], TAG_SCORE | which << 8, script) { a.video_scored(i, which, false, "") }
+    }
+}
+
+/// `which` is the place of the frame in the search, and 16 bits up the number of the search.
+fn App.video_scored(mut a: App, i: u64, which: u32, well: bool, reply: str) needs { Desk } {
+    let place = (which & 0xFFFF).to_u64()
+    if a.video_search.number != which >> 16 || a.video_search.waits_for == 0 || place >= a.video_search.frames.len() { return }
+    a.video_search.waits_for -= 1
+    let score = if well { std.num.parse_f64(reply) ?? 0.0 } else { 0.0 }
+    if score > a.video_search.best {
+        a.video_search.best = score
+        a.video_search.frame = a.video_search.frames[place]
+    }
+    if a.video_search.waits_for > 0 || i != a.active || a.tabs[i].trip != a.video_search.trip { return }
+    if a.video_search.best <= 0.0 { return a.notice(MISSING) }
+    let frame = a.video_search.frame
+    a.float_video(i, frame)
+}
+
+priv fn App.float_video(mut a: App, i: u64, frame: u32) needs { Desk } {
+    let now: Option<u64> = .Some(std.sys.Clock.now())
+    if frame == 0 {
+        a.tabs[i].main.asked_at = now
+    } else if a.tabs[i].frame_place(frame) is .Some(n) {
+        a.tabs[i].frames[n].asked_at = now
+    }
+    let script = video_script(false, a.tr("Öppna bild-i-bild"))
+    if !Web.run(a.tabs[i].id, frame, TAG_PLAYER | frame << 8, script) { a.media_says(i, frame, "failed") }
+}
