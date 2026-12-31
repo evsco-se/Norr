@@ -1,0 +1,61 @@
+/// Words are how rules are found: each rule is filed under one word that every address it matches
+/// must contain, and a request only looks at the rules under its own words.
+namespace norr.filter
+
+/// adblock-rust keeps 256 words for each text and saves one place. A longer address is judged by
+/// its first 255 words, which matters for the answer.
+const MAX_WORDS: u64 = 255
+
+@inline(always)
+priv fn is_word_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) }
+
+/// Adds the key of every word in `text[from..to]`: a run of letters and digits, at least two bytes
+/// long and not next to a `*`. `cut_first` and `cut_last` leave out a word that touches the edge of
+/// the text, for patterns that may continue there in the address. A word that is the whole text only
+/// counts as the last one, as in adblock-rust.
+pub fn add_words(text: [u8], from: u64, to: u64, cut_first: bool, cut_last: bool, mut out: Vec<u32>) {
+    let at = from
+    let before: u8 = 0
+    while at < to {
+        let start = at
+        let c = text[at]
+        while at < to && is_word_byte(text[at]) { at += 1 }
+        if at < to && text[at] >= 128 { at = word_end(text, at, to) }
+        if at == start {
+            before = c
+            at += if c < 128 { 1 } else { char_at(text, at, to).len }
+            continue
+        }
+        if at - start < 2 || before == '*' { continue }
+        if at == to {
+            if cut_last { continue }
+        } else if text[at] == '*' || (start == from && cut_first) {
+            continue
+        }
+        if out.len() >= MAX_WORDS { return }
+        out.push(hash(text, start, at))
+    }
+}
+
+/// Continues a word past letters outside ASCII.
+@cold
+priv fn word_end(text: [u8], from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to {
+        if text[at] < 128 {
+            if !is_word_byte(text[at]) { return at }
+            at += 1
+        } else {
+            let d = char_at(text, at, to)
+            if !std.text.is_alphanumeric(d.c) { return at }
+            at += d.len
+        }
+    }
+    at
+}
+
+/// The character at `at`. Bytes that are not UTF-8 count as one character each, U+FFFD.
+priv fn char_at(text: [u8], at: u64, to: u64) -> std.text.Decoded {
+    let d = std.bytes.decode_utf8_at(text, at) ?? std.text.Decoded { c: std.text.Char(0xFFFD), len: 1 }
+    if at + d.len <= to { d } else { std.text.Decoded { c: std.text.Char(0xFFFD), len: 1 } }
+}

@@ -1,0 +1,133 @@
+/// Compares an address with a pattern that has wildcards. `*` stands for anything and `^` for one
+/// separator: any byte that is not a letter, digit or one of `_ - . %`. A `^` last in the pattern
+/// also accepts the end of the address.
+///
+/// adblock-rust turns such patterns into regular expressions. This gives the same answers without
+/// building anything, including two oddities of that translation: `*` stops at a line break, and in
+/// `^^` in the middle of a pattern the second sign can never match.
+namespace norr.filter
+
+@inline(always)
+priv fn is_separator(c: u8) -> bool { !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '.' && c != '%' }
+
+/// Looks for `p` in `text[from..]`. `left` and `right` tie it to the start and the end.
+pub fn glob_matches(p: [u8], text: [u8], from: u64, left: bool, right: bool) -> bool {
+    let end = text.len()
+    let stars: u64 = 0
+    let part: u64 = 0
+    let at = from
+    loop {
+        let stop = p.find_byte(part, p.len(), '*')
+        let last = stop == p.len()
+        let found = if last && right {
+            find_last_part(p, part, text, at, left && part == 0)
+        } else if left && part == 0 {
+            match_part(p, 0, stop, text, at)
+        } else {
+            find_part(p, part, stop, text, at)
+        }
+        let .Some(next) = found else { return false }
+        if last { break }
+        stars += 1
+        at = next
+        part = stop + 1
+    }
+    stars == 0 || text.find_byte(from, end, '\n') == end || glob_matches_exactly(p, text, from, left, right)
+}
+
+/// Matches `p[from..to]`, which has no `*`, at `at`. Answers where the match ends.
+@inline
+priv fn match_part(p: [u8], from: u64, to: u64, text: [u8], at: u64) -> Option<u64> {
+    let i = from
+    let t = at
+    let after_separator = false
+    while i < to {
+        let c = p[i]
+        if c == '^' {
+            if i + 1 == p.len() {
+                if t == text.len() { return .Some(t) }
+            } else if after_separator {
+                return .None
+            }
+            if t >= text.len() || !is_separator(text[t]) { return .None }
+            after_separator = !after_separator
+        } else {
+            if t >= text.len() || text[t] != c { return .None }
+            after_separator = false
+        }
+        i += 1
+        t += 1
+    }
+    .Some(t)
+}
+
+/// The first match of `p[from..to]` at or after `at`.
+priv fn find_part(p: [u8], from: u64, to: u64, text: [u8], at: u64) -> Option<u64> {
+    let end = text.len()
+    let literal = p.find_byte(from, to, '^')
+    let t = at
+    loop {
+        if literal > from {
+            t = text.find(t, end, p[from..literal])
+            if t == end { return .None }
+        }
+        let found = match_part(p, from, to, text, t)
+        if found is .Some(_) { return found }
+        if t >= end { return .None }
+        t += 1
+    }
+}
+
+/// The last part when the pattern is tied to the end of the text: it can only start in one place,
+/// or two when it ends with `^`.
+priv fn find_last_part(p: [u8], from: u64, text: [u8], at: u64, fixed: bool) -> Option<u64> {
+    let end = text.len()
+    let len = p.len() - from
+    let ends_open = len > 0 && p[p.len() - 1] == '^'
+    if end - at + (if ends_open { 1 } else { 0 }) < len { return .None }
+    if end - at >= len {
+        let start = end - len
+        if (!fixed || start == at) && match_part(p, from, p.len(), text, start) == .Some(end) { return .Some(end) }
+    }
+    if ends_open {
+        let start = end + 1 - len
+        if (!fixed || start == at) && match_part(p, from, p.len(), text, start) == .Some(end) { return .Some(end) }
+    }
+    .None
+}
+
+/// The same question answered the slow way, by following every possible position through the
+/// pattern. It is right for all texts and is what the tests compare the quick way with.
+pub fn glob_matches_exactly(p: [u8], text: [u8], from: u64, left: bool, right: bool) -> bool {
+    let end = text.len()
+    let open: Vec<bool> = Vec.filled(end + 1, false)
+    for i in from..=end { open[i] = !left || i == from }
+    let after_separator = false
+    for k in 0..p.len() {
+        let c = p[k]
+        if c == '*' {
+            for i in from + 1..=end {
+                if open[i - 1] && text[i - 1] != '\n' { open[i] = true }
+            }
+            after_separator = false
+            continue
+        }
+        let last = k + 1 == p.len()
+        let impossible = c == '^' && after_separator && !last
+        let at_end = c == '^' && last && open[end]
+        for i in 0..end - from {
+            let t = end - i
+            let b = text[t - 1]
+            let fits = if c == '^' { is_separator(b) } else { b == c }
+            open[t] = open[t - 1] && fits && !impossible
+        }
+        open[from] = false
+        if at_end { open[end] = true }
+        after_separator = c == '^' && !after_separator
+    }
+    if right { return open[end] }
+    for i in from..=end {
+        if open[i] { return true }
+    }
+    false
+}

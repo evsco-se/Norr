@@ -1,0 +1,9 @@
+# byggfiler
+target/
+Cargo.lock.old
+__pycache__/
+*.pdb
+*.obj
+# mätningarnas arbetsfiler: program, profiler, nedladdat
+bench/arbete/
+bench/radata/prov/

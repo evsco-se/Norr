@@ -1,0 +1,44 @@
+/// The one hash the filter file is built on. The file stores hashes, so changing anything here
+/// means a new `FORMAT` in layout.blood. It is fast, not collision-proof: every table that uses it
+/// compares the full text as well, and the builder refuses tables with long probe runs.
+namespace norr.filter
+
+const HASH_STEP: u64 = 0x9E3779B97F4A7C15
+const HASH_LEN: u64 = 0xD6E8FEB86659FD93
+
+@inline(always)
+priv fn mix(x: u64) -> u64 {
+    let y = x.wrapping_mul(HASH_STEP)
+    y ^ (y >> 32)
+}
+
+/// Hashes `d[from..to]` on top of `start`, eight bytes at a time.
+pub fn hash_more(start: u64, d: [u8], from: u64, to: u64) -> u64 {
+    let n = to - from
+    let h = start ^ n.wrapping_mul(HASH_LEN)
+    if n >= 8 {
+        let at = from
+        while at + 8 <= to {
+            h = mix(h ^ std.bytes.load_u64_le(d, at))
+            at += 8
+        }
+        if at < to { h = mix(h ^ std.bytes.load_u64_le(d, to - 8)) }
+        h
+    } else if n >= 4 {
+        let low = std.bytes.load_u32_le(d, from).to_u64()
+        let high = std.bytes.load_u32_le(d, to - 4).to_u64()
+        mix(h ^ low ^ (high << 32))
+    } else if n > 0 {
+        let first = d[from].to_u64()
+        let middle = d[from + n / 2].to_u64()
+        let last = d[to - 1].to_u64()
+        mix(h ^ first ^ (middle << 8) ^ (last << 16))
+    } else {
+        mix(h)
+    }
+}
+
+/// The 32-bit key of `d[from..to]`.
+pub fn hash(d: [u8], from: u64, to: u64) -> u32 {
+    (hash_more(0, d, from, to) >> 32).to_u32()
+}

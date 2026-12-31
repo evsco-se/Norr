@@ -1,0 +1,526 @@
+/// Turns filter lists into the filter file described in layout.blood.
+namespace norr.filter
+
+/// The lists do not fit in a filter file.
+pub struct TooLarge {}
+
+/// Slots beside each other that a lookup may have to pass. Honest lists stay far below this; a list
+/// made to be slow gets a larger table or is refused.
+const MAX_PROBES: u64 = 128
+
+/// The rule as it is written to the file.
+@derive(Copy)
+struct Row {
+    mask: u32
+    pattern: u32
+    pattern_len: u32
+    host: u32
+    host_len: u32
+    lists: u32
+}
+
+/// The rules of one kind and the keys they are filed under.
+struct Index {
+    rows: Vec<Row>
+    /// What `$badfilter` compares, for each row.
+    ids: Vec<u64>
+    /// Key and row, packed so that they sort by key and then by order in the lists.
+    entries: Vec<u64>
+    /// Rows without a word.
+    always: Vec<u32>
+    /// The same, for rules that adblock-rust joins into one regular expression per mask: the row and
+    /// that mask.
+    joined: Vec<(u32, u32)>
+    by_target: bool
+}
+
+priv fn Index.new() -> Index { Index { rows: [], ids: [], entries: [], always: [], joined: [], by_target: false } }
+
+pub struct Builder {
+    out: std.bytes.Bytes
+    /// Texts already in the file, and where. The lists come from the network, so the keys are
+    /// hashed with a secret.
+    texts: std.SecureMap<Vec<u8>, u32>
+    /// Every domain in `domain=` and `to=`. The place in the map is its number.
+    domains: std.SecureMap<Vec<u8>, u32>
+    block: Index
+    allow: Index
+    plain_pages: Index
+    block_words: WordUse
+    important_words: WordUse
+    allow_words: WordUse
+    plain_words: WordUse
+    bad: std.SecureMap<u64, ()>
+    rule: Rule
+    words: Vec<u32>
+    scratch: std.bytes.Bytes
+    hiding: HideBuilder
+}
+
+/// A builder that takes over the suffix table from `base`, an existing filter file. `key` protects
+/// the build from lists made to cause collisions.
+pub fn Builder.new(key: std.crypto.SipKey, base: [u8]) -> Builder {
+    let out = std.bytes.Bytes.with_capacity(6_000_000)
+    out.push_bytes(base[..place(base, AT_SUFFIX_END)])
+    for i in AT_SUFFIX_END + 4..HEADER { out.set(i, 0) }
+    Builder {
+        out,
+        texts: std.SecureMap.with_key_and_capacity(key, 65536),
+        domains: std.SecureMap.with_key_and_capacity(key, 16384),
+        block: Index.new(),
+        allow: Index.new(),
+        plain_pages: Index.new(),
+        block_words: WordUse.new(key),
+        important_words: WordUse.new(key),
+        allow_words: WordUse.new(key),
+        plain_words: WordUse.new(key),
+        bad: std.SecureMap.with_key(key),
+        rule: Rule.new(),
+        words: [],
+        scratch: std.bytes.Bytes.new(),
+        hiding: HideBuilder.new(key),
+    }
+}
+
+/// Adds every line of a filter list. Lines that are not rules, or rules this blocker does not
+/// support, are skipped, as in every other blocker.
+pub fn Builder.add_list(mut b: Builder, list: str) {
+    let text: [u8] = list
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_byte(at, text.len(), '\n')
+        let (from, to) = norr.text.trim_range(text, at, end)
+        b.add_line(text[from..to])
+        at = end + 1
+    }
+}
+
+priv fn Builder.add_line(mut b: Builder, line: [u8]) {
+    match line_kind(line) {
+        .Network => {
+            if (try read_rule(b.out, line, mut b.rule)) is .Ok(_) { b.add_rule(line) }
+        }
+        .Hiding(sharp) => b.hiding.add(line, sharp, mut b.out)
+        .Nothing => {}
+    }
+}
+
+enum LineKind {
+    Network
+    /// An element rule, with the position of its first `#`.
+    Hiding(u64)
+    Nothing
+}
+
+priv fn line_kind(line: [u8]) -> LineKind {
+    let text = line
+    let n = text.len()
+    if n < 2 || text[0] == '!' || (text[0] == '#' && std.bytes.is_space(text[1])) || text.starts_with(b"[Adblock") { return .Nothing }
+    if text[0] == '|' || text.starts_with(b"@@|") { return .Network }
+    let sharp = text.find_byte(0, n, '#')
+    if sharp < n {
+        let from = sharp + 1
+        let near = std.num.min(from + 4, n)
+        if text.find_byte(from, near, '#') < near { return .Hiding(sharp) }
+    }
+    if text.find(0, n, b"$$") < n { return .Nothing }
+    .Network
+}
+
+/// Stores `b.rule`, which was read from `line`.
+priv fn Builder.add_rule(mut b: Builder, line: [u8]) {
+    let id = rule_id(b.rule, line, mut b.scratch)
+    if b.rule.features & BAD_FILTER != 0 {
+        b.bad.insert(id, ())
+        return
+    }
+    let f = b.rule.features
+    // Norr never asks for content policies or rewritten addresses.
+    if f & (CSP | REMOVE_PARAM) != 0 { return }
+    if f & GENERIC_HIDE != 0 {
+        file_rule(line, id, mut b.rule, mut b.plain_pages, mut b.plain_words, mut b.out, mut b.texts, mut b.domains, mut b.words)
+    } else if b.rule.mask & EXCEPTION != 0 {
+        file_rule(line, id, mut b.rule, mut b.allow, mut b.allow_words, mut b.out, mut b.texts, mut b.domains, mut b.words)
+    } else if b.rule.mask & IMPORTANT != 0 {
+        file_rule(line, id, mut b.rule, mut b.block, mut b.important_words, mut b.out, mut b.texts, mut b.domains, mut b.words)
+    } else if f & REDIRECT == 0 || f & REDIRECT_BLOCKS != 0 {
+        file_rule(line, id, mut b.rule, mut b.block, mut b.block_words, mut b.out, mut b.texts, mut b.domains, mut b.words)
+    }
+}
+
+/// Everything that makes two rules the same rule, in 64 bits.
+priv fn rule_id(r: Rule, line: [u8], mut tmp: std.bytes.Bytes) -> u64 {
+    tmp.clear()
+    tmp.push_u32_le(r.mask)
+    tmp.push_u32_le(r.features & ~BAD_FILTER)
+    let text = line
+    if r.modifier is .Some(m) {
+        tmp.push_u32_le(m.len)
+        tmp.push_bytes(at_span(text, m))
+    }
+    push_spans(text, 1, r.pages, mut tmp)
+    push_spans(text, 2, r.not_pages, mut tmp)
+    push_spans(text, 3, r.targets, mut tmp)
+    push_spans(text, 4, r.not_targets, mut tmp)
+    tmp.push_u32_le(r.pattern.len().to_u32())
+    tmp.push_bytes(r.pattern)
+    tmp.push_bytes(r.host)
+    hash_more(0, tmp, 0, tmp.len())
+}
+
+priv fn push_spans(text: [u8], tag: u32, spans: [std.bytes.Span], mut tmp: std.bytes.Bytes) {
+    if spans.is_empty() { return }
+    tmp.push_u32_le(tag)
+    tmp.push_u32_le(spans.len().to_u32())
+    for s in spans {
+        tmp.push_u32_le(s.len)
+        tmp.push_bytes(at_span(text, s))
+    }
+}
+
+/// What a rule can be found by.
+enum Found {
+    Words
+    Pages
+    Targets
+    Nothing
+}
+
+/// Files a rule under a word, under the domains it works on, or under nothing at all.
+priv fn file_rule(line: [u8], id: u64, mut r: Rule, mut index: Index, mut used: WordUse, mut out: std.bytes.Bytes, mut texts: std.SecureMap<Vec<u8>, u32>, mut domains: std.SecureMap<Vec<u8>, u32>, mut words: Vec<u32>) {
+    words.clear()
+    let found = find_keys(line, r, mut words)
+    // `to=com` and `to=~example.com` say too little to stand on their own.
+    if r.broad_targets && (found is .Targets | .Nothing) { return }
+    if r.targets.is_empty() && !r.not_targets.is_empty() && (found is .Nothing) { return }
+
+    let row = index.rows.len()
+    let packed = row
+    match found {
+        .Words => index.entries.push((used.choose(words).to_u64() << 32) | packed)
+        .Pages => {
+            for w in words { index.entries.push(((w ^ PAGE_KEY).to_u64() << 32) | packed) }
+        }
+        .Targets => {
+            index.by_target = true
+            for w in words { index.entries.push(((w ^ TARGET_KEY).to_u64() << 32) | packed) }
+        }
+        .Nothing => {
+            let domains_named = r.pages.len() + r.not_pages.len() + r.targets.len() + r.not_targets.len() > 0
+            if domains_named || r.mask & HOST != 0 || r.features & REDIRECT != 0 {
+                index.always.push(row.to_u32())
+            } else {
+                index.joined.push((row.to_u32(), r.mask))
+            }
+        }
+    }
+    settle_pattern(mut r)
+    index.rows.push(Row {
+        mask: r.mask,
+        pattern: store_text(r.pattern, mut out, mut texts),
+        pattern_len: r.pattern.len().to_u32(),
+        host: store_text(r.host, mut out, mut texts),
+        host_len: r.host.len().to_u32(),
+        lists: store_lists(line, r, mut out, mut domains),
+    })
+    index.ids.push(id)
+}
+
+/// Collects the keys to choose from.
+priv fn find_keys(line: [u8], r: Rule, mut words: Vec<u32>) -> Found {
+    let text = line
+    if r.not_pages.is_empty() && r.pages.len() == 1 {
+        words.push(span_key(text, r.pages[0]))
+        return .Pages
+    }
+    if r.mask & REGEX == 0 {
+        let right = r.mask & RIGHT != 0
+        add_words(r.pattern, 0, r.pattern.len(), right, !right, mut words)
+    }
+    if r.mask & HOST_GLOB == 0 {
+        add_words(r.host, 0, r.host.len(), false, false, mut words)
+    } else if r.host.view_of().rfind_byte('.') is .Some(dot) {
+        add_words(r.host, 0, dot, false, false, mut words)
+    }
+    if !words.is_empty() {
+        match r.mask & (HTTP | HTTPS) {
+            HTTP => words.push(hash(b"http", 0, 4))
+            HTTPS => words.push(hash(b"https", 0, 5))
+            _ => {}
+        }
+        return .Words
+    }
+    if !r.pages.is_empty() {
+        if r.pages.len() > MAX_WORDS + 1 { return .Nothing }
+        for s in r.pages { words.push(span_key(text, s)) }
+        return .Pages
+    }
+    if !r.targets.is_empty() && r.targets.len() <= MAX_WORDS + 1 {
+        for s in r.targets { words.push(span_key(text, s)) }
+        return .Targets
+    }
+    .Nothing
+}
+
+@inline
+priv fn span_key(text: [u8], s: std.bytes.Span) -> u32 {
+    let from = s.off.to_u64()
+    hash(text, from, from + s.len.to_u64())
+}
+
+/// Stores a text once and answers where it is.
+priv fn store_text(text: [u8], mut out: std.bytes.Bytes, mut texts: std.SecureMap<Vec<u8>, u32>) -> u32 {
+    if text.is_empty() { return 0 }
+    if texts.index_of_slice_opt(text) is .Some(i) { return texts.values_view()[i] }
+    let at = out.len().to_u32()
+    out.push_bytes(text)
+    texts.insert(text.to_vec(), at)
+    at
+}
+
+/// The number of a domain, new or old.
+priv fn domain_number(name: [u8], mut out: std.bytes.Bytes, mut domains: std.SecureMap<Vec<u8>, u32>) -> u32 {
+    if domains.index_of_slice_opt(name) is .Some(i) { return i.to_u32() }
+    let number = domains.len().to_u32()
+    let at = out.len().to_u32()
+    out.push_u32_le(number)
+    out.push_u32_le(name.len().to_u32())
+    out.push_bytes(name)
+    domains.insert(name.to_vec(), at)
+    number
+}
+
+/// Writes the domains of a rule: four counts and then the numbers, each group sorted.
+priv fn store_lists(line: [u8], r: Rule, mut out: std.bytes.Bytes, mut domains: std.SecureMap<Vec<u8>, u32>) -> u32 {
+    if r.pages.len() + r.not_pages.len() + r.targets.len() + r.not_targets.len() == 0 { return 0 }
+    let numbers: Vec<u32> = []
+    add_numbers(line, r.pages, mut numbers, mut out, mut domains)
+    add_numbers(line, r.not_pages, mut numbers, mut out, mut domains)
+    add_numbers(line, r.targets, mut numbers, mut out, mut domains)
+    add_numbers(line, r.not_targets, mut numbers, mut out, mut domains)
+    let at = out.len().to_u32()
+    out.push_u32_le(r.pages.len().to_u32())
+    out.push_u32_le(r.not_pages.len().to_u32())
+    out.push_u32_le(r.targets.len().to_u32())
+    out.push_u32_le(r.not_targets.len().to_u32())
+    for n in numbers { out.push_u32_le(n) }
+    at
+}
+
+priv fn add_numbers(line: [u8], spans: [std.bytes.Span], mut numbers: Vec<u32>, mut out: std.bytes.Bytes, mut domains: std.SecureMap<Vec<u8>, u32>) {
+    let from = numbers.len()
+    for s in spans { numbers.push(domain_number(at_span(line, s), mut out, mut domains)) }
+    let to = numbers.len()
+    std.slice.sort_u32(mut numbers.slice_mut(from, to))
+}
+
+/// Finishes the file.
+pub fn Builder.finish(move b: Builder) -> Vec<u8> fails { TooLarge } {
+    let out = std.mem.take(mut b.out)
+    write_index(b.block, b.bad, AT_BLOCK, mut out)?
+    write_index(b.allow, b.bad, AT_ALLOW, mut out)?
+    write_index(b.plain_pages, b.bad, AT_PLAIN_PAGES, mut out)?
+    let slots: Vec<(u32, u32)> = Vec.with_capacity(b.domains.len())
+    let names = b.domains.keys_view()
+    let places = b.domains.values_view()
+    for i in 0..names.len() { slots.push((hash(names[i], 0, names[i].len()), places[i])) }
+    write_table(slots, AT_DOMAINS, mut out)?
+    b.hiding.write(mut out)?
+    if out.len() > 0x7FFFFFFF { fail TooLarge {} }
+    out.put_u32_le(AT_LENGTH, out.len().to_u32())
+    let check = checksum(out)
+    out.put_u64_le(AT_CHECK, check)
+    out.into_vec()
+}
+
+/// Writes the rules of one kind, bucket by bucket, and the table that finds the buckets.
+priv fn write_index(index: Index, bad: std.SecureMap<u64, ()>, header: u64, mut out: std.bytes.Bytes) fails { TooLarge } {
+    let entries = index.entries.clone()
+    std.slice.sort_u64(mut entries)
+    let slots: Vec<(u32, u32)> = []
+    let i: u64 = 0
+    while i < entries.len() {
+        let key = entries[i] >> 32
+        let start = out.len()
+        while i < entries.len() && entries[i] >> 32 == key {
+            let row = entries[i] & 0xFFFFFFFF
+            if is_kept(index, bad, row) { push_row(index.rows[row], mut out) }
+            i += 1
+        }
+        if end_bucket(start, mut out) { slots.push((key.to_u32(), start.to_u32())) }
+    }
+    let start = out.len()
+    for row in index.always {
+        if is_kept(index, bad, row.to_u64()) { push_row(index.rows[row.to_u64()], mut out) }
+    }
+    let broken = broken_masks(index, bad, out.view_of())
+    for (row, mask) in index.joined {
+        if !broken.contains(mask) && is_kept(index, bad, row.to_u64()) { push_row(index.rows[row.to_u64()], mut out) }
+    }
+    let always = if end_bucket(start, mut out) { start.to_u32() } else { 0 }
+    write_table(slots, header, mut out)?
+    out.put_u32_le(header + 8, always)
+    out.put_u32_le(header + 12, if index.by_target { 1 } else { 0 })
+}
+
+/// Leaves out rules that a `$badfilter` cancels and rules that can never match: Norr does not tell
+/// the filter which method a request uses, and then a rule with `method=` never matches.
+priv fn is_kept(index: Index, bad: std.SecureMap<u64, ()>, row: u64) -> bool {
+    let r = index.rows[row]
+    if r.mask & METHODS != 0 || r.mask & BROKEN != 0 { return false }
+    bad.is_empty() || !bad.contains(index.ids[row])
+}
+
+priv fn push_row(r: Row, mut out: std.bytes.Bytes) {
+    out.push_u32_le(r.mask)
+    out.push_u32_le(r.pattern)
+    out.push_u32_le(r.pattern_len)
+    out.push_u32_le(r.host)
+    out.push_u32_le(r.host_len)
+    out.push_u32_le(r.lists)
+}
+
+/// Marks the last rule of the bucket that began at `start`. Answers whether there was any.
+priv fn end_bucket(start: u64, mut out: std.bytes.Bytes) -> bool {
+    if out.len() == start { return false }
+    let at = out.len() - RULE
+    let mask = word(out, at)
+    out.put_u32_le(at, mask | LAST)
+    true
+}
+
+/// One invalid regular expression stops all the rules adblock-rust has joined it with. These are the
+/// masks where that happens. A rule that ends in a loose `\` only spoils itself: in adblock-rust it
+/// takes one or all of its neighbours with it, depending on where it happens to land among them.
+priv fn broken_masks(index: Index, bad: std.SecureMap<u64, ()>, file: [u8]) -> Vec<u32> {
+    let broken: Vec<u32> = []
+    for (row, mask) in index.joined {
+        let i = row.to_u64()
+        let r = index.rows[i]
+        if r.mask & BROKEN == 0 || (!bad.is_empty() && bad.contains(index.ids[i])) { continue }
+        let from = r.pattern.to_u64()
+        if !ends_in_loose_escape(file[from..from + r.pattern_len.to_u64()]) { broken.push(mask) }
+    }
+    broken
+}
+
+/// Writes a hash table of keys and positions, and its place in the header.
+priv fn write_table(slots: [(u32, u32)], header: u64, mut out: std.bytes.Bytes) fails { TooLarge } {
+    let size: u64 = 8
+    while size * 2 < slots.len() * 3 { size *= 2 }
+    loop (tries: u64 = 0) {
+        let at = out.len()
+        out.resize(at + size * 8, 0)
+        if fill_table(slots, at, size - 1, mut out) {
+            out.put_u32_le(header, at.to_u32())
+            out.put_u32_le(header + 4, (size - 1).to_u32())
+            return
+        }
+        out.truncate(at)
+        if tries == 4 { fail TooLarge {} }
+        size *= 2
+        continue(tries + 1)
+    }
+}
+
+priv fn fill_table(slots: [(u32, u32)], at: u64, mask: u64, mut out: std.bytes.Bytes) -> bool {
+    for s in slots {
+        let i = s.0.to_u64() & mask
+        let passed: u64 = 0
+        while word(out, at + i * 8 + 4) != 0 {
+            i = (i + 1) & mask
+            passed += 1
+            if passed > MAX_PROBES { return false }
+        }
+        out.put_u32_le(at + i * 8, s.0)
+        out.put_u32_le(at + i * 8 + 4, s.1)
+    }
+    true
+}
+
+/// How many rules are filed under each word, so that rare words are preferred. The exact counting is
+/// that of adblock-rust: which word a rule is filed under can decide whether it matches.
+struct WordUse {
+    count: std.SecureMap<u32, u64>
+}
+
+const WORST_WORDS: [str; 4] = ["https", "http", "www", "com"]
+const POOR_WORDS: [str; 36] = ["uk", "net", "org", "io", "de", "fr", "es", "it", "nl", "se", "ru", "pl", "co", "js", "css", "img", "jpg", "html", "png", "cdn", "static", "images", "api", "wp", "ad", "ads", "content", "doubleclick", "analytics", "assets", "id", "min", "amazon", "google", "googlesyndication", "googleapis"]
+
+priv fn WordUse.new(key: std.crypto.SipKey) -> WordUse {
+    let count: std.SecureMap<u32, u64> = std.SecureMap.with_key_and_capacity(key, 1024)
+    for w in WORST_WORDS { count.insert(hash(w, 0, w.len()), std.u64.MAX / 2) }
+    for w in POOR_WORDS { count.insert(hash(w, 0, w.len()), std.u64.MAX / 4) }
+    WordUse { count }
+}
+
+/// The first new word, or else the least used one.
+priv fn WordUse.choose(mut u: WordUse, words: [u32]) -> u32 {
+    let best: u32 = words[0]
+    let fewest = std.u64.MAX
+    for w in words {
+        let n = u.count.get_cloned(w) ?? 0
+        if n == 0 {
+            best = w
+            break
+        }
+        if n < fewest {
+            fewest = n
+            best = w
+        }
+    }
+    let n = u.count.get_cloned(best) ?? 0
+    u.count.insert(best, n + 1)
+    best
+}
+
+/// The first part of a filter file, with only the suffix table, made from Mozilla's list as text.
+pub fn suffix_base(key: std.crypto.SipKey, list: str) -> Vec<u8> fails { TooLarge } {
+    let flags: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key_and_capacity(key, 16384)
+    for line in list.lines() {
+        let rule = line.trim()
+        if rule.is_empty() || rule.starts_with("//") { continue }
+        add_suffix(rule, mut flags)
+        if !rule.is_ascii() {
+            if to_ascii(rule) is .Some(ascii) { add_suffix(ascii, mut flags) }
+        }
+    }
+    let out = std.bytes.Bytes.zeroed(HEADER)
+    out.put_u32_le(AT_MAGIC, MAGIC)
+    out.put_u32_le(AT_FORMAT, FORMAT)
+    let slots: Vec<(u32, u32)> = Vec.with_capacity(flags.len())
+    let names = flags.keys_view()
+    let values = flags.values_view()
+    for i in 0..names.len() {
+        let name: [u8] = names[i]
+        if name.len() > 0xFFFF { fail TooLarge {} }
+        slots.push((hash(name, 0, name.len()), out.len().to_u32()))
+        out.push_u32_le(values[i] | name.len().to_u32())
+        out.push_bytes(name)
+    }
+    write_table(slots, AT_SUFFIXES, mut out)?
+    out.put_u32_le(AT_SUFFIX_END, out.len().to_u32())
+    out.into_vec()
+}
+
+/// Adds a rule and every shorter name on the way to it, so that a lookup can stop at the first name
+/// it does not find.
+priv fn add_suffix(rule: str, mut flags: std.SecureMap<Vec<u8>, u32>) {
+    let text: [u8] = rule
+    let from: u64 = 0
+    let kind = SUFFIX_RULE
+    if text.starts_with(b"!") {
+        from = 1
+        kind = SUFFIX_EXCEPTION
+    } else if text.starts_with(b"*.") {
+        from = 2
+        kind = SUFFIX_WILDCARD
+    }
+    while from < text.len() {
+        let name = text[from..]
+        let old = if flags.index_of_slice_opt(name) is .Some(i) { flags.values_view()[i] } else { 0 }
+        flags.insert(name.to_vec(), old | kind)
+        kind = 0
+        from = text.find_byte(from, text.len(), '.') + 1
+    }
+}

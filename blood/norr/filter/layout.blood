@@ -1,0 +1,113 @@
+/// The filter file. Everything the blocker needs lies in one block of bytes, in the same form on
+/// disk and in memory: loading is mapping the file. All numbers are little-endian `u32`, and every
+/// position counts from the start of the file, so 0 (the header) also means "nothing here".
+///
+///     header   | 64 words, see the constants below
+///     text     | host names, patterns and selectors, each stored once
+///     lists    | sorted domain numbers for rules with `domain=` or `to=`
+///     rules    | 24 bytes each, the rules of one bucket after each other
+///     tables   | open addressing with a power of two slots of two words, key and position
+namespace norr.filter
+
+const MAGIC: u32 = 0x42464E4E
+/// Raised whenever the layout, the hash or the meaning of a field changes.
+const FORMAT: u32 = 1
+const HEADER: u64 = 256
+
+const AT_MAGIC: u64 = 0
+const AT_FORMAT: u64 = 4
+const AT_LENGTH: u64 = 8
+const AT_CHECK: u64 = 16
+/// The checksum covers everything from here on.
+const AT_TABLES: u64 = 32
+/// A table is two words: where it is and its slot count minus one.
+const AT_SUFFIXES: u64 = 32
+/// The suffix table comes first in the file, so a new file can start as a copy of this part.
+const AT_SUFFIX_END: u64 = 40
+const AT_DOMAINS: u64 = 48
+/// Each kind of rule has a table, the bucket of rules that no word can point out, and whether some
+/// rules are filed under the domain they block.
+const AT_BLOCK: u64 = 64
+const AT_ALLOW: u64 = 80
+/// Pages without generic element hiding.
+const AT_PLAIN_PAGES: u64 = 96
+/// Rules that hide elements: a table of hosts, a table of classes and ids, and the selectors for
+/// every page as a position and a count.
+const AT_HIDE_HOSTS: u64 = 128
+const AT_HIDE_NAMES: u64 = 136
+const AT_HIDE_ALWAYS: u64 = 144
+
+/// A rule: mask, pattern, pattern length, host, host length, domain lists.
+const RULE: u64 = 24
+
+/// Bits 0 to 30 are those of adblock-rust. The last bit marks the end of a bucket.
+const IMAGE: u32 = 0x1
+const MEDIA: u32 = 0x2
+const OBJECT: u32 = 0x4
+const OTHER: u32 = 0x8
+const PING: u32 = 0x10
+const SCRIPT: u32 = 0x20
+const STYLESHEET: u32 = 0x40
+const SUBDOCUMENT: u32 = 0x80
+const WEBSOCKET: u32 = 0x100
+const XHR: u32 = 0x200
+const FONT: u32 = 0x400
+const HTTP: u32 = 0x800
+const HTTPS: u32 = 0x1000
+const IMPORTANT: u32 = 0x2000
+const MATCH_CASE: u32 = 0x4000
+const HAS_TO: u32 = 0x8000
+const THIRD_PARTY: u32 = 0x10000
+const FIRST_PARTY: u32 = 0x20000
+const GLOB: u32 = 0x40000
+const LEFT: u32 = 0x80000
+const RIGHT: u32 = 0x100000
+const HOST: u32 = 0x200000
+const EXCEPTION: u32 = 0x400000
+const POPUP: u32 = 0x800000
+const REGEX: u32 = 0x1000000
+/// A request type that no rule can name, such as a report about a broken content policy. On a rule
+/// the bit means that its regular expression is invalid.
+const UNMATCHED: u32 = 0x2000000
+const BROKEN: u32 = 0x2000000
+const GET: u32 = 0x4000000
+const HEAD: u32 = 0x8000000
+const HOST_GLOB: u32 = 0x10000000
+const DOCUMENT: u32 = 0x20000000
+const POST: u32 = 0x40000000
+const LAST: u32 = 0x80000000
+
+const NETWORK_TYPES: u32 = 0x7FF
+const ALL_TYPES: u32 = 0x200007FF
+const EXPLICIT_TYPES: u32 = 0x208007FF
+const METHODS: u32 = 0x4C000000
+
+/// A suffix is stored as a word with its length and these flags, then the name. A domain is stored
+/// as its number, its length and the name.
+const SUFFIX_RULE: u32 = 0x10000
+const SUFFIX_WILDCARD: u32 = 0x20000
+const SUFFIX_EXCEPTION: u32 = 0x40000
+
+/// A selector is stored as a word with its length and this flag, then the text. A host, class or id
+/// is stored as the length of its name, two counts, the selectors to hide, the selectors to leave
+/// alone, and the name.
+const UNSAFE: u32 = 0x80000000
+
+/// Words, page domains and target domains share a table. These keep them apart.
+const PAGE_KEY: u32 = 0x5BD1E995
+const TARGET_KEY: u32 = 0x1B873593
+
+@inline(always)
+priv fn word(data: [u8], at: u64) -> u32 { std.bytes.load_u32_le(data, at) }
+
+/// The word at `at`, as a position.
+@inline(always)
+priv fn place(data: [u8], at: u64) -> u64 { std.bytes.load_u32_le(data, at).to_u64() }
+
+/// Tells whether `data` is a complete filter file that this version can use. Files on disk may be
+/// cut short or old, so this runs before anything else reads them.
+pub fn is_usable(data: [u8]) -> bool {
+    data.len() >= HEADER && word(data, AT_MAGIC) == MAGIC && word(data, AT_FORMAT) == FORMAT && word(data, AT_LENGTH) == data.len() && std.bytes.load_u64_le(data, AT_CHECK) == checksum(data)
+}
+
+priv fn checksum(data: [u8]) -> u64 { hash_more(FORMAT.to_u64(), data, AT_TABLES, data.len()) }

@@ -1,0 +1,208 @@
+/// Splits an address the way the filter lists expect. Follows the parser in adblock-rust, which in
+/// turn follows WHATWG with a few differences, so that both versions answer the same.
+namespace norr.filter
+
+/// Positions in the address text. The host is `text[host..host_end]`.
+@derive(Copy, Eq)
+pub struct Parts {
+    scheme_end: u64
+    host: u64
+    host_end: u64
+    /// The host was read by the short path: plain ASCII with nothing in front of it.
+    plain: bool
+}
+
+/// Reads an address that already has its normal form, which every ordinary one from the web engine
+/// does. `.None` only means that `normalize` has to look closer.
+pub fn split_plain(url: [u8]) -> Option<Parts> {
+    let n = url.len()
+    if n < 9 || url[n - 1] <= ' ' || std.bytes.load_u32_le(url, 0) != 0x70747468 { return .None }
+    let scheme_end: u64 = if url[4] == 's' { 5 } else { 4 }
+    let host = scheme_end + 3
+    if url[scheme_end] != ':' || url[scheme_end + 1] != '/' || url[scheme_end + 2] != '/' { return .None }
+    let host_end = n
+    for i in host..n {
+        let c = url[i]
+        if c == '/' || c == '?' || c == '#' {
+            if host_end == n { host_end = i }
+            break
+        }
+        if c == ':' {
+            if host_end == n { host_end = i }
+        } else if c <= ' ' || c >= 127 || c == '@' || c == '[' || c == ']' || c == '\\' {
+            return .None
+        }
+    }
+    if host_end == host { return .None }
+    .Some(Parts { scheme_end, host, host_end, plain: true })
+}
+
+/// Writes the normal form of any address to `out`. `.None` when it has no host to filter on.
+pub fn normalize(url: [u8], mut out: std.bytes.Bytes) -> Option<Parts> {
+    out.clear()
+    let from: u64 = 0
+    let to = url.len()
+    while from < to && url[from] <= ' ' { from += 1 }
+    while to > from && url[to - 1] <= ' ' { to -= 1 }
+    let at = read_scheme(url, from, to, mut out)?
+    let scheme_end = out.len()
+    let special = is_special(out)
+    if out.view_of().eq(b"file") { return .None }
+    out.push_byte(':')
+    if special {
+        while at < to && (url[at] == '/' || url[at] == '\\') { at += 1 }
+    } else if at + 2 <= to && url[at] == '/' && url[at + 1] == '/' {
+        at += 2
+    } else {
+        return .None
+    }
+    out.push_str("//")
+    at = copy_userinfo(url, at, to, special, mut out)?
+    let host = out.len()
+    at = copy_host(url, at, to, special, mut out)?
+    let host_end = out.len()
+    if host_end == host { return .None }
+    out.push_bytes(url[at..to])
+    .Some(Parts { scheme_end, host, host_end, plain: false })
+}
+
+/// Copies the scheme in lowercase and answers where the text after its colon starts.
+priv fn read_scheme(url: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    if from >= to || !std.text.is_ascii_alpha(url[from]) { return .None }
+    for i in from..to {
+        let c = url[i]
+        if c == ':' { return .Some(i + 1) }
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return .None }
+        out.push_byte(std.text.ascii_lower(c))
+    }
+    .None
+}
+
+priv fn is_special(scheme: [u8]) -> bool {
+    scheme.eq(b"http") || scheme.eq(b"https") || scheme.eq(b"ws") || scheme.eq(b"wss") || scheme.eq(b"ftp") || scheme.eq(b"gopher")
+}
+
+/// Printable characters that may not stand as they are in a user name or password.
+const ENCODED: [u8; 18] = b"\"<>`#?{}/:;=@[\\]^|"
+
+/// The number of bytes in the character that starts with `lead`.
+@inline
+priv fn char_len(lead: u8) -> u64 {
+    if lead < 0xC0 {
+        1
+    } else if lead < 0xE0 {
+        2
+    } else if lead < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+@inline
+priv fn is_ignored(c: u8) -> bool { c == '\t' || c == '\n' || c == '\r' }
+
+/// Copies `user:password@`, percent-encoded, and answers where the host starts.
+priv fn copy_userinfo(url: [u8], from: u64, to: u64, special: bool, mut out: std.bytes.Bytes) -> Option<u64> {
+    let seen: u64 = 0
+    let chars: u64 = 0
+    let after = from
+    let i = from
+    while i < to {
+        let c = url[i]
+        if c == '/' || c == '?' || c == '#' || (special && c == '\\') { break }
+        if c == '@' {
+            chars = seen
+            after = i + 1
+        }
+        seen += 1
+        i += char_len(c)
+    }
+    if chars == 0 { return .Some(after) }
+    let at = from
+    let named = false
+    let password = false
+    let user = false
+    while chars > 0 {
+        while at < to && is_ignored(url[at]) { at += 1 }
+        if at >= to { return .None }
+        let c = url[at]
+        let next = std.num.min(at + char_len(c), to)
+        chars -= 1
+        if c == ':' && !named {
+            named = true
+            if chars > 0 {
+                out.push_byte(':')
+                password = true
+            }
+        } else {
+            if !password { user = true }
+            for k in at..next { push_encoded(url[k], mut out) }
+        }
+        at = next
+    }
+    if user || password { out.push_byte('@') }
+    .Some(after)
+}
+
+priv fn push_encoded(c: u8, mut out: std.bytes.Bytes) {
+    let keep = c > ' ' && c < 127 && (std.bytes.find_byte_opt(ENCODED, c) is .None)
+    if keep {
+        out.push_byte(c)
+    } else {
+        out.push_byte('%')
+        out.push_hex(c.to_u64(), 2, .Upper)
+    }
+}
+
+/// Copies the host and answers where the rest of the address starts.
+priv fn copy_host(url: [u8], from: u64, to: u64, special: bool, mut out: std.bytes.Bytes) -> Option<u64> {
+    let i = from
+    let inside = false
+    let ignored = false
+    let kept: u64 = 0
+    while i < to {
+        let c = url[i]
+        if c == '/' || c == '?' || c == '#' || (c == ':' && !inside) || (special && c == '\\') { break }
+        if is_ignored(c) {
+            ignored = true
+        } else {
+            if c == '[' { inside = true }
+            if c == ']' { inside = false }
+            kept += 1
+        }
+        i += char_len(c)
+    }
+    let end = std.num.min(i, to)
+    // The original counts the characters it keeps but then copies that many from the start, tabs
+    // included. Such addresses never come from the web engine, but the answers should be the same.
+    let stop = end
+    if ignored {
+        stop = from
+        while kept > 0 && stop < to {
+            stop += char_len(url[stop])
+            kept -= 1
+        }
+        stop = std.num.min(stop, to)
+    }
+    push_host(url[from..stop], mut out)?
+    .Some(end)
+}
+
+/// Copies an ASCII host as it is and turns any other into punycode.
+priv fn push_host(host: [u8], mut out: std.bytes.Bytes) -> Option<()> {
+    if host.is_ascii() {
+        out.push_bytes(host)
+        return .Some(())
+    }
+    let ascii = to_ascii(host)?
+    out.push_str(ascii)
+    .Some(())
+}
+
+/// The host in lowercase punycode. `.None` when it is not a valid international name.
+pub fn to_ascii(host: [u8]) -> Option<str> {
+    let options = std.url.IdnaOptions { verify_dns_length: false, use_std3_ascii_rules: false, check_hyphens: false }
+    let .Ok(text) = try std.bytes.to_str(host) else { return .None }
+    (try std.url.domain_to_ascii_with(text, options)).ok()
+}

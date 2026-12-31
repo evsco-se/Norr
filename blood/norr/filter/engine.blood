@@ -1,0 +1,354 @@
+/// Answers whether a request should be stopped. Works directly on the filter file.
+namespace norr.filter
+
+/// What a page is, as far as its requests are concerned. Prepared once for each page.
+pub struct Page {
+    /// Without an address, every request counts as going to a third party.
+    known: bool
+    host: std.bytes.Bytes
+    /// Where the registrable domain starts in `host`.
+    domain: u64
+    /// The numbers of those of its domains that some rule names.
+    domains: Vec<u32>
+    /// The buckets of rules for just this page.
+    block: Vec<u64>
+    allow: Vec<u64>
+}
+
+/// Memory that is reused between requests.
+pub struct Work {
+    normal: std.bytes.Bytes
+    lower: std.bytes.Bytes
+    words: Vec<u32>
+    targets: Vec<u32>
+    regexes: Regexes
+}
+
+pub fn Work.new() -> Work {
+    Work {
+        normal: std.bytes.Bytes.with_capacity(512),
+        lower: std.bytes.Bytes.with_capacity(512),
+        words: Vec.with_capacity(MAX_WORDS),
+        targets: [],
+        regexes: Regexes.new(),
+    }
+}
+
+/// Prepares a page. An address that cannot be read gives a page without address.
+pub fn Page.open(data: [u8], url: [u8]) -> Page {
+    let page = Page { known: false, host: std.bytes.Bytes.new(), domain: 0, domains: [], block: [], allow: [] }
+    let text = std.bytes.Bytes.new()
+    if normalize(url, mut text) is .Some(p) {
+        page.known = true
+        page.host.push_bytes(text.view_range(p.host, p.host_end))
+        let host: [u8] = page.host
+        page.domain = domain_start(data, host, 0, host.len())
+        add_domains(data, host, mut page.domains)
+        add_buckets(data, AT_BLOCK, host, PAGE_KEY, mut page.block)
+        add_buckets(data, AT_ALLOW, host, PAGE_KEY, mut page.allow)
+    }
+    page
+}
+
+/// Calls `f` with the start of the host and of every part of it that follows a dot.
+@inline
+priv fn each_parent(host: [u8], f: u64 -> ()) {
+    for i in 0..host.len() {
+        if i == 0 || host[i - 1] == '.' { f(i) }
+    }
+}
+
+priv fn add_domains(data: [u8], host: [u8], mut out: Vec<u32>) {
+    each_parent(host) { i =>
+        if find_domain(data, host[i..]) is .Some(n) { out.push(n) }
+    }
+}
+
+priv fn add_buckets(data: [u8], header: u64, host: [u8], salt: u32, mut out: Vec<u64>) {
+    let table = place(data, header)
+    let mask = word(data, header + 4)
+    each_parent(host) { i =>
+        let start = find_bucket(data, table, mask, hash(host, i, host.len()) ^ salt)
+        if start != 0 { out.push(start) }
+    }
+}
+
+/// The number of a domain that some rule names.
+priv fn find_domain(data: [u8], name: [u8]) -> Option<u32> {
+    let table = place(data, AT_DOMAINS)
+    let mask = word(data, AT_DOMAINS + 4)
+    let key = hash(name, 0, name.len())
+    let i = key & mask
+    loop {
+        let slot = table + i.to_u64() * 8
+        let at = place(data, slot + 4)
+        if at == 0 { return .None }
+        if word(data, slot) == key && place(data, at + 4) == name.len() && data[at + 8..at + 8 + name.len()].eq(name) { return .Some(word(data, at)) }
+        i = (i + 1) & mask
+    }
+}
+
+/// Where the rules filed under `key` start, or 0.
+@inline
+priv fn find_bucket(data: [u8], table: u64, mask: u32, key: u32) -> u64 {
+    let i = key & mask
+    loop {
+        let slot = table + i.to_u64() * 8
+        let at = place(data, slot + 4)
+        if at == 0 || word(data, slot) == key { return at }
+        i = (i + 1) & mask
+    }
+}
+
+/// The request being judged.
+@derive(Copy)
+struct Ask {
+    parts: Parts
+    /// Type, party and scheme: a rule must have all of these flags.
+    need: u32
+    /// Where the host is first found in the lowercase address.
+    host_at: u64
+}
+
+const NOWHERE: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Tells whether the page's request for `url` should be stopped. `kind` is one type flag.
+pub fn should_block(data: [u8], page: Page, url: [u8], kind: u32, mut w: Work) -> bool {
+    if split_plain(url) is .Some(p) { return judge(data, page, url, p, kind, mut w) }
+    let text = std.mem.take(mut w.normal)
+    let stop = if normalize(url, mut text) is .Some(p) { judge(data, page, text, p, kind, mut w) } else { false }
+    std.mem.swap(mut w.normal, mut text)
+    stop
+}
+
+priv fn judge(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mut w: Work) -> bool {
+    let .Some(ask) = make_ask(data, page, text, parts, kind, mut w) else { return false }
+    let hit = find_rule(data, AT_BLOCK, page.block, page, text, ask, mut w)
+    if hit == 0 { return false }
+    if hit & IMPORTANT != 0 || find_rule(data, AT_ALLOW, page.allow, page, text, ask, mut w) == 0 { return true }
+    // An exception applies, unless there is also an important rule.
+    find_rule(data, AT_BLOCK, page.block, page, text, Ask { need: ask.need | IMPORTANT, ..ask }, mut w) != 0
+}
+
+/// Prepares what the rules look at. `.None` for schemes that are never filtered.
+priv fn make_ask(data: [u8], page: Page, text: [u8], parts: Parts, kind: u32, mut w: Work) -> Option<Ask> {
+    let scheme = text[..parts.scheme_end]
+    let need = if scheme.eq(b"https") {
+        kind | HTTPS
+    } else if scheme.eq(b"http") {
+        kind | HTTP
+    } else if scheme.eq(b"ws") || scheme.eq(b"wss") {
+        WEBSOCKET
+    } else {
+        return .None
+    }
+    let start = domain_start(data, text, parts.host, parts.host_end)
+    let same = page.known && page.host.view_range(page.domain, page.host.len()).eq(text[start..parts.host_end])
+    need |= if same { FIRST_PARTY } else { THIRD_PARTY }
+
+    w.lower.clear()
+    w.lower.push_bytes(text)
+    lower_all(mut w.lower)
+    w.words.clear()
+    add_words(w.lower, 0, w.lower.len(), false, false, mut w.words)
+    w.targets.clear()
+    add_domains(data, text[parts.host..parts.host_end], mut w.targets)
+
+    // A short host such as `t` or `http` can also be found inside the scheme.
+    let host = text[parts.host..parts.host_end]
+    let host_at = if parts.plain && host.len() > 5 && w.lower.view_range(parts.host, parts.host_end).eq(host) { parts.host } else { find_or_nowhere(w.lower, 0, host) }
+    .Some(Ask { parts, need, host_at })
+}
+
+priv fn find_or_nowhere(text: [u8], from: u64, needle: [u8]) -> u64 {
+    let end = text.len()
+    let at = text.find(from, end, needle)
+    if at == end && !needle.is_empty() { NOWHERE } else { at }
+}
+
+/// The mask of a rule that applies to the request, or 0.
+priv fn find_rule(data: [u8], header: u64, own: [u64], page: Page, text: [u8], ask: Ask, mut w: Work) -> u32 {
+    let lower: [u8] = w.lower
+    for start in own {
+        let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
+        if hit != 0 { return hit }
+    }
+    let always = place(data, header + 8)
+    if always != 0 {
+        let hit = find_in_bucket(data, always, page, text, lower, w.targets, ask, mut w.regexes)
+        if hit != 0 { return hit }
+    }
+    let table = place(data, header)
+    let mask = word(data, header + 4)
+    if word(data, header + 12) != 0 {
+        let starts: Vec<u64> = []
+        add_buckets(data, header, text[ask.parts.host..ask.parts.host_end], TARGET_KEY, mut starts)
+        for start in starts {
+            let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
+            if hit != 0 { return hit }
+        }
+    }
+    for key in w.words {
+        let start = find_bucket(data, table, mask, key)
+        if start != 0 {
+            let hit = find_in_bucket(data, start, page, text, lower, w.targets, ask, mut w.regexes)
+            if hit != 0 { return hit }
+        }
+    }
+    0
+}
+
+priv fn find_in_bucket(data: [u8], start: u64, page: Page, text: [u8], lower: [u8], targets: [u32], ask: Ask, mut regexes: Regexes) -> u32 {
+    let at = start
+    loop {
+        let mask = word(data, at)
+        if mask & ask.need == ask.need {
+            let lists = place(data, at + 20)
+            if (lists == 0 || is_for(data, lists, page, targets)) && matches_pattern(data, at, mask, text, lower, ask, mut regexes) { return mask }
+        }
+        if mask & LAST != 0 { return 0 }
+        at += RULE
+    }
+}
+
+/// Compares the page and the request with the rule's `domain=` and `to=`.
+priv fn is_for(data: [u8], lists: u64, page: Page, targets: [u32]) -> bool {
+    let pages = place(data, lists)
+    let not_pages = place(data, lists + 4)
+    let wanted = place(data, lists + 8)
+    let not_wanted = place(data, lists + 12)
+    let at = lists + 16
+    if pages > 0 && !names_any(data, at, pages, page.domains) { return false }
+    at += pages * 4
+    if not_pages > 0 && names_any(data, at, not_pages, page.domains) { return false }
+    at += not_pages * 4
+    if wanted > 0 && !names_any(data, at, wanted, targets) { return false }
+    at += wanted * 4
+    not_wanted == 0 || !names_any(data, at, not_wanted, targets)
+}
+
+/// Tells whether one of `numbers` is among the `count` sorted numbers at `at`.
+priv fn names_any(data: [u8], at: u64, count: u64, numbers: [u32]) -> bool {
+    for n in numbers {
+        let low: u64 = 0
+        let high = count
+        while low < high {
+            let middle = (low + high) / 2
+            let v = word(data, at + middle * 4)
+            if v == n { return true }
+            if v < n {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+    }
+    false
+}
+
+/// Compares the address with the rule at `at`.
+priv fn matches_pattern(data: [u8], at: u64, mask: u32, text: [u8], lower: [u8], ask: Ask, mut regexes: Regexes) -> bool {
+    let from = place(data, at + 4)
+    let pattern = data[from..from + place(data, at + 8)]
+    let url = if mask & MATCH_CASE != 0 { text } else { lower }
+    if mask & HOST == 0 {
+        if mask & (GLOB | REGEX) != 0 { return matches_special(at, mask, pattern, url, 0, mut regexes) }
+        if pattern.is_empty() { return true }
+        return match mask & (LEFT | RIGHT) {
+            0 => contains(url, 0, pattern)
+            LEFT => url.starts_with(pattern)
+            RIGHT => url.ends_with(pattern)
+            _ => url.eq(pattern)
+        }
+    }
+    let name = place(data, at + 12)
+    let host = data[name..name + place(data, at + 16)]
+    let own = text[ask.parts.host..ask.parts.host_end]
+    let found = find_host(host, own, mask & HOST_GLOB != 0)
+    if found == NOWHERE && !host.is_empty() { return false }
+    if mask & (GLOB | REGEX) == 0 {
+        if mask & (LEFT | RIGHT) == RIGHT { return if pattern.is_empty() { ends_with_host(own, host) } else { url.ends_with(pattern) } }
+        if pattern.is_empty() { return true }
+    } else if pattern.is_empty() {
+        return true
+    }
+    let tail = after_host(url, own, host, found, mask, ask)
+    if mask & (GLOB | REGEX) != 0 { return matches_special(at, mask, pattern, url, tail, mut regexes) }
+    match mask & (LEFT | RIGHT) {
+        0 => contains(url, tail, pattern)
+        LEFT => url[tail..].starts_with(pattern)
+        _ => url[tail..].eq(pattern)
+    }
+}
+
+@inline
+priv fn matches_special(at: u64, mask: u32, pattern: [u8], url: [u8], from: u64, mut regexes: Regexes) -> bool {
+    if mask & REGEX != 0 { regexes.matches(at, pattern, url, from) } else { glob_matches(pattern, url, from, mask & LEFT != 0, mask & RIGHT != 0) }
+}
+
+@inline
+priv fn contains(text: [u8], from: u64, needle: [u8]) -> bool { find_or_nowhere(text, from, needle) != NOWHERE }
+
+/// Where the rule's host starts in the request's: on whole labels, and as far right as possible.
+/// A host that is cut off by `*` may end inside a label, and then the first place counts.
+priv fn find_host(rule: [u8], own: [u8], open: bool) -> u64 {
+    let n = rule.len()
+    let end = own.len()
+    if n == 0 || n > end { return NOWHERE }
+    if n == end { return if rule.eq(own) { 0 } else { NOWHERE } }
+    let starts_open = rule[0] == '.'
+    let ends_open = open || rule[n - 1] == '.'
+    // Nearly always the rule names the request's host or a parent of it.
+    if !open && own.ends_with(rule) && (starts_open || own[end - n - 1] == '.') { return end - n }
+    let found = NOWHERE
+    let at: u64 = 0
+    while at + n <= end {
+        at = own.find(at, end, rule)
+        if at == end { break }
+        if (at == 0 || starts_open || own[at - 1] == '.') && (at + n == end || ends_open || own[at + n] == '.') {
+            if open { return at }
+            found = at
+        }
+        at += 1
+    }
+    found
+}
+
+/// `||host^`: the request's host ends with the rule's. A last dot makes no difference.
+priv fn ends_with_host(own: [u8], rule: [u8]) -> bool {
+    let a = if own.ends_with(b".") { own[..own.len() - 1] } else { own }
+    let b = if rule.ends_with(b".") { rule[..rule.len() - 1] } else { rule }
+    a.len() == b.len() || a.ends_with(b)
+}
+
+/// Where the text after the rule's host starts in the address.
+priv fn after_host(url: [u8], own: [u8], rule: [u8], found: u64, mask: u32, ask: Ask) -> u64 {
+    let end = url.len()
+    if rule.is_empty() { return 0 }
+    let host_at = if mask & MATCH_CASE != 0 { find_or_nowhere(url, 0, own) } else { ask.host_at }
+    if host_at != NOWHERE { return std.num.min(host_at + found + rule.len(), end) }
+    let at = find_or_nowhere(url, 0, rule)
+    if at != NOWHERE { return at + rule.len() }
+    if mask & (GLOB | REGEX) != 0 { std.num.min(rule.len(), end) } else { end }
+}
+
+/// The type flag for a request, by the names that browsers and Norr use. Unknown types can still be
+/// stopped by rules that do not care about the type.
+pub fn kind_of(name: str) -> u32 {
+    match name {
+        "beacon" | "ping" => PING
+        "csp_report" => UNMATCHED
+        "document" | "main_frame" => DOCUMENT
+        "font" => FONT
+        "image" | "imageset" => IMAGE
+        "media" => MEDIA
+        "object" | "object_subrequest" => OBJECT
+        "popup" => POPUP
+        "script" => SCRIPT
+        "stylesheet" => STYLESHEET
+        "sub_frame" | "subdocument" => SUBDOCUMENT
+        "websocket" => WEBSOCKET
+        "fetch" | "xhr" | "xmlhttprequest" => XHR
+        _ => OTHER
+    }
+}

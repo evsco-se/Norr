@@ -1,0 +1,224 @@
+/// Compares the filter engine with the Rust version. Reads the same files as `facit/rust` and
+/// writes the same answers in the same form, so that a plain file comparison shows any difference.
+///
+///     bygg SUFFIX OUT LIST...            build a filter file
+///     svar FILTER IN OUT                 1 = stopped, 0 = let through, one line for each address
+///     sidsvar FILTER IN OUT              checksums of what is hidden on each page
+///     sidcss FILTER PAGE                 the style sheet of one page
+///     tolka FILTER IN OUT                how each address is taken apart
+///     matning IN ROUNDS SUFFIX LIST...   time and memory
+namespace norr.tools.facit
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    let n = args.len()
+    let command = if n > 0 { args[0].clone() } else { "" }
+    try {
+        match command {
+            "bygg" if n >= 4 => {
+                let file = build(args[1], args[3..])?
+                say("${file.len()} byte\n")?
+                std.sys.Fs.write(args[2], file)?
+            }
+            "svar" if n == 4 => answers(args[1], args[2], args[3])?
+            "sidsvar" if n == 4 => page_answers(args[1], args[2], args[3])?
+            "sidcss" if n == 3 => {
+                let data = std.sys.Fs.read(args[1])?
+                let work = norr.filter.Work.new()
+                say(norr.filter.PageStyle.open(data, args[2], mut work).css(data))?
+            }
+            "tolka" if n == 4 => parsed(args[1], args[2], args[3])?
+            "matning" if n >= 5 => measure(args[1], args[2].parse_u64()?, args[3], args[4..])?
+            _ => {
+                say("användning: se början av tools/facit.blood\n")?
+                return 2
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { path, .. } => complain("filen gick inte att använda: $path")
+        std.Malformed { at } => complain("felaktig text vid byte $at")
+        norr.filter.TooLarge { .. } => complain("listorna är för stora")
+        _ => complain("något gick fel")
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    let _ = try say("fel: $what\n")
+    1
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
+
+priv fn build(suffixes: str, lists: [str]) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed, norr.filter.TooLarge } {
+    let key = std.crypto.SipKey.random()?
+    let base = norr.filter.suffix_base(key, std.sys.Fs.read_text(suffixes)?)?
+    let b = norr.filter.Builder.new(key, base)
+    for path in lists { b.add_list(std.sys.Fs.read_text(path)?) }
+    norr.filter.Builder.finish(move b)?
+}
+
+/// Calls `f` with each line.
+@inline
+priv fn each_line(text: str, f: [u8] -> ()) {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = bytes.find_byte(at, bytes.len(), '\n')
+        f(bytes[at..end])
+        at = end + 1
+    }
+}
+
+/// One line of a file with requests: address, page and type with tabs between.
+struct Case {
+    url: str
+    page: str
+    kind: u32
+}
+
+priv fn read_case(line: [u8]) -> Case {
+    let f = std.text.from_utf8_lossy(line).split("\t")
+    Case {
+        url: f[0].clone(),
+        page: if f.len() > 1 { f[1].clone() } else { "" },
+        kind: if f.len() > 2 { norr.filter.kind_of(f[2]) } else { norr.filter.kind_of("other") },
+    }
+}
+
+priv fn answers(filter: str, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let data = std.sys.Fs.read(filter)?
+    let text = std.sys.Fs.read_text(from)?
+    let work = norr.filter.Work.new()
+    let out = std.bytes.Bytes.new()
+    let stopped: u64 = 0
+    let count: u64 = 0
+    each_line(text) { line =>
+        let c = read_case(line)
+        let page = norr.filter.Page.open(data, c.page)
+        let stop = norr.filter.should_block(data, page, c.url, c.kind, mut work)
+        count += 1
+        if stop { stopped += 1 }
+        out.push_str(if stop { "1\n" } else { "0\n" })
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+    say("$count adresser, $stopped stoppas\n")?
+}
+
+priv fn page_answers(filter: str, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let data = std.sys.Fs.read(filter)?
+    let text = std.sys.Fs.read_text(from)?
+    let work = norr.filter.Work.new()
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    each_line(text) { line =>
+        let f = std.text.from_utf8_lossy(line).split("\t")
+        let page = f[0].clone()
+        let style = norr.filter.PageStyle.open(data, page, mut work)
+        let names: Vec<str> = []
+        if f.len() > 1 {
+            for name in f[1].split(" ") {
+                if !name.is_empty() { names.push(name.clone()) }
+            }
+        }
+        push_sum(selectors_in(style.css(data)), mut out)
+        push_sum(style.exception_texts(data), mut out)
+        push_sum(selectors_in(style.css_for(data, names)), mut out)
+        let is_web = page.starts_with("http://") || page.starts_with("https://")
+        out.push_str(if is_web && !style.scan_names { "1\n" } else { "0\n" })
+        count += 1
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+    say("$count sidor\n")?
+}
+
+/// The selectors in a style sheet that `PageStyle` has made.
+priv fn selectors_in(css: str) -> Vec<str> {
+    let list: Vec<str> = []
+    for s in css.split_views("{display:none!important}\n") {
+        if !s.is_empty() { list.push(s.to_owned()) }
+    }
+    list
+}
+
+/// Writes how many texts there are and a checksum of them in order.
+priv fn push_sum(move texts: Vec<str>, mut out: std.bytes.Bytes) {
+    std.slice.sort_unstable<str>(mut texts)
+    let h: u64 = 0xCBF29CE484222325
+    for i in 0..texts.len() {
+        if i > 0 { h = fnv(h, "\n") }
+        h = fnv(h, texts[i])
+    }
+    out.push_u64(texts.len())
+    out.push_byte(' ')
+    out.push_hex(h, 16, .Lower)
+    out.push_byte(' ')
+}
+
+priv fn fnv(start: u64, text: [u8]) -> u64 {
+    let h = start
+    for c in text { h = (h ^ c.to_u64()).wrapping_mul(0x100000001B3) }
+    h
+}
+
+priv fn parsed(filter: str, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let data = std.sys.Fs.read(filter)?
+    let text = std.sys.Fs.read_text(from)?
+    let normal = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let odd: u64 = 0
+    each_line(text) { line =>
+        let url = read_case(line).url
+        if norr.filter.normalize(url, mut normal) is .Some(p) {
+            // The short path has to agree with the long one.
+            if norr.filter.split_plain(url) is .Some(q) {
+                if !normal.view_of().eq(url) || p.host != q.host || p.host_end != q.host_end { odd += 1 }
+            }
+            let t: [u8] = normal
+            let domain = norr.filter.domain_start(data, t, p.host, p.host_end)
+            out.push_bytes(t)
+            out.push_byte('\t')
+            out.push_bytes(t[..p.scheme_end])
+            out.push_byte('\t')
+            out.push_bytes(t[p.host..p.host_end])
+            out.push_byte('\t')
+            out.push_bytes(t[domain..p.host_end])
+            out.push_byte('\n')
+        } else {
+            if norr.filter.split_plain(url) is .Some(_) { odd += 1 }
+            out.push_str("-\n")
+        }
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+    say("$odd avvikelser mellan snabb och noggrann tolkning\n")?
+}
+
+priv fn measure(from: str, rounds: u64, suffixes: str, lists: [str]) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, std.Malformed, norr.filter.TooLarge } {
+    let text = std.sys.Fs.read_text(from)?
+    let t0 = std.perf.now_ns()
+    let data = build(suffixes, lists)?
+    let t1 = std.perf.now_ns()
+    let usable = norr.filter.is_usable(data)
+    let t2 = std.perf.now_ns()
+    say("inlasning_text_us;${(t1 - t0) / 1000}\n")?
+    say("inlasning_fardig_us;${(t2 - t1) / 1000};${usable}\n")?
+    say("motor_byte;${data.len()}\n")?
+
+    let cases: Vec<Case> = []
+    let pages: Vec<norr.filter.Page> = []
+    each_line(text) { line =>
+        let c = read_case(line)
+        pages.push(norr.filter.Page.open(data, c.page))
+        cases.push(c)
+    }
+    let work = norr.filter.Work.new()
+    for round in 0..rounds {
+        let start = std.perf.now_ns()
+        let hits: u64 = 0
+        for i in 0..cases.len() {
+            if norr.filter.should_block(data, pages[i], cases[i].url, cases[i].kind, mut work) { hits += 1 }
+        }
+        let tenths = (std.perf.now_ns() - start) * 10 / cases.len()
+        say("adress_ns;${tenths / 10}.${tenths % 10};varv=$round;stoppade=$hits\n")?
+    }
+}

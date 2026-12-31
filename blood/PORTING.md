@@ -1,8 +1,52 @@
 # Norr i Blood – analys och plan
 
-**Status: fas 1 är klar.** Kartläggningen är gjord, Blood är installerat och de tre proven är godkända. Ingen del av Norr är portad ännu. Fas 2 börjar först efter ett godkännande.
+**Status: fas 3 pågår.** Filtermotorn och profildelen är portade och ger samma svar som Rust. Fönster, webbmotor, skript och menysidor återstår.
 
-**Kort svar:** det går att bygga ett skal i Blood runt WebView2. Porta i etapper och börja med filtermotorn. Om den inte ger samma svar som i dag, eller är tydligt långsammare, är det bättre att stanna där. Hela bedömningen står längst ned.
+Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
+
+## Läget
+
+| Del | Läge | Kontrollerat mot Rust |
+|---|---|---|
+| Filtermotor (`norr/filter`) | Portad | 120 000 adresser och 17 697 sidor med alla sex listorna: 0 skillnader. Slumpade listor: se nedan. |
+| Inställningar, bokmärken, historik, session och adresstolkning (`norr/profile`) | Portad, utom krypteringen som hör ihop med Windows-skalet | 48 000 slumpade frågor: 1 skillnad, som är medveten (nr 6) |
+| Hämtning av filterlistor | Återstår | |
+| Skriptsystem | Återstår | |
+| Fönster, flikar och adressfält | Återstår | |
+| Menysidor | Återstår | |
+
+### Så körs kontrollerna
+
+| Vad | Kommando |
+|---|---|
+| Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
+| Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
+| Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
+| Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1` |
+
+`blood\facit\data` innehåller 3 000 adresser, 400 sidor och 500 profilfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
+
+### Skillnader mot Rust
+
+De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och räknar allt annat som fel.
+
+1. **Ogiltiga värdnamn.** Ett värdnamn som kräver punycode och samtidigt har tecken som inte får finnas i ett värdnamn, till exempel `foo.baz[:å`, vägras i Blood. Rust godtar det. Webbmotorn skickar aldrig sådana adresser.
+2. **Ovanliga reguljära uttryck.** Klasser i klasser (`[a[b]]`), mängdräkning (`&&`, `--`, `~~`) och ordgränserna `\<` och `\>` stöds inte. En sådan regel hoppas över. Ingen av de sex listorna använder dem.
+3. **Regel som slutar med ett ensamt `\`.** Regeln är ogiltig i båda. I Rust slår den också ut en eller flera andra regler, beroende på var den hamnar. I Blood faller bara regeln själv bort.
+4. **`,##.x:remove()`**, alltså en döljregel med en åtgärd och bara tomma adresser. Rust döljer `.x` överallt. Blood hoppar över regeln.
+5. **Ordningen i CSS:en.** Blood kan skriva samma väljare i en annan ordning och utan dubbletter. Samma element döljs.
+6. **Grekiskt sigma i slutet av ord.** Sökförslagen skiljer på `Σ` och `ς` i slutet av ett ord. Rust gör inte det.
+7. **`secure_delete` saknas i databaspaketet.** Raderade rader kan ligga kvar i filen tills platsen används igen. Historik, session och privata domäner är krypterade i filen.
+8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
+9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte.
+
+### Licens
+
+Filtermotorn bygger på adblock-rust och har därför licensen MPL 2.0, se `norr/filter/NOTICE.md`.
+
+## Fas 1: kort svar
+
+Det går att bygga ett skal i Blood runt WebView2. Porta i etapper och börja med filtermotorn. Om den inte ger samma svar som i dag, eller är tydligt långsammare, är det bättre att stanna där. Hela bedömningen står längst ned.
 
 | | |
 |---|---|
