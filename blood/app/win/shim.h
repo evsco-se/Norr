@@ -37,7 +37,7 @@ enum Kind : uint32_t {
     ON_ENGINE = 30, ON_VIEW, ON_ASK_GO, ON_SOURCE, ON_HISTORY, ON_TITLE, ON_LOADED, ON_ASK_WINDOW, ON_ASK_LOAD, ON_CONTENT,
     ON_DOM, ON_MESSAGE, ON_SOUND, ON_FULL, ON_FAILED, ON_ASK_RIGHT, ON_ASK_SAVE, ON_SAVING, ON_ICON, ON_DONE,
     ON_SHUT, ON_ASLEEP, ON_VIEW_FOCUS, ON_FRAME,
-    ON_FETCHED = 60, ON_CHILD,
+    ON_FETCHED = 60, ON_CHILD, ON_HELLO,
 };
 
 enum Pointer : int64_t { MOVE, LEAVE, DOWN, UP, CANCEL };
@@ -45,6 +45,19 @@ enum Pointer : int64_t { MOVE, LEAVE, DOWN, UP, CANCEL };
 // Hands an event to Blood and returns the answer. When Blood is at work already, the event waits
 // for its turn, and `otherwise` is the answer.
 int64_t ask(Event event, std::string text = {}, std::string more = {}, int64_t otherwise = 0);
+
+// Keep WebView messages in a single buffer, including messages too short for
+// std::string to use the heap. Only the pointer moves between fibers.
+struct PrivateText {
+    std::vector<uint8_t> bytes;
+    PrivateText(const wchar_t *text, size_t units);
+    PrivateText(const PrivateText &) = delete;
+    PrivateText &operator=(const PrivateText &) = delete;
+    void wipe() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+    ~PrivateText() { wipe(); }
+};
+void ask_web(Event event, std::unique_ptr<PrivateText> text, std::string source);
+extern "C" void nw_hello_cancel(uint32_t frame);
 
 // Runs `work` from the message loop, when nothing else is going on. Works from any thread.
 void on_loop(std::function<void()> work);

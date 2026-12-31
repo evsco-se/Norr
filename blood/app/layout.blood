@@ -45,6 +45,7 @@ enum Act {
     ViewSource
     PictureInPicture
     Menu
+    Vault
     Scripts
     Next
     Previous

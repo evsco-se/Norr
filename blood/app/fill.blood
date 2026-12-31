@@ -1,0 +1,183 @@
+/// Manual login filling. The helper is fixed code in a new isolated world of the top frame.
+/// Its parameters are values, never part of JavaScript source.
+namespace app
+
+const TAG_FILL_TREE: u32 = 14
+const TAG_FILL_WORLD: u32 = 15
+const TAG_FILL_DONE: u32 = 16
+priv const FILL_FAILED: str = "Det gick inte att fylla i inloggningen på den här sidan."
+
+/// A panel is a new WebView every time. Neither its id nor a tab's id is reused.
+struct Fill {
+    to: u32
+    tab: u32
+    trip: i64
+    site: str
+    url: str
+    revision: u64
+    id: str
+    number: u32
+    stage: u32
+}
+
+fn Fill.current(f: Fill, panel: Panel, tab: Tab) -> bool {
+    if !panel.shown || panel.page != f.to || tab.id != f.tab || tab.loading || tab.trip != f.trip { return false }
+    let .Some(url) = tab.actual_url() else { return false }
+    url == tab.url && url == f.url && norr.user.vault_origin(url) == .Some(f.site.clone())
+}
+
+priv fn Fill.live(f: Fill) -> bool needs { Web } {
+    live_source(f.to, "about:blank") && live_source(f.tab, f.url)
+}
+
+fn App.start_fill(mut a: App, to: u32, id: str) needs { Desk } fails { norr.user.Refused } {
+    if to == 0 || to != a.panel.page || !a.panel.shown || id.len() != 32 || !std.enc.is_lower_hex(id) {
+        fail norr.user.Refused { text: BAD }
+    }
+    if a.active >= a.tabs.len() { fail norr.user.Refused { text: NOT_READY } }
+    let t = a.tabs[a.active]
+    if t.loading || t.actual_url() != .Some(t.url.clone()) { fail norr.user.Refused { text: NOT_READY } }
+    let .Some(site) = norr.user.vault_origin(t.url) else {
+        fail norr.user.Refused { text: "Öppna en säker HTTPS-sida först." }
+    }
+    // Leave the low byte for the kind of reply. Never reuse a number on overflow.
+    if a.last_fill >= 0xFFFFFF { fail norr.user.Refused { text: FILL_FAILED } }
+    a.last_fill += 1
+    let fill = Fill {
+        to, tab: t.id, trip: t.trip, site, url: t.url.clone(), revision: a.vault_revision
+        id: id.clone(), number: a.last_fill, stage: TAG_FILL_TREE
+    }
+    a.panel.fill = .None
+    if !fill.live() || !Web.call(fill.tab, TAG_FILL_TREE | fill.number << 8, b"Page.getFrameTree", b"{}") {
+        fail norr.user.Refused { text: FILL_FAILED }
+    }
+    a.panel.fill = .Some(fill)
+}
+
+@derive(Eq)
+enum FillAnswer {
+    Frame(str, str)
+    World(u64)
+    Done(str)
+}
+
+/// Refuse duplicate keys where two different answers could change the decision.
+priv fn repeated_field(node: std.json.DocNode, key: str) -> bool {
+    let fields = node.fields()
+    let found = false
+    while fields.next(node) is .Some(field) {
+        if !field.key_eq(key) { continue }
+        if found { return true }
+        found = true
+    }
+    false
+}
+
+priv fn fill_error(node: std.json.DocNode, key: str) -> bool {
+    repeated_field(node, key) || (node.get(key) is .Some(value) && !value.is_null())
+}
+
+/// All JSON returned by the browser must be well formed. In particular, never accept an
+/// iframe in place of the root, an error document, or a reply carrying an exception.
+fn fill_reply(tag: u32, text: str, site: str) -> Option<FillAnswer> {
+    if text.is_empty() || text.len() > 1 << 20 { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_with(text, .{ surrogates: .Reject }) else { return .None }
+    let root = doc.root()
+    if fill_error(root, "exceptionDetails") || fill_error(root, "error") { return .None }
+    match tag {
+        TAG_FILL_TREE => {
+            if repeated_field(root, "frameTree") { return .None }
+            let tree = root.get("frameTree")?
+            if repeated_field(tree, "frame") { return .None }
+            let frame = tree.get("frame")?
+            if repeated_field(frame, "url") || repeated_field(frame, "id") || fill_error(frame, "unreachableUrl") { return .None }
+            if repeated_field(frame, "urlFragment") { return .None }
+            let url = frame.get("url")?.as_str()?
+            if norr.user.vault_origin(url)? != site { return .None }
+            let fragment = if frame.get("urlFragment") is .Some(value) { value.as_str()? } else { "" }
+            if url.len() + fragment.len() > 16384 || (!fragment.is_empty() && !fragment.starts_with("#")) { return .None }
+            let id = frame.get("id")?.as_str()?
+            if id.is_empty() || id.len() > 1024 || norr.text.has_control(id) { return .None }
+            .Some(.Frame(id, "$url$fragment"))
+        }
+        TAG_FILL_WORLD => {
+            if repeated_field(root, "executionContextId") { return .None }
+            let id = root.get("executionContextId")?.as_u64()?
+            if id == 0 || id > 0x7FFFFFFF { return .None }
+            .Some(.World(id))
+        }
+        TAG_FILL_DONE => {
+            if repeated_field(root, "result") { return .None }
+            let result = root.get("result")?
+            if repeated_field(result, "value") { return .None }
+            let reason = result.get("value")?.as_str()?
+            if reason.len() > 256 || !known_fill_result(reason) { return .None }
+            .Some(.Done(reason))
+        }
+        _ => .None
+    }
+}
+
+/// These are the only messages the fixed helper in assets/fill.js returns. Never echo
+/// arbitrary page text, exception details or credentials in an error.
+priv fn known_fill_result(reason: str) -> bool {
+    match reason {
+        "" | "Webbplatsen stämmer inte med den sparade inloggningen." |
+        "Öppna sidan utan inloggningsuppgifter i adressen." |
+        "Visa ett enda redigerbart lösenordsfält på sidan." |
+        "Inloggningar fylls inte i vid registrering eller lösenordsbyte." |
+        "Formuläret kan skicka uppgifter till en annan webbplats." |
+        "Inloggningsformuläret måste använda POST för att skydda lösenordet." |
+        "Det går inte att välja rätt användarnamnsfält." |
+        "Det gick inte att fylla i inloggningen på sidan." => true
+        _ => false
+    }
+}
+
+priv fn Fill.populate(f: Fill, profile: str, context: u64) -> bool needs { Desk } fails { norr.user.Refused } {
+    let (user, sealed) = norr.user.vault_get(profile, f.id, f.site)?
+    let code = json_text(asset("fill.js"))
+    let prefix = "{\"executionContextId\":$context,\"functionDeclaration\":$code,\"arguments\":[{\"value\":${json_text(f.site)}},{\"value\":${json_text(user)}},{\"value\":"
+    if !f.live() { fail norr.user.Refused { text: NOT_READY } }
+    let plain = unseal_secret(sealed)?
+    let params = secret_json(prefix, plain, "}],\"returnByValue\":true,\"silent\":true}")
+    Win.wipe(mut plain)
+    let sent = f.live() && Web.call(f.tab, TAG_FILL_DONE | f.number << 8, b"Runtime.callFunctionOn", params)
+    Win.wipe(mut params)
+    sent
+}
+
+/// Recheck the panel, document and active tab at every asynchronous boundary.
+/// Ignore a late reply from another operation. Consume each stage only once.
+fn App.fill_done(mut a: App, i: u64, tag: u32, number: u32, well: bool, text: str) needs { Desk } {
+    let .Some(pending) = a.panel.fill else { return }
+    if number != pending.number || tag != pending.stage { return }
+    let .Some(f) = std.mem.take(mut a.panel.fill) else { return }
+    if i != a.active || i >= a.tabs.len() || f.revision != a.vault_revision || !f.current(a.panel, a.tabs[i]) || !f.live() {
+        return a.say_error(f.to, NOT_READY)
+    }
+    if !well { return a.say_error(f.to, FILL_FAILED) }
+    let .Some(answer) = fill_reply(tag, text, f.site) else { return a.say_error(f.to, FILL_FAILED) }
+    match answer {
+        .Frame(id, url) => {
+            if url != f.url { return a.say_error(f.to, NOT_READY) }
+            let params = "{\"frameId\":${json_text(id)},\"worldName\":\"Norr.Login\"}"
+            if !Web.call(f.tab, TAG_FILL_WORLD | f.number << 8, b"Page.createIsolatedWorld", params) {
+                return a.say_error(f.to, FILL_FAILED)
+            }
+            f.stage = TAG_FILL_WORLD
+        }
+        .World(context) => {
+            match try f.populate(a.profile, context) {
+                .Err(e) => return a.say_error(f.to, e.text)
+                .Ok(false) => return a.say_error(f.to, FILL_FAILED)
+                .Ok(true) => f.stage = TAG_FILL_DONE
+            }
+        }
+        .Done(reason) => {
+            if reason.is_empty() { return a.post(.HidePanel) }
+            return a.say_error(f.to, reason)
+        }
+    }
+    a.panel.fill = .Some(f)
+}

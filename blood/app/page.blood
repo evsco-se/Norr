@@ -84,6 +84,7 @@ fn App.ask_go(mut a: App, i: u64, e: Event, url: str) -> bool needs { Desk } {
         return false
     }
     if a.tabs[i].trip != e.a {
+        if i == a.active { a.lock_vault() }
         a.tabs[i].trip = e.a
         a.tabs[i].wake()
         a.tabs[i].rest.reloadable = false
@@ -204,7 +205,7 @@ priv const SOURCE_THEME: str = r"
 "
 
 /// Adds the page to the history.
-fn App.note_visit(mut a: App, i: u64) needs { std.sys.Clock } {
+fn App.note_visit(mut a: App, i: u64) needs { std.sys.Clock, std.sys.Fs, norr.user.Seal } {
     if a.tabs[i].private { return }
     let .Some(url) = a.tabs[i].actual_url() else { return }
     if url == HOME || a.needs_private(url) { return }
@@ -252,12 +253,12 @@ fn App.page_says(mut a: App, i: u64, e: Event) needs { Desk } {
     }
     let top = a.tabs[i].page.clone()
     if a.tabs[i].is_own() {
-        if norr.user.page_name(from) is .Some(_) { a.post(.Message(id, trip, e.words())) }
+        if norr.user.page_name(from) is .Some(name) && norr.user.page_name(top) == .Some(name) { a.receive_own(id, trip, e) }
         return
     }
     let on_start_page = a.tabs[i].is_home() && from == HOME && top == HOME
     if e.a == 0 {
-        if on_start_page && !a.tabs[i].private && !a.tabs[i].source.is_shown() { a.post(.Message(id, trip, e.words())) }
+        if on_start_page && !a.tabs[i].private && !a.tabs[i].source.is_shown() { a.post(.Message(id, trip, Incoming { text: e.words() })) }
         return
     }
     let text = e.words()

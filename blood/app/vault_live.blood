@@ -1,0 +1,48 @@
+/// A queued panel action and its asynchronous results must refer to the
+/// original tab and the complete address that WebView2 is still showing.
+namespace app
+
+fn matches_source(expected: str, actual: [u8], reported: u64) -> bool {
+    !expected.is_empty() && expected.len() == reported && std.bytes.eq(expected, actual)
+}
+
+/// The engine returns the full length, even when the caller's buffer is shorter.
+fn live_source(id: u32, expected: str) -> bool needs { Web } {
+    if id == 0 || expected.is_empty() || expected.len() > 16384 { return false }
+    let bytes: Vec<u8> = Vec.filled(expected.len(), 0)
+    let size = Web.source(id, mut bytes)
+    matches_source(expected, bytes, size)
+}
+
+fn VaultOwner.live(owner: VaultOwner) -> bool needs { Web } {
+    live_source(owner.tab, owner.url) && (owner.tab == owner.to || live_source(owner.to, "about:blank"))
+}
+
+fn Incoming.matches(data: Incoming, target: Option<VaultOwner>) -> bool {
+    data.sender is .Some(_) && data.sender == target
+}
+
+fn App.check_sender(a: App, to: u32, data: Incoming, m: std.json.Cursor) needs { Web } fails { norr.user.Refused } {
+    let cmd = text_in(m, "cmd")?
+    if (cmd.starts_with("vault") || cmd.starts_with("privacy")) && !data.matches(a.owner_of_vault(to)) {
+        fail norr.user.Refused { text: BAD }
+    }
+}
+
+/// A vault edit can change the login name and password without changing its id.
+struct VaultList {
+    revision: u64 = 0
+    owner: Option<VaultOwner> = .None
+}
+
+fn VaultList.current(list: VaultList, revision: u64) -> bool {
+    revision != 0 && list.revision == revision
+}
+
+fn VaultList.selected(list: VaultList, owner: VaultOwner, revision: u64) -> bool {
+    list.current(revision) && list.owner is .Some(who) && who == owner
+}
+
+fn Verification.fresh(v: Verification, revision: u64) -> bool {
+    v.login is .None || (revision != 0 && v.revision == revision)
+}

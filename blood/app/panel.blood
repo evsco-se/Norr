@@ -3,6 +3,8 @@
 namespace app
 
 struct Panel {
+    logins: VaultList = VaultList {}
+    fill: Option<Fill> = .None
     /// Its number in the engine. 0 when there is no panel.
     page: u32 = 0
     /// What it was opened for: `tabs`, `shield`, `star` or `scripts`.
@@ -30,6 +32,7 @@ fn Panel.button(p: Panel) -> Act {
         "shield" => .Shield
         "star" => .Star
         "scripts" => .Scripts
+        "vault" => .Vault
         _ => .None
     }
 }
@@ -48,6 +51,7 @@ fn App.show_panel(mut a: App, what: str) needs { Desk } {
 }
 
 fn App.hide_panel(mut a: App) needs { Desk } {
+    a.lock_vault()
     if a.panel.page == 0 { return }
     a.end_code(true)
     a.cancel_job()
@@ -75,9 +79,9 @@ fn App.panel_event(mut a: App, e: Event) needs { Desk } {
             Win.answer(if own { 0 } else { 1 })
         }
         MESSAGE => {
-            if e.b != 0 || e.more_words() != "about:blank" { return }
+            if e.b != 0 || e.more_words() != "about:blank" || !live_source(a.panel.page, "about:blank") { return }
             if e.a == 2 || e.text > MAX_TEXT { return a.say_error(a.panel.page, TOO_LARGE) }
-            a.post(.PanelMessage(e.words()))
+            a.receive_own(a.panel.page, 0, e)
         }
         _ => {}
     }
@@ -138,7 +142,7 @@ fn App.panel_page_loaded(a: App) needs { Desk } { if a.panel.docked { a.say_stat
 fn App.tell_panel(a: App, json: str) needs { Web } { if a.panel.page != 0 { let _ = Web.post(a.panel.page, json) } }
 
 @derive(std.Json)
-priv struct ErrorNews {
+struct ErrorNews {
     event: str = "error"
     text: str
 }
@@ -163,8 +167,7 @@ priv struct StateNews {
     source: bool
     pip: bool
     origin: Option<str>
-    /// Only the passwords use this, and they are not part of the port.
-    secure: Option<str> = .None
+    secure: Option<str>
     title: str
     tabs: Vec<TabView>
     active: u64
@@ -189,6 +192,7 @@ fn App.say_state(a: App, to: u32, screen: str) needs { Desk } {
     let own = t.is_home() || t.is_own() || t.source.is_shown()
     let _ = Web.post(to, std.json.encode<StateNews>(StateNews {
         screen: screen.clone(), url: if own { "" } else { t.url.clone() }, source: t.source.is_shown(), pip: t.is_floating()
+        secure: t.login_site()
         origin: norr.script.origin(t.actual_url() ?? ""), title: t.title.clone()
         tabs: [TabView { title: v.title.clone(), url: v.url.clone(), icon: a.icons.text_of_tab(v.id), private: v.private, audio: v.audio, sleeping: v.asleep } for v in a.tabs]
         active: a.active, bookmarks: a.bookmarks.items.clone(), blocked: t.blocked, total: a.settings.blocked
@@ -221,11 +225,13 @@ fn value_in(m: std.json.Cursor, name: str) -> std.json.Cursor fails { norr.user.
 }
 
 /// A message from the panel. The user has one panel, so an old message is about nothing now.
-fn App.panel_says(mut a: App, text: str) needs { Desk } {
+fn App.panel_says(mut a: App, data: Incoming) needs { Desk } {
     if a.panel.page == 0 { return }
     let to = a.panel.page
     let problem = try {
-        a.panel_command(to, message(text)?)?
+        let m = message(data.text)?
+        a.check_sender(to, data, m)?
+        a.panel_command(to, m, data.envelope)?
         ""
     } catch {
         norr.user.Refused { text } => text
@@ -241,7 +247,7 @@ fn message(text: str) -> std.json.Cursor fails { norr.user.Refused } {
 }
 
 /// What the panel and the pages ask for. The answers go to `to`.
-fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor, envelope: [u8]) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
     let cmd = text_in(m, "cmd")?
     match cmd {
         "ready" => a.say_state(to, a.panel.what)
@@ -261,8 +267,7 @@ fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fai
         "action" => a.panel_action(m)?
         "bookmarkIcons" => a.say_icons(to, value_in(m, "sites")?)
         "historyList" | "historyRemove" | "historyClear" => a.history_command(to, cmd, m)?
-        "privacyLock" => {}
-        "privacyUnlock" | "privacyAdd" | "privacyRemove" => fail norr.user.Refused { text: "Listan går inte att ändra i Norr-Blood, eftersom Windows Hello saknas." }
+        "privacyLock" | "privacyUnlock" | "privacyAdd" | "privacyRemove" => a.privacy_command(to, cmd, m)?
         "bookmarkOpen" | "historyOpen" => a.open_saved(cmd, m)?
         "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" => {
             a.bookmark_command(to, cmd, m)?
@@ -275,10 +280,9 @@ fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fai
             if to != a.panel.page { fail norr.user.Refused { text: BAD } }
             a.script_command(cmd, m)?
         }
-        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultFill" | "vaultReveal" => {
-            fail norr.user.Refused { text: "Lösenord finns inte i Norr-Blood." }
+        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultFill" | "vaultReveal" | "vaultCancel" => {
+            a.vault_command(to, cmd, m, envelope)?
         }
-        "vaultCancel" => {}
         _ => fail norr.user.Refused { text: BAD }
     }
 }

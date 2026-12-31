@@ -138,15 +138,28 @@ static void release_held(View *view) {
 // ── Messages and frames ─────────────────────────────────────────────────────────────────────
 
 static void message(uint32_t id, uint32_t frame, ICoreWebView2WebMessageReceivedEventArgs *args) {
-    std::string text, source = text_of(args, &ICoreWebView2WebMessageReceivedEventArgs::get_Source);
+    std::string source = text_of(args, &ICoreWebView2WebMessageReceivedEventArgs::get_Source);
     LPWSTR raw = nullptr;
     bool plain = SUCCEEDED(args->TryGetWebMessageAsString(&raw));
     if (!plain && FAILED(args->get_WebMessageAsJson(&raw))) return;
+    if (!raw) return;
     // A page can send anything, so the size is checked before the text is converted.
-    bool fits = wcsnlen(raw, MAX_MESSAGE + 1) <= MAX_MESSAGE;
-    if (fits) text = narrow(raw);
+    size_t units = wcsnlen(raw, MAX_MESSAGE + 1);
+    bool fits = units <= MAX_MESSAGE;
+    auto text = fits ? std::make_unique<PrivateText>(raw, units) : nullptr;
+    size_t wipe = units * sizeof(wchar_t);
+    if (!fits) {
+        // Even a refused message may contain a password. Ask the allocator
+        // for its full extent without scanning unbounded input.
+        ComPtr<IMalloc> allocator;
+        if (SUCCEEDED(CoGetMalloc(1, &allocator))) {
+            size_t size = allocator->GetSize(raw);
+            if (size != SIZE_MAX && size > wipe) wipe = size;
+        }
+    }
+    SecureZeroMemory(raw, wipe);
     CoTaskMemFree(raw);
-    ask({.kind = ON_MESSAGE, .view = id, .a = !fits ? 2 : plain, .b = frame}, text, source);
+    ask_web({.kind = ON_MESSAGE, .view = id, .a = !fits ? 2 : plain, .b = frame}, std::move(text), std::move(source));
 }
 
 enum FrameNews : int64_t { FRAME_NEW, FRAME_GONE, FRAME_LOADING };
@@ -617,6 +630,14 @@ void views_moved() {
 
 extern "C" uint64_t nw_source(uint32_t id, uint8_t *out, size_t len) { return copy_out(text_of(page_of(id), &ICoreWebView2::get_Source), out, len); }
 
+// The engine owns the read-only callback buffer. Our copy is wiped after delivery.
+static void json_done(uint32_t id, uint32_t tag, HRESULT hr, LPCWSTR json) {
+    size_t units = json ? wcsnlen(json, MAX_MESSAGE + 1) : 0;
+    bool fits = SUCCEEDED(hr) && json && units <= MAX_MESSAGE;
+    auto text = fits ? std::make_unique<PrivateText>(json, units) : nullptr;
+    ask_web({.kind = ON_DONE, .view = id, .a = tag, .b = fits}, std::move(text), {});
+}
+
 // Runs a script in a page or one of its frames. With a tag, a DONE event has what it gave.
 extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t *script, size_t len) {
     View *view = find(id);
@@ -624,8 +645,7 @@ extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t 
     std::wstring js = wide(script, len);
     ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> done;
     if (tag) done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>([=](HRESULT hr, LPCWSTR json) {
-        bool fits = json && wcsnlen(json, MAX_MESSAGE + 1) <= MAX_MESSAGE;
-        ask({.kind = ON_DONE, .view = id, .a = tag, .b = SUCCEEDED(hr) && fits}, fits ? narrow(json) : std::string());
+        json_done(id, tag, hr, json);
         return S_OK;
     });
     if (!frame) return SUCCEEDED(view->web->ExecuteScript(js.c_str(), done.Get()));
@@ -633,9 +653,28 @@ extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t 
     return at != view->frames.end() && SUCCEEDED(at->second->ExecuteScript(js.c_str(), done.Get()));
 }
 
+// A password may appear in a JSON value sent to a panel or to an isolated
+// JavaScript world. The caller owns the UTF-8 bytes and clears them separately.
+struct PrivateWide {
+    std::vector<wchar_t> text;
+    PrivateWide(const uint8_t *bytes, size_t len) {
+        if (!bytes || !len || len > INT_MAX || memchr(bytes, 0, len)) return;
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, nullptr, 0);
+        if (!n) return;
+        text.resize((size_t)n + 1);
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, text.data(), n) != n) text[0] = 0;
+    }
+    PrivateWide(const PrivateWide &) = delete;
+    PrivateWide &operator=(const PrivateWide &) = delete;
+    ~PrivateWide() { if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t)); }
+    bool valid() const { return !text.empty() && text.front(); }
+};
+
 extern "C" bool nw_post(uint32_t id, const uint8_t *json, size_t len) {
     ICoreWebView2 *web = page_of(id);
-    return web && SUCCEEDED(web->PostWebMessageAsJson(wide(json, len).c_str()));
+    if (!web) return false;
+    PrivateWide value(json, len);
+    return value.valid() && SUCCEEDED(web->PostWebMessageAsJson(value.text.data()));
 }
 
 // A script that every new document starts with. The one in slot 1 replaces the one before it, and
@@ -711,14 +750,26 @@ extern "C" void nw_wake(uint32_t id) {
 
 extern "C" bool nw_sleeping(uint32_t id) { return flag_of(as<ICoreWebView2_3>(page_of(id)).Get(), &ICoreWebView2_3::get_IsSuspended); }
 
-// Asks for the list of pages that back and forward lead to. A DONE event has it as JSON.
-extern "C" bool nw_steps(uint32_t id, uint32_t tag) {
+static bool call(uint32_t id, uint32_t tag, LPCWSTR method, LPCWSTR params) {
     ICoreWebView2 *web = page_of(id);
-    return web && SUCCEEDED(web->CallDevToolsProtocolMethod(L"Page.getNavigationHistory", L"{}",
+    return web && SUCCEEDED(web->CallDevToolsProtocolMethod(method, params,
         Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([=](HRESULT hr, LPCWSTR json) {
-            ask({.kind = ON_DONE, .view = id, .a = tag, .b = SUCCEEDED(hr)}, narrow(json));
+            json_done(id, tag, hr, json);
             return S_OK;
         }).Get()));
+}
+
+// Uses only this WebView's own protocol endpoint. Blood supplies the method,
+// parameters and request tag and checks the current document at every step.
+extern "C" bool nw_call(uint32_t id, uint32_t tag, const uint8_t *method, size_t method_len, const uint8_t *params, size_t len) {
+    if (method_len > 256 || len > MAX_MESSAGE) return false;
+    PrivateWide name(method, method_len), data(params, len);
+    return name.valid() && data.valid() && call(id, tag, name.text.data(), data.text.data());
+}
+
+// Asks for the list of pages that back and forward lead to. A DONE event has it as JSON.
+extern "C" bool nw_steps(uint32_t id, uint32_t tag) {
+    return call(id, tag, L"Page.getNavigationHistory", L"{}");
 }
 
 // Asks for the site's icon. An ICON event has the pixels. False when the site has none.

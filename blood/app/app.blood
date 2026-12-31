@@ -34,6 +34,10 @@ linear struct App {
     documents: Documents = Documents {}
     updating: Updating = Updating {}
     panel: Panel = Panel {}
+    vault: VaultAccess = VaultAccess {}
+    /// Shared by every window. A write invalidates every earlier selection.
+    vault_revision: u64 = 1
+    last_fill: u32 = 0
     scripts: Scripts = Scripts {}
 
     tabs: Vec<Tab> = []
@@ -130,8 +134,8 @@ enum Task {
     Fatal(str)
     SaveAs(u32)
     /// A message from one of Norr's own pages: the tab, its document and the text.
-    Message(u32, i64, str)
-    PanelMessage(str)
+    Message(u32, i64, Incoming)
+    PanelMessage(u32, Incoming)
     HidePanel
 }
 
@@ -185,7 +189,23 @@ fn App.label(a: App, url: str) -> str {
 }
 
 /// Whether the user wants this address in a private tab.
-fn App.needs_private(a: App, url: str) -> bool { !url.starts_with(HOME) && a.domains.covers(url) }
+fn App.needs_private(mut a: App, url: str) -> bool needs { std.sys.Fs, norr.user.Seal } {
+    if url.starts_with(HOME) { return false }
+    a.refresh_domains()
+    a.domains.covers(url)
+}
+
+fn App.refresh_domains(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+    if a.domains.refresh(a.profile) { a.restrict_saved_tabs() }
+}
+
+/// Never offer an ordinary tab from a now private address, even from the previous session.
+fn App.restrict_saved_tabs(mut a: App) {
+    let count = a.closed.len()
+    a.closed = [u.clone() for u in a.closed if !a.domains.covers(u)]
+    if count != a.closed.len() { a.unsaved.closed = true }
+    a.previous = [t.clone() for t in a.previous if !a.domains.covers(t.url)]
+}
 
 /// Whether requests are stopped on the page that a tab shows.
 fn App.protects(a: App, private: bool, url: str) -> bool {
@@ -558,6 +578,9 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         .Menu => a.main_menu()
         .Tabs => a.show_panel("tabs")
         .Shield => a.show_panel("shield")
+        .Vault => {
+            if a.tabs[a.active].login_site() is .Some(_) { a.show_panel("vault") } else { a.open_page("losenord") }
+        }
         .Scripts => a.show_panel("scripts")
         .Back | .Forward | .Reload | .Refresh => {
             if Win.field_focused() { a.sync(true) }
@@ -698,6 +721,7 @@ fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act 
             'T' => .Restore
             'B' => .ToggleBar
             'K' => .Scripts
+            'P' => .Vault
             'I' => .DevTools
             'S' => .Shield
             0x09 => .Previous

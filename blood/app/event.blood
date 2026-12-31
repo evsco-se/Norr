@@ -88,6 +88,8 @@ const PAGE_FOCUS: u32 = 52
 const FRAME: u32 = 53
 /// The helper has ended with the exit code `a`.
 const HELPER: u32 = 61
+/// Only from the WinRT completion queue. The request is a and success is b == 1.
+const HELLO: u32 = 62
 
 /// What the mouse did.
 const MOVE: u32 = 0

@@ -1,0 +1,236 @@
+/// One-shot verification for a password or a short-lived list of private domains.
+/// Requests follow a window, never a document or tab that replaces the one that asked.
+namespace app
+
+priv const ABORTED: str = "Verifieringen avbröts eller Windows Hello är inte tillgängligt."
+priv const NO_HELLO: str = "Kunde inte starta Windows Hello."
+priv const LOCKED: str = "Lås upp domänlistan med Windows Hello först."
+
+@derive(Eq)
+struct VaultOwner {
+    frame: u32
+    to: u32
+    tab: u32
+    trip: i64
+    url: str = ""
+}
+
+struct Verification {
+    owner: VaultOwner
+    token: u64
+    at: u64
+    /// None asks for the private domains.
+    login: Option<str>
+    revision: u64 = 0
+}
+
+struct VaultAccess {
+    pending: Option<Verification> = .None
+    unlocked: Option<(VaultOwner, u64)> = .None
+}
+
+fn Tab.login_site(t: Tab) -> Option<str> {
+    if t.is_home() || t.is_own() || t.source.is_shown() { return .None }
+    norr.user.vault_origin(t.actual_url()?)
+}
+
+fn App.vault_address(a: App, to: u32) -> Option<VaultOwner> {
+    if a.active >= a.tabs.len() || to == 0 { return .None }
+    let tab = a.tabs[a.active]
+    // The same panel can switch screens before its first resize message.
+    if to != a.panel.page && (to != tab.id || tab.private || !tab.is_own() || tab.source.is_shown()) {
+        return .None
+    }
+    if !tab.ready || tab.url != tab.page || tab.page.len() > 16384 { return .None }
+    .Some(VaultOwner { frame: a.frame, to, tab: tab.id, trip: tab.trip, url: tab.page.clone() })
+}
+
+fn App.owner_of_vault(a: App, to: u32) -> Option<VaultOwner> needs { Web } {
+    let owner = a.vault_address(to)?
+    if owner.live() { .Some(owner) } else { .None }
+}
+
+fn Verification.valid(v: Verification, who: VaultOwner, front: u32, token: u64, now: u64, success: bool) -> bool {
+    success && token != 0 && v.token == token && who == v.owner && front == who.frame && now >= v.at && now - v.at <= 90_000_000_000
+}
+
+fn domain_access(at: u64, now: u64) -> bool { now >= at && now - at < 60_000_000_000 }
+
+priv fn App.cancel_check(mut a: App) needs { Win } {
+    if a.vault.pending is .Some(_) {
+        a.vault.pending = .None
+        Win.hello_cancel(a.frame)
+    }
+}
+
+fn App.lock_vault(mut a: App) needs { Win, Web } {
+    a.cancel_check()
+    if std.mem.take(mut a.vault.unlocked) is .Some((owner, _)) {
+        if a.owner_of_vault(owner.to) == .Some(owner.clone()) {
+            let _ = Web.post(owner.to, r#"{"event":"privacyLocked"}"#)
+        }
+    }
+}
+
+fn App.vault_tick(mut a: App) needs { Desk } {
+    if a.vault.unlocked is .Some((_, at)) && !domain_access(at, std.sys.Clock.now()) { a.lock_vault() }
+    if a.vault.pending is .Some(v) {
+        let now = std.sys.Clock.now()
+        if now < v.at || now - v.at > 90_000_000_000 {
+            let owner = v.owner.clone()
+            a.cancel_check()
+            if a.owner_of_vault(owner.to) == .Some(owner.clone()) { a.say_error(owner.to, "Windows Hello svarade inte i tid.") }
+        }
+    }
+}
+
+priv fn App.ask_hello(mut a: App, owner: VaultOwner, move login: Option<str>) needs { Desk } fails { norr.user.Refused } {
+    if a.vault.pending is .Some(_) { fail norr.user.Refused { text: "Verifiering pågår." } }
+    if owner.to == a.panel.page && !a.panel.shown { fail norr.user.Refused { text: BAD } }
+    let prompt = if login is .Some(_) {
+        "Bekräfta din identitet för att visa ett sparat lösenord i Norr."
+    } else {
+        "Bekräfta din identitet för att visa och ändra domänlistan för inkognito i Norr."
+    }
+    let buf: Vec<u8> = Vec.filled(8, 0)
+    if !Win.random(mut buf) { fail norr.user.Refused { text: NO_HELLO } }
+    let token: u64 = 0
+    for b in buf { token = token << 8 | b.to_u64() }
+    token &= 0x7FFFFFFFFFFFFFFF
+    if token == 0 || !Win.hello(token, a.tr(prompt)) { fail norr.user.Refused { text: NO_HELLO } }
+    // Only the latest request for this profile can succeed, even across windows.
+    let aborted = a.tr(ABORTED)
+    for f in mut a.others {
+        if std.mem.take(mut f.vault.pending) is .Some(old) {
+            Win.hello_cancel(f.frame)
+            if old.owner.live() && (old.owner.to == f.panel.page || (f.active < f.tabs.len() && f.tabs[f.active].id == old.owner.to &&
+                f.tabs[f.active].trip == old.owner.trip && f.tabs[f.active].is_own())) {
+                let _ = Web.post(old.owner.to, std.json.encode<ErrorNews>(ErrorNews { text: aborted.clone() }))
+            }
+        }
+    }
+    a.vault.pending = .Some(Verification { owner: owner.clone(), token, at: std.sys.Clock.now(), login, revision: a.vault_revision })
+}
+
+/// Take the matching request before checking the result, including a refusal or a timeout.
+fn VaultAccess.consume(mut v: VaultAccess, token: u64) -> Option<Verification> {
+    if v.pending is .Some(ask) && ask.token == token { return std.mem.take(mut v.pending) }
+    .None
+}
+
+fn App.hello_result(mut a: App, token: u64, success: bool) needs { Desk } {
+    let .Some(ask) = a.vault.consume(token) else { return }
+    let to = ask.owner.to
+    let .Some(owner) = a.owner_of_vault(to) else { return }
+    if owner != ask.owner || (to == a.panel.page && !a.panel.shown) { return }
+    if !ask.valid(owner, Win.foreground(), token, std.sys.Clock.now(), success) || !ask.fresh(a.vault_revision) {
+        return a.say_error(to, ABORTED)
+    }
+    if ask.login is .Some(id) {
+        if (try a.reveal_login(owner, id)) is .Err(e) { a.say_error(to, e.text) }
+    } else {
+        a.refresh_domains()
+        if (try a.say_domains(owner)) is .Err(e) { a.say_error(to, e.text) }
+    }
+}
+
+priv fn App.reveal_login(a: App, owner: VaultOwner, id: str) needs { Desk } fails { norr.user.Refused } {
+    let list = norr.user.vault_list(a.profile)?
+    for entry in list {
+        if entry.id == id {
+            let (_, encrypted) = norr.user.vault_get(a.profile, id, entry.origin)?
+            if !owner.live() || Win.foreground() != owner.frame { fail norr.user.Refused { text: ABORTED } }
+            return send_secret(owner, "revealed", id, unseal_secret(encrypted)?)?
+        }
+    }
+    fail norr.user.Refused { text: BAD }
+}
+
+@derive(std.Json)
+priv struct VaultNews {
+    event: str = "vault"
+    entries: Vec<norr.user.VaultEntry>
+    message: str
+}
+
+fn App.vault_command(mut a: App, to: u32, cmd: str, m: std.json.Cursor, envelope: [u8]) needs { Desk } fails { norr.user.Refused } {
+    let .Some(owner) = a.owner_of_vault(to) else { fail norr.user.Refused { text: BAD } }
+    let current = if to == a.panel.page {
+        a.panel.logins.selected(owner, a.vault_revision)
+    } else {
+        a.tabs[a.active].logins.selected(owner, a.vault_revision)
+    }
+    if !current && (cmd == "vaultFill" || cmd == "vaultReveal" || cmd == "vaultSave" || cmd == "vaultDelete") {
+        return a.list_logins(owner, "Sidan ändrades.")?
+    }
+    let info = match cmd {
+        "vaultList" => ""
+        "vaultSave" => {
+            let .Ok(id) = try m.opt_str("id") else { fail norr.user.Refused { text: BAD } }
+            norr.user.vault_put_sealed(a.profile, id, text_in(m, "origin")?, text_in(m, "username")?, envelope)?
+            "Inloggningen har sparats."
+        }
+        "vaultDelete" => {
+            norr.user.vault_delete(a.profile, text_in(m, "id")?)?
+            "Inloggningen har tagits bort."
+        }
+        "vaultGenerate" => return send_secret(owner, "generated", "", generate_secret()?)?
+        "vaultFill" => return a.start_fill(to, text_in(m, "id")?)?
+        "vaultReveal" => {
+            let id = text_in(m, "id")?
+            if id.len() != 32 || !std.enc.is_lower_hex(id) { fail norr.user.Refused { text: BAD } }
+            return a.ask_hello(owner, .Some(id))?
+        }
+        "vaultCancel" => return a.cancel_check()
+        _ => fail norr.user.Refused { text: BAD }
+    }
+    if cmd == "vaultSave" || cmd == "vaultDelete" { a.vault_revision += 1 }
+    a.list_logins(owner, info)?
+}
+
+priv fn App.list_logins(mut a: App, owner: VaultOwner, info: str) needs { Desk } fails { norr.user.Refused } {
+    let entries = norr.user.vault_list(a.profile)?
+    let payload = std.json.encode<VaultNews>(VaultNews { entries, message: a.tr(info) })
+    if !owner.live() || !Web.post(owner.to, payload) { fail norr.user.Refused { text: BAD } }
+    let list = VaultList { revision: a.vault_revision, owner: .Some(owner.clone()) }
+    if owner.to == a.panel.page { a.panel.logins = list } else { a.tabs[a.active].logins = list }
+}
+
+@derive(std.Json)
+priv struct DomainNews {
+    event: str = "domains"
+    entries: Vec<str>
+    canRestore: bool
+}
+
+priv fn App.say_domains(mut a: App, owner: VaultOwner) needs { Desk } fails { norr.user.Refused } {
+    let .Some(names) = a.domains.names else {
+        fail norr.user.Refused { text: "Det gick inte att läsa domänlistan. Alla webbplatser öppnas i inkognito." }
+    }
+    let news = DomainNews { entries: names.clone(), canRestore: !a.closed.is_empty() }
+    if !owner.live() || !Web.post(owner.to, std.json.encode<DomainNews>(news)) { fail norr.user.Refused { text: BAD } }
+    a.vault.unlocked = .Some((owner.clone(), std.sys.Clock.now()))
+}
+
+fn App.privacy_command(mut a: App, to: u32, cmd: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let .Some(owner) = a.owner_of_vault(to) else { fail norr.user.Refused { text: LOCKED } }
+    if cmd == "privacyLock" { return a.lock_vault() }
+    if cmd == "privacyUnlock" { return a.ask_hello(owner, .None)? }
+    a.vault_tick()
+    if (to == a.panel.page && !a.panel.shown) || !(a.vault.unlocked is .Some((who, _)) && owner == who) { fail norr.user.Refused { text: LOCKED } }
+    let domain = text_in(m, "domain")?
+    if cmd == "privacyAdd" {
+        a.domains.add(a.profile, domain)?
+        a.history = [v.clone() for v in a.history if !a.domains.covers(v.url)]
+        a.unsaved.history = true
+    } else if cmd == "privacyRemove" {
+        a.domains.remove(a.profile, domain)?
+    } else { fail norr.user.Refused { text: BAD } }
+    a.restrict_saved_tabs()
+    a.save()
+    a.save_session()
+    a.say_domains(owner)?
+    if cmd == "privacyAdd" && a.unsaved.history {
+        fail norr.user.Refused { text: "Domänen sparades, men tidigare besök kunde inte tas bort från historikfilen." }
+    }
+}

@@ -1,0 +1,143 @@
+/// Clear passwords live only in borrowed slices and explicitly wiped, preallocated buffers.
+/// The application queue and the ordinary JSON parser never receive the clear password.
+namespace app
+
+priv const NO_RANDOM: str = "Det gick inte att hämta säkra slumptal från Windows."
+priv const CANNOT_READ: str = "Det gick inte att öppna lösenordsvalvet med det här Windows-kontot."
+priv const MAX_PASSWORD: u64 = 16384
+
+/// Positions in the original UTF-8 message. Read escaped keys too, but do not
+/// materialize any string values. Reject repeated passwords and trailing documents.
+fn password_span(src: [u8]) -> Option<(u64, u64)> fails { norr.user.Refused } {
+    let found: Option<(u64, u64)> = .None
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let key = std.bytes.Bytes.new()
+    try {
+        p.enter_object()?
+        loop {
+            let .Some(name) = p.next_field_key_bytes(mut key)? else { break }
+            if std.bytes.eq(name, "password") {
+                if found is .Some(_) { fail norr.user.Refused { text: BAD } }
+                let start = p.offset()
+                let _ = p.read_str_raw()?
+                found = .Some((start, p.offset()))
+            } else {
+                p.skip_value()?
+            }
+        }
+        if !p.at_end() { fail norr.user.Refused { text: BAD } }
+    } catch { _ => fail norr.user.Refused { text: BAD } }
+    found
+}
+
+fn password_bytes(mut p: std.json.Pull, mut scratch: std.bytes.Bytes) -> [u8] from { p, scratch } fails { norr.user.Refused } {
+    let .Ok(bytes) = try p.read_str_bytes(mut scratch) else { fail norr.user.Refused { text: BAD } }
+    if bytes.is_empty() { fail norr.user.Refused { text: "Ange ett lösenord." } }
+    if bytes.len() > MAX_PASSWORD { fail norr.user.Refused { text: "Webbadressen, användarnamnet eller lösenordet är för långt." } }
+    bytes
+}
+
+priv fn seal_field(src: [u8], mut scratch: std.bytes.Bytes) -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let pass = password_bytes(mut p, mut scratch)?
+    let .Ok(envelope) = try sealed(false, pass) else { fail norr.user.Refused { text: "Det gick inte att spara lösenordsvalvet." } }
+    envelope
+}
+
+struct Incoming {
+    text: str
+    envelope: Vec<u8> = []
+    sender: Option<VaultOwner> = .None
+}
+
+priv fn read_incoming(mut raw: Vec<u8>) -> Incoming needs { Win } fails { norr.user.Refused } {
+    let envelope: Vec<u8> = []
+    if password_span(raw)? is .Some((lo, hi)) {
+        if hi > raw.len() || hi < lo + 2 { fail norr.user.Refused { text: BAD } }
+        let scratch = std.bytes.Bytes.with_capacity(hi - lo)
+        let result = try seal_field(raw[lo..hi], mut scratch)
+        scratch.zeroize()
+        Win.wipe(mut raw[lo..hi])
+        envelope = match result {
+            .Err(e) => fail norr.user.Refused { text: e.text }
+            .Ok(protected) => protected
+        }
+        // Replace the field with an empty JSON string before making immutable text.
+        for i in lo..hi { raw[i] = ' ' }
+        raw[lo] = '"'
+        raw[lo + 1] = '"'
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(raw) else { fail norr.user.Refused { text: BAD } }
+    Incoming { text, envelope }
+}
+
+fn App.receive_own(mut a: App, to: u32, trip: i64, e: Event) needs { Desk } {
+    if e.text > 5 << 20 { return a.say_error(to, BAD) }
+    let raw = e.bytes()
+    let result = try read_incoming(mut raw)
+    Win.wipe(mut raw)
+    match result {
+        .Ok(data) => {
+            // Record the target here, before WM_LATER can interleave with navigation.
+            if to == a.panel.page || (a.active < a.tabs.len() && e.more_words() == a.tabs[a.active].page) {
+                data.sender = a.vault_address(to)
+            }
+            if to == a.panel.page { a.post(.PanelMessage(to, data)) } else { a.post(.Message(to, trip, data)) }
+        }
+        .Err(e) => a.say_error(to, e.text)
+    }
+}
+
+fn unseal_secret(envelope: [u8]) -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let .Ok(plain) = try sealed(true, envelope) else { fail norr.user.Refused { text: CANNOT_READ } }
+    if plain.is_empty() || plain.len() > MAX_PASSWORD || !std.bytes.is_valid_utf8(plain) {
+        Win.wipe(mut plain)
+        fail norr.user.Refused { text: CANNOT_READ }
+    }
+    plain
+}
+
+/// Even a control byte needs at most six bytes including the backslash.
+fn secret_json(prefix: str, plain: [u8], suffix: str) -> Vec<u8> {
+    let room = prefix.len() + 2 + plain.len() * 6 + suffix.len()
+    let out: Vec<u8> = Vec.filled(room, 0)
+    let before: [u8] = prefix
+    let after: [u8] = suffix
+    for i in 0..before.len() { out[i] = before[i] }
+    let at = before.len()
+    std.json.put_str_bytes(mut out, mut at, plain)
+    for i in 0..after.len() { out[at + i] = after[i] }
+    out.truncate(at + after.len())
+    out
+}
+
+fn send_secret(owner: VaultOwner, kind: str, id: str, move plain: Vec<u8>) needs { Win, Web } fails { norr.user.Refused } {
+    let payload = secret_json("[${json_text(kind)},", plain, ",${json_text(id)}]")
+    Win.wipe(mut plain)
+    let sent = owner.live() && Web.post(owner.to, payload)
+    Win.wipe(mut payload)
+    if !sent { fail norr.user.Refused { text: BAD } }
+}
+
+/// BCrypt supplies eight uniform bits. The low six choose one of exactly 64 symbols.
+fn password_symbols(mut draw: [u8]) -> bool {
+    let alphabet: [u8] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%*-_"
+    let classes: u32 = 0
+    for i in 0..draw.len() {
+        let c = alphabet[(draw[i] & 63).to_u64()]
+        draw[i] = c
+        classes |= if c >= 'a' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else if c >= '0' && c <= '9' { 4 } else { 8 }
+    }
+    classes == 15
+}
+
+fn generate_secret() -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let draw: Vec<u8> = Vec.filled(24, 0)
+    loop {
+        if !Win.random(mut draw) {
+            Win.wipe(mut draw)
+            fail norr.user.Refused { text: NO_RANDOM }
+        }
+        if password_symbols(mut draw) { return draw }
+    }
+}

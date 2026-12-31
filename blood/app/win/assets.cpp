@@ -48,6 +48,9 @@ static const uint8_t file13[] = {
 static const uint8_t file14[] = {
 #embed "../../../assets/scripts.js"
 };
+static const uint8_t fill_js[] = {
+#embed "../../../assets/fill.js"
+};
 static const uint8_t file15[] = {
 #embed "../../../assets/vault.js"
 };
@@ -183,6 +186,7 @@ static const struct {
     {"errors-i18n.json", file12, sizeof file12},
     {"panel.html", file13, sizeof file13},
     {"scripts.js", file14, sizeof file14},
+    {"fill.js", fill_js, sizeof fill_js},
     {"vault.js", file15, sizeof file15},
     {"code.js", file16, sizeof file16},
     {"code.css", file17, sizeof file17},

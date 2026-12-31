@@ -1,0 +1,165 @@
+/// Rust V1 vault. Windows protects the index and each login independently. This file handles
+/// metadata and sealed bytes only. The caller opens the selected password just before use.
+namespace norr.user
+
+priv const VAULT_FILE: str = "passwords.dpapi"
+priv const VAULT_LOCK: str = "passwords.lock"
+priv const MAX_VAULT: u64 = 16_777_216
+priv const VAULT_UNREADABLE: str = "Det gick inte att öppna lösenordsvalvet med det här Windows-kontot."
+priv const VAULT_WRITE_ERROR: str = "Det gick inte att spara lösenordsvalvet."
+priv const INVALID_SITE: str = "Ange en giltig HTTPS-adress utan inloggningsuppgifter."
+priv const MISSING_LOGIN: str = "Inloggningen finns inte för den här webbplatsen."
+
+@derive(std.Json, Eq)
+pub struct VaultEntry {
+    id: str
+    origin: str
+    username: str
+}
+
+@derive(std.Json)
+priv struct Login {
+    entry: VaultEntry
+    protected: Vec<u8>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct VaultIndex {
+    @std.Json(rename: "V1")
+    logins: Vec<Login>
+}
+
+/// Reject empty userinfo before the URL parser can discard it. A final dot is significant for
+/// origin comparisons, but never makes an internal .invalid host eligible.
+pub fn vault_origin(url: str) -> Option<str> {
+    let raw: [u8] = url
+    if raw.len() > MAX_URL || raw.len() < 9 || !norr.text.is_word(raw[..8], b"https://") ||
+        raw.find_byte(0, raw.len(), '\\') < raw.len() { return .None }
+    let rest = raw[8..]
+    let authority = rest[..norr.text.find_any(rest, b"/?#")]
+    if authority.is_empty() || authority.find_byte(0, authority.len(), '@') < authority.len() { return .None }
+    let parsed = web_url(url)?
+    let name = norr.text.without_end_dots(parsed.host)
+    if name.is_empty() || name.eq(b"invalid") || name.ends_with(b".invalid") { return .None }
+    let host = parsed.host
+    if parsed.port is .Some(port) { .Some("https://$host:$port") } else { .Some("https://$host") }
+}
+
+/// The same lock files as the Rust program. Opening one fails if Rust holds it exclusively,
+/// and the nonblocking file lock also excludes other Blood writers. The handle is closed on
+/// every exit. Re-read under the lock so concurrent additions cannot overwrite each other.
+priv fn profile_edit(dir: str, file: str, update: () -> () fails E) needs { std.sys.Fs } fails { Refused, E } {
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { fail Refused { text: "Det gick inte att skapa profilmappen." } }
+    try {
+        std.sys.Fs.with_lock(std.path.join(dir, file), .ExclusiveNonBlocking) { update()? }?
+    } catch {
+        std.sys.IoError { .. } => fail Refused { text: "Det gick inte att låsa filen. Försök igen." }
+        _ => ?
+    }
+}
+
+priv fn decode_vault(bytes: [u8]) -> Option<VaultIndex> {
+    if bytes.is_empty() || bytes.len() > MAX_VAULT { return .None }
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let .Ok(index) = try parser.decode<VaultIndex>() else { return .None }
+    if !parser.at_end() { return .None }
+    let ids: Vec<str> = []
+    for login in index.logins {
+        let e = login.entry
+        if e.id.len() != 32 || !std.enc.is_lower_hex(e.id) || e.username.len() > 4096 || e.origin.len() > 4096 ||
+            login.protected.is_empty() || vault_origin(e.origin) != .Some(e.origin.clone()) { return .None }
+        ids.push(e.id.clone())
+    }
+    ids.sort()
+    for i in 0..ids.len() {
+        if i > 0 && ids[i] == ids[i - 1] { return .None }
+    }
+    .Some(index)
+}
+
+priv fn read_vault(dir: str) -> VaultIndex needs { std.sys.Fs, Seal } fails { Refused } {
+    let path = std.path.join(dir, VAULT_FILE)
+    let sealed = try std.sys.Fs.read_regular_bounded_nofollow(path, MAX_VAULT)
+    if sealed is .Err(e) && e.kind is .NotFound { return VaultIndex { logins: [] } }
+    if sealed is .Ok(bytes) && !bytes.is_empty() {
+        if (try Seal.open(bytes)) is .Ok(data) && decode_vault(data) is .Some(index) { return index }
+    }
+    fail Refused { text: VAULT_UNREADABLE }
+}
+
+priv fn write_vault(dir: str, data: VaultIndex) needs { std.sys.Fs, Seal } fails { Refused } {
+    let text = std.json.encode(data)
+    if text.len() <= MAX_VAULT && (try Seal.seal(text)) is .Ok(bytes) && !bytes.is_empty() && bytes.len() <= MAX_VAULT {
+        if (try std.sys.Fs.write_durable(std.path.join(dir, VAULT_FILE), bytes, .Stable)) is .Ok(_) { return }
+    }
+    fail Refused { text: VAULT_WRITE_ERROR }
+}
+
+pub fn vault_list(dir: str) -> Vec<VaultEntry> needs { std.sys.Fs, Seal } fails { Refused } {
+    let index = read_vault(dir)?
+    let entries: Vec<VaultEntry> = []
+    for login in move index.logins { entries.push(login.entry) }
+    entries
+}
+
+pub fn vault_get(dir: str, id: str, site: str) -> (str, Vec<u8>) needs { std.sys.Fs, Seal } fails { Refused } {
+    let .Some(origin) = vault_origin(site) else { fail Refused { text: INVALID_SITE } }
+    let index = read_vault(dir)?
+    for login in move index.logins {
+        if login.entry.id == id && login.entry.origin == origin { return (login.entry.username, login.protected) }
+    }
+    fail Refused { text: MISSING_LOGIN }
+}
+
+priv fn vault_id() -> str needs { std.sys.Random } fails { Refused } {
+    let .Ok(bytes) = try std.sys.Random.bytes(16) else {
+        fail Refused { text: "Det gick inte att hämta säkra slumptal från Windows." }
+    }
+    bytes.reverse()
+    std.enc.hex_str(bytes)
+}
+
+/// The caller checks the password length before sealing it, then passes just the DPAPI envelope.
+pub fn vault_put_sealed(dir: str, id: Option<str>, site: str, username: str, sealed: [u8])
+    needs { std.sys.Fs, std.sys.Random, Seal } fails { Refused } {
+    let .Some(origin) = vault_origin(site) else { fail Refused { text: INVALID_SITE } }
+    if sealed.is_empty() { fail Refused { text: "Ange ett lösenord." } }
+    if username.len() > 4096 || origin.len() > 4096 || sealed.len() > MAX_VAULT {
+        fail Refused { text: "Webbadressen, användarnamnet eller lösenordet är för långt." }
+    }
+    profile_edit(dir, VAULT_LOCK) {
+        let index = read_vault(dir)?
+        let found: Option<u64> = .None
+        for i in 0..index.logins.len() {
+            let e = index.logins[i].entry
+            if e.origin != origin { continue }
+            if id is .Some(key) && e.id == key {
+                found = .Some(i)
+            } else if e.username == username {
+                fail Refused { text: "Inloggningen finns redan. Redigera den i stället." }
+            }
+        }
+        if found is .Some(i) {
+            index.logins[i].entry.username = username.clone()
+            index.logins[i].protected = std.slice.to_vec(sealed)
+        } else if id is .Some(_) {
+            fail Refused { text: MISSING_LOGIN }
+        } else {
+            let key = vault_id()?
+            if index.logins.any({ l => l.entry.id == key }) { fail Refused { text: VAULT_WRITE_ERROR } }
+            let entry = VaultEntry { id: key, origin: origin.clone(), username: username.clone() }
+            index.logins.push(Login { entry, protected: std.slice.to_vec(sealed) })
+        }
+        write_vault(dir, index)?
+    }?
+}
+
+pub fn vault_delete(dir: str, id: str) needs { std.sys.Fs, Seal } fails { Refused } {
+    profile_edit(dir, VAULT_LOCK) {
+        let index = read_vault(dir)?
+        let .Some(i) = index.logins.find_index({ l => l.entry.id == id }) else { fail Refused { text: MISSING_LOGIN } }
+        let _ = index.logins.try_remove(i)
+        write_vault(dir, index)?
+    }?
+}

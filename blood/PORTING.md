@@ -12,6 +12,7 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
 | Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
 | Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Ctrl+N, privat fönster, flytt till nytt fönster, Esc, stängning och återställning efter avbrott är provade. Återdockning behöver en synlig flikrad. |
+| Lösenord och Alltid inkognito | Infört | Fem programprov med och utan minneskontroll och 5 000 slumpfall för Hello-gränssnittet. Riktig verifiering återstår. |
 | Snabblista i aktivitetsfältet | Portad | De fem kommandona vid start och vid överlämning, fönstrets omstartskommando och en tillfällig lista via Windows COM. Den vanliga Start-menyn har lämnats orörd. |
 | Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
 | Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
@@ -38,13 +39,23 @@ Alla fönster för samma profil delar process, databas, filter och webbmiljö. V
 
 När du drar ut en flik flyttar Norr dess WebView2-kontroll. `Esc` ångrar flytten. Sessionen omfattar de vanliga flikarna i alla fönster i den ordning fönstren öppnades. En flytt som pågår lämnar den senast sparade sessionen orörd.
 
-I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
+I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6,8` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
 
 ### Snabblista
 
 Norr-Blood använder program-id `Norr.Blood.Browser` och genvägen `Norr-Blood.lnk` för att inte ta över Rust-versionens ikon. Finns redan en annan genväg med det namnet används i andra hand `Norr-Blood webbläsare.lnk`. Windows får bara sökvägen till programmet, dess ikon och de fem fasta valen för nytt fönster, inkognito, bokmärken, historik och inställningar.
 
 Vid vanlig start publiceras listan på en arbetstråd. En befintlig genväg till en annan kopia ändras bara vid uttrycklig registrering med `--register-start-menu`. En anpassad genväg lämnas orörd. Med `NORR_PROFILE` satt publiceras ingen lista och inga genvägar skapas, inte heller vid uttrycklig registrering.
+
+### Lösenord och Alltid inkognito
+
+`Ctrl+Skift+P` öppnar lösenordssidan eller panelen för aktuell HTTPS-sida. Windows DPAPI krypterar varje lösenord för sig och skyddar sedan hela listan. Vid hämtning av listan lämnas lösenorden krypterade. Valvet har samma JSON-struktur som Rust och använder Norr-Bloods eget DPAPI-skydd.
+
+För att visa ett lösenord eller ändra listan ”Alltid inkognito” krävs Windows Hello. Svaret måste gälla den senaste frågan, samma fönster, flik och dokument. WebView2 måste fortfarande visa samma adress och den valda inloggningen får inte ha ändrats i ett annat fönster. Ett svar gäller en enda gång, i högst 90 sekunder. Ett visat lösenord döljs efter 15 sekunder. Domänlistan låses efter en minut. Även en låst lista används för att öppna sidor i inkognito.
+
+Manuell ifyllning kräver att användaren bekräftar adressen. Precis som i Rust visar programmet då ingen Hello-fråga. Hjälpskriptet körs i en isolerad miljö. Uppgifterna ges som separata argument, och formuläret skickas aldrig automatiskt.
+
+Del 8 använder en låtsassida med lokal HTTPS-adress. WebView2 får svaret direkt från provprogrammet. Del 9 körs separat när en testare kan svara på två riktiga Windows Hello-frågor. Inget av proven för lösenord tar skärmbilder. I första körningen stannade ett prov vid ett menybyte. Det använder nu panelens egen Esc-hantering i båda stegen. Provet för klartext går igenom filerna på nytt om WebView2 fortfarande städar efter sig. En träff på klartext avbryter direkt. Efter ändringarna gick alla fem prov igenom med och utan minneskontroll.
 
 ### Så bygger och startar du
 
@@ -62,11 +73,13 @@ Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\bloo
 | Vad | Kommando |
 |---|---|
 | Bloods egna tester | `blood test`, `blood test --guard` och `blood test --release` i `blood\norr`, efter `. ..\miljo.ps1`. Kör även `blood test --all-errors` i `blood\app`. |
-| Hela webbläsaren, 39 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Hela webbläsaren, 44 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
 | Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
 | Snabblista med minneskontroll, tillfälligt id och egna genvägar | `blood\app\prov\Tasks.ps1` |
+| Avbrutna och felaktiga Hello-svar med minneskontroll | `blood\app\prov\Hello.ps1` |
+| Riktig verifiering med Windows Hello i en tillfällig profil | `blood\app\prov\Genomgang.ps1 -Del 9 -WindowsHello` |
 | Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
 | Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
 | Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1`, med `--skript` för skriptsystemet |
@@ -96,7 +109,6 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 ### Inte portat
 
 - AI-assistenten och de lokala modellerna
-- Lösenordsvalvet och Windows Hello. Listan ”Alltid inkognito” följs, men går därför inte att ändra.
 - Skicka till tv (Chromecast)
 
 Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.

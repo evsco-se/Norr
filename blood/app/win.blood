@@ -91,6 +91,10 @@ extern service Win {
     fn short_of_memory(watch: bool) -> bool = "nw_short_of_memory"
     fn helper(args: [u8]) -> bool = "nw_helper"
     fn seal(open: bool, text: [u8], mut out: [u8]) -> i64 = "nw_seal"
+    fn random(mut out: [u8]) -> bool = "nw_random"
+    fn wipe(mut out: [u8]) = "nw_wipe"
+    fn hello(request: u64, message: [u8]) -> bool = "nw_hello"
+    fn hello_cancel(frame: u32) = "nw_hello_cancel"
     fn fetch(host: [u8], path: [u8], mut out: [u8]) -> i64 = "nw_fetch"
     fn end() = "nw_end"
 }
@@ -110,6 +114,7 @@ extern service Web {
     fn source(page: u32, mut out: [u8]) -> u64 = "nw_source"
     fn run(page: u32, frame: u32, tag: u32, script: [u8]) -> bool = "nw_run"
     fn post(page: u32, json: [u8]) -> bool = "nw_post"
+    fn call(page: u32, tag: u32, method: [u8], params: [u8]) -> bool = "nw_call"
     fn start_script(page: u32, slot: u32, tag: u32, script: [u8]) -> bool = "nw_start_script"
     fn release(page: u32) = "nw_release"
     fn own_page(html: [u8]) = "nw_own_page"

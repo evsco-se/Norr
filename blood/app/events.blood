@@ -22,7 +22,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
         ACTIVE => {
             if e.a == 0 {
                 a.hide_menu()
-                if !a.panel.docked { a.hide_panel() }
+                if !a.panel.docked && a.vault.pending is .None { a.hide_panel() }
             }
         }
         MOVED => a.hide_menu()
@@ -49,6 +49,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
             }
         }
         ENGINE => a.engine_ready(e.a)
+        HELLO => { if e.a > 0 { a.hello_result(e.a.to_u64(), e.b == 1) } }
         HELPER => a.filters_built(e.a == 0)
         // A download goes on after its tab has been closed.
         SAVING => a.saving(e)
@@ -90,7 +91,7 @@ priv fn App.page_event(mut a: App, i: u64, e: Event) needs { Desk } {
         ASLEEP => a.slept(i, e.a.to_u32(), e.b != 0)
         PAGE_FOCUS => {
             a.hide_menu()
-            if !a.panel.docked { a.hide_panel() }
+            if !a.panel.docked && a.vault.pending is .None { a.hide_panel() }
         }
         FRAME => a.frame_changed(i, e.a.to_u32(), e.b)
         _ => {}
@@ -120,6 +121,7 @@ priv fn App.script_done(mut a: App, i: u64, tag: u32, well: bool, e: Event) need
         TAG_FORGET => a.forgotten(well)
         TAG_RIGHTS => a.rights_known(well, e.words())
         TAG_RIGHT_RESET => a.right_was_reset(well)
+        TAG_FILL_TREE | TAG_FILL_WORLD | TAG_FILL_DONE => a.fill_done(i, tag & 0xFF, number, well, e.words())
         TAG_STEPS_RUN => a.job_done(i, number, well, e.words())
         _ => {}
     }
@@ -268,7 +270,7 @@ priv fn App.key(mut a: App, key: i64, mods: i64, place: i64) -> bool needs { Des
 priv fn App.field_focus(mut a: App, on: bool) needs { Desk } {
     a.window.writes = on
     if on {
-        if !a.panel.docked { a.hide_panel() }
+        if !a.panel.docked && a.vault.pending is .None { a.hide_panel() }
         a.redraw()
     } else {
         if a.menu.kind == .Suggestions { a.hide_menu() }
@@ -338,7 +340,7 @@ priv fn App.run_task(mut a: App) needs { Desk } {
         .Message(id, trip, text) => {
             if a.place_of(id) is .Some(i) && a.tabs[i].trip == trip && !a.tabs[i].private { a.own_page_says(i, text) }
         }
-        .PanelMessage(text) => a.panel_says(text)
+        .PanelMessage(id, data) => { if a.panel.page == id { a.panel_says(data) } }
         .HidePanel => a.hide_panel()
     }
 }

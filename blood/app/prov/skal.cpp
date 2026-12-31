@@ -45,6 +45,8 @@ int64_t nw_seal(bool open, const uint8_t *in, size_t in_len, uint8_t *out, size_
 uint64_t nw_asset(const uint8_t *name, size_t len, uint8_t *out, size_t room);
 uint64_t nw_program(uint8_t *out, size_t len);
 bool nw_go(uint32_t id, const uint8_t *url, size_t len);
+bool nw_post(uint32_t id, const uint8_t *json, size_t len);
+bool nw_call(uint32_t id, uint32_t tag, const uint8_t *method, size_t method_len, const uint8_t *params, size_t len);
 bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t *script, size_t len);
 bool nw_download(uint32_t number, uint32_t act, const uint8_t *path, size_t len);
 uint64_t nw_source(uint32_t id, uint8_t *out, size_t len);
@@ -304,6 +306,34 @@ static void try_frames(uint64_t mark, uint32_t id, HDC dc) {
         }
     }
     must(nw_use_frame(id), "fönster saknas");
+    // Ett nekat Hello-svar till första fönstret får inte följa valt fönster.
+    // Ett nummer i ett vanligt Windows-meddelande får inte skapa ett svar.
+    PostMessageW(second, WM_APP + ON_HELLO, 7, 1);
+    ask({.kind = ON_HELLO, .a = 8, .frame = 1});
+    nw_later();
+    bool denied = false;
+    for (Event e{}; nw_wait(&e);) {
+        if (e.kind == ON_LATER) break;
+        if (e.kind == ON_HELLO) {
+            must(!denied && e.frame == 1 && e.a == 8 && !e.b && frame_hwnd() == first, "Hello-svar i fel fönster");
+            denied = true;
+        }
+    }
+    must(denied && frame_hwnd() == second, "nekad fråga försvann");
+    // Även korta meddelanden måste kunna stå i kö utan text i flyttade objekt.
+    for (auto *word : {L"k", L"Ett längre provmeddelande med ÅäÖ"}) {
+        auto value = std::make_unique<PrivateText>(word, wcslen(word));
+        ask_web({.kind = ON_TYPED}, std::move(value), {});
+    }
+    for (auto *word : {L"k", L"Ett längre provmeddelande med ÅäÖ"}) {
+        Event e{};
+        must(nw_wait(&e) && e.kind == ON_TYPED && e.frame == id, "köad text");
+        Bytes got(e.text);
+        auto expected = narrow(word);
+        must(nw_text(0, got.data(), got.size()) == expected.size() && expected == std::string(got.begin(), got.end()), "texten ändrades i kön");
+    }
+    ask_web({.kind = ON_TYPED}, std::make_unique<PrivateText>(L"stryk", 5), {});
+    ask({.kind = ON_HELLO, .a = 9, .frame = id});
     ask({.kind = ON_TYPED});
     nw_later();
     bool done = false;
@@ -314,6 +344,7 @@ static void try_frames(uint64_t mark, uint32_t id, HDC dc) {
     bool pressure = false;
     for (Event e{}; nw_wait(&e);) {
         must(e.frame != id, "gammal händelse levererades");
+        must(e.kind != ON_HELLO, "gammalt Hello-svar levererades");
         if (e.kind == ON_PRESSURE && !e.frame) pressure = true;
         if (e.kind == ON_LATER) break;
     }
@@ -354,6 +385,12 @@ int main(int count, char **args) {
         must(nw_asset((const uint8_t *)"cookies.js", 10, out.data(), out.size()) > 0 && nw_program(out.data(), out.size()) > 0, "filerna");
         // Sidor och hämtningar som inte finns.
         uint32_t id = (uint32_t)dice();
+        must(!nw_call(id, id, name.data(), name.size(), out.data(), out.size()) && !nw_post(id, name.data(), name.size()), "CDP till saknad sida");
+        auto sample = wide(name.data(), name.size());
+        PrivateText scratch(sample.data(), sample.size());
+        must(std::string(scratch.bytes.begin(), scratch.bytes.end()) == narrow(sample.data(), sample.size()), "meddelandets kodning");
+        scratch.wipe();
+        must(std::all_of(scratch.bytes.begin(), scratch.bytes.end(), [](auto c) { return !c; }), "meddelandet nollställdes inte");
         must(!nw_go(id, name.data(), name.size()) && !nw_run(id, id, id, name.data(), name.size()) && !nw_download(id, id & 3, name.data(), name.size()) && nw_source(id, out.data(), out.size()) == 0, "en sida som inte finns");
     }
     must(nw_new_frame(UINT32_MAX, 20, 40, 900, 600, true) == S_OK, "sista provfönstret");

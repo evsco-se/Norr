@@ -29,13 +29,14 @@ fn App.save_memory_of(mut a: App, i: u64) needs { Web, std.sys.Clock } {
 fn App.rest_tabs(mut a: App) needs { Desk } {
     if a.tabs.len() <= 1 || a.drag is .Tab { .. } || !a.settings.sleep_tabs { return }
     let now = std.sys.Clock.now()
+    a.refresh_domains()
     let (after, drop_after) = a.rest_times()
     let changed = false
     for i in 0..a.tabs.len() {
         if i == a.active || !a.tabs[i].may_rest(now, after) { continue }
         if !a.tabs[i].asleep {
             a.put_to_sleep(i)
-        } else if drop_after != 0 && a.tabs[i].may_be_dropped(now, drop_after) && !a.downloads.any_active() && !a.scripts.running && !a.needs_private(a.tabs[i].url) {
+        } else if drop_after != 0 && a.tabs[i].may_be_dropped(now, drop_after) && !a.downloads.any_active() && !a.scripts.running && (a.tabs[i].url.starts_with(HOME) || !a.domains.covers(a.tabs[i].url)) {
             if Web.sleeping(a.tabs[i].id) {
                 a.drop_page(i)
                 changed = true

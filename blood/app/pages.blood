@@ -2,13 +2,15 @@
 namespace app
 
 /// A message from one of the pages or from the start page.
-fn App.own_page_says(mut a: App, i: u64, text: str) needs { Desk } {
+fn App.own_page_says(mut a: App, i: u64, data: Incoming) needs { Desk } {
     let to = a.tabs[i].id
     let page = a.tabs[i].actual_url() ?? ""
-    if page == HOME { return a.start_page_says(to, text) }
+    if page == HOME { return a.start_page_says(to, data.text) }
     let .Some(name) = norr.user.page_name(page) else { return }
     let problem = try {
-        a.page_command(to, name, message(text)?)?
+        let m = message(data.text)?
+        a.check_sender(to, data, m)?
+        a.page_command(to, name, m, data.envelope)?
         ""
     } catch {
         norr.user.Refused { text } => text
@@ -17,7 +19,7 @@ fn App.own_page_says(mut a: App, i: u64, text: str) needs { Desk } {
     if !problem.is_empty() { a.say_error(to, problem) }
 }
 
-priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor, envelope: [u8]) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
     let cmd = text_in(m, "cmd")?
     if page == "om" {
         if cmd != "ready" { fail norr.user.Refused { text: BAD } }
@@ -91,9 +93,9 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) nee
             a.open_beside(url.text, true)
         }
         "scripts" => a.act(.Scripts)
-        "bookmarkOpen" | "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" | "bookmarkIcons" | "historyList" | "historyRemove" | "historyClear" | "historyOpen" => a.panel_command(to, m)?
-        "privacyLock" | "privacyAdd" | "privacyRemove" | "privacyUnlock" | "scriptList" | "scriptDelete" => a.panel_command(to, m)?
-        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultReveal" | "vaultCancel" => a.panel_command(to, m)?
+        "bookmarkOpen" | "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" | "bookmarkIcons" | "historyList" | "historyRemove" | "historyClear" | "historyOpen" => a.panel_command(to, m, envelope)?
+        "privacyLock" | "privacyAdd" | "privacyRemove" | "privacyUnlock" | "scriptList" | "scriptDelete" => a.panel_command(to, m, envelope)?
+        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultReveal" | "vaultCancel" => a.panel_command(to, m, envelope)?
         _ => fail norr.user.Refused { text: BAD }
     }
 }

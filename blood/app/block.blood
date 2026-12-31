@@ -44,7 +44,7 @@ fn App.forget_rules(mut a: App) {
 }
 
 /// What to do with something that a page wants to load.
-fn App.ask_load(mut a: App, i: u64, e: Event) -> i64 needs { Win, Web } {
+fn App.ask_load(mut a: App, i: u64, e: Event) -> i64 needs { Win, Web, std.sys.Fs, norr.user.Seal } {
     let url = e.words()
     let private = a.tabs[i].private
     let whole_page = e.a == DOCUMENT_KIND && same_document(url, a.tabs[i].page)

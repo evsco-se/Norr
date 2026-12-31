@@ -111,9 +111,21 @@ COLORREF bgr(uint32_t rgb) { return RGB(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 2
 
 // ── Events ──────────────────────────────────────────────────────────────────────────────────
 
+PrivateText::PrivateText(const wchar_t *text, size_t units) {
+    if (!text || !units || units > INT_MAX) return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, text, (int)units, nullptr, 0, nullptr, nullptr);
+    if (!n) return;
+    bytes.resize(n);
+    if (WideCharToMultiByte(CP_UTF8, 0, text, (int)units, (char *)bytes.data(), n, nullptr, nullptr) != n) {
+        wipe();
+        bytes.clear();
+    }
+}
+
 struct Waiting {
     Event event;
     std::string text, more;
+    std::unique_ptr<PrivateText> message;
 };
 
 static void *blood_fiber, *loop_fiber;
@@ -130,25 +142,34 @@ static bool global_event(uint32_t kind) {
     return kind == ON_ENGINE || kind == ON_SAVING || kind == ON_PRESSURE || kind == ON_FETCHED || kind == ON_CHILD;
 }
 
-int64_t ask(Event event, std::string text, std::string more, int64_t otherwise) {
+static int64_t dispatch(Event event, std::string &&text, std::string &&more, int64_t otherwise, std::unique_ptr<PrivateText> message) {
     if (over || frames.empty()) return otherwise;
     if (!global_event(event.kind)) {
-        event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
+        // The worker has already named the window that owned the Hello prompt.
+        if (event.kind != ON_HELLO) event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
         if (!event.frame || !frame_for(event.frame)) return otherwise;
     }
-    event.text = text.size();
+    event.text = message ? message->bytes.size() : text.size();
     event.more = more.size();
     if (in_blood) {
-        queue.push_back({event, std::move(text), std::move(more)});
+        queue.push_back({event, std::move(text), std::move(more), std::move(message)});
         return otherwise;
     }
-    current = {event, std::move(text), std::move(more)};
+    current = {event, std::move(text), std::move(more), std::move(message)};
     answer = otherwise;
     answerable = in_blood = true;
     Context keep;
     SwitchToFiber(blood_fiber);
     in_blood = false;
     return answer;
+}
+
+int64_t ask(Event event, std::string text, std::string more, int64_t otherwise) {
+    return dispatch(event, std::move(text), std::move(more), otherwise, {});
+}
+
+void ask_web(Event event, std::unique_ptr<PrivateText> text, std::string source) {
+    dispatch(event, {}, std::move(source), 0, std::move(text));
 }
 
 // A message-only window outlives every frame. A posted message is just a wakeup.
@@ -233,6 +254,9 @@ extern "C" bool nw_wait(Event *event) {
     answerable = false;
     uint32_t selected = frame_id();
     while (!over) {
+        // Wipe on consumption and on every dropped event, before waiting for
+        // the next message. That wait can last indefinitely.
+        current.message.reset();
         if (!queue.empty()) {
             current = std::move(queue.front());
             queue.pop_front();
@@ -258,7 +282,12 @@ extern "C" void nw_answer(int64_t value) {
     if (answerable) answer = value;
 }
 
-extern "C" uint64_t nw_text(uint32_t which, uint8_t *out, size_t len) { return copy_out(which ? current.more : current.text, out, len); }
+extern "C" uint64_t nw_text(uint32_t which, uint8_t *out, size_t len) {
+    if (which || !current.message) return copy_out(which ? current.more : current.text, out, len);
+    auto &bytes = current.message->bytes;
+    if (out && len && !bytes.empty()) memcpy(out, bytes.data(), std::min(len, bytes.size()));
+    return bytes.size();
+}
 
 extern "C" void nw_later(void) { PostMessageW(active->window, WM_LATER, 0, 0); }
 
@@ -620,6 +649,7 @@ extern "C" void nw_destroy_frame() {
     auto owner = active;
     if (!owner || owner->closing) return;
     owner->closing = true;
+    nw_hello_cancel(owner->id);
     if (owner->accepts_drop) RevokeDragDrop(owner->window);
     RemovePropW(owner->window, PROFILE_PROP);
     RemovePropW(owner->window, COMMAND_PROP);
@@ -1066,6 +1096,9 @@ extern "C" bool nw_hand_over(uint64_t profile, const uint8_t *text, size_t len) 
 }
 
 void end_windows() {
+    nw_hello_cancel(0);
+    current.message.reset();
+    queue.clear();
     while (!frames.empty()) {
         active = frames.begin()->second;
         nw_destroy_frame();

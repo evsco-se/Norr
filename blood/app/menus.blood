@@ -15,6 +15,7 @@ fn App.main_menu(mut a: App) needs { Desk } {
     rows.push(row(0xe734, w.tr("Bokmärken"), w.tr("Ctrl+Skift+O"), .Do(.Bookmarks)))
     rows.push(row(0xe81c, w.tr("Historik"), w.tr("Ctrl+H"), .Do(.History)))
     rows.push(row(0xe896, w.tr("Hämtade filer"), w.tr("Ctrl+J"), .Do(.Downloads)))
+    rows.push(row(0xe8d7, w.tr("Lösenord"), w.tr("Ctrl+Skift+P"), .Do(.Vault)))
     rows.push(row(0xe943, w.tr("Webbskript"), w.tr("Ctrl+Skift+K"), .Do(.Scripts)))
     rows.push(.Line)
     rows.push(.Zoom(a.zoom_percent()))

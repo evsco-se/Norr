@@ -1,16 +1,21 @@
 // Startar Norr-Blood med en egen testprofil, använder det som en människa skulle göra och
 // kontrollerar resultatet. Allt sker mot en server på den här datorn. Körs av Genomgang.ps1:
-//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-7, eller en del av ett provs namn]
+//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-8, eller en del av ett provs namn]
 // Delarna har var sin profil och var sin port. Fönsterproven körs sist för att få fri sikt.
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 
-const [, , program, helper, folder, only = ''] = process.argv;
-const chosen = /^[1-7]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const [, , program, helper, folder, only = '', permission] = process.argv;
+const chosen = /^[1-9]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const manualHello = chosen === 9 && permission === '-WindowsHello' && process.argv.length === 7;
+if ((chosen === 9 || permission !== undefined) && !manualHello) {
+    console.error('Manuellt prov av Windows Hello kräver både -Del 9 och -WindowsHello.');
+    process.exit(2);
+}
 const PORT = 8127 + chosen, DEBUG = 9447 + chosen, SITE = `http://127.0.0.1:${PORT}`;
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
@@ -62,7 +67,7 @@ const server = createServer((q, s) => {
 const hand = spawn(helper), answers = [];
 createInterface({ input: hand.stdout }).on('line', l => answers.shift()?.(l));
 const does = (...a) => new Promise(r => { answers.push(r); hand.stdin.write(a.join('\t') + '\n'); });
-let app, profile;
+let app, profile, vaultStep;
 
 function testEnvironment() {
     return { ...process.env, NORR_PROFILE: profile, LOCALAPPDATA: join(work, 'appdata'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG} --host-resolver-rules="MAP * 127.0.0.1:${PORT}, EXCLUDE 127.0.0.1"` };
@@ -70,7 +75,10 @@ function testEnvironment() {
 function start(...args) {
     app = spawn(program, args, { env: testEnvironment() });
     app.done = new Promise(r => app.on('exit', code => { app.code = code; r(code); }));
-    app.stderr.on('data', d => process.stderr.write(d));
+    if (vaultStep) {
+        app.stdout.on('data', collectVaultOutput);
+        app.stderr.on('data', collectVaultOutput);
+    } else app.stderr.on('data', d => process.stderr.write(d));
     return app;
 }
 
@@ -88,11 +96,15 @@ const holds = (what, ok) => { if (!ok) throw Error(what); };
 
 const targets = async () => (await (await fetch(`http://127.0.0.1:${DEBUG}/json`)).json()).filter(t => t.type === 'page');
 /** Kopplar upp mot den sida vars adress eller titel innehåller texten. */
-async function connect(where) {
+async function connect(where, onEvent) {
     const t = await until(`sidan ${where}`, async () => (await targets()).find(t => (where === 'panel' ? t.url.startsWith('data:') : t.url.includes(where) || t.title.includes(where))));
     const ws = new WebSocket(t.webSocketDebuggerUrl), waiting = new Map();
     await new Promise((r, no) => { ws.onopen = r; ws.onerror = no; });
-    ws.onmessage = m => { const { id, result, error } = JSON.parse(m.data); waiting.get(id)?.(result ?? { error }); };
+    ws.onmessage = m => {
+        const { id, result, error, method, params } = JSON.parse(m.data);
+        if (id) waiting.get(id)?.(result ?? { error });
+        else onEvent?.(method, params);
+    };
     let last = 0;
     return {
         ask: (method, params = {}) => new Promise((r, no) => { waiting.set(++last, r); setTimeout(() => no(Error('sidan svarade inte på ' + method)), 7000); ws.send(JSON.stringify({ id: last, method, params })); }),
@@ -137,7 +149,10 @@ const count = async part => (await targets()).filter(t => t.url.includes(part)).
 const title = text => until(`fönstret heter ”${text}”`, async () => (await does('titel')).startsWith(text) || (await does('titel'), false));
 const go = async text => { await does('tangent', '4C', 1); await does('skriv', text); await pause(150); await does('falttangent', '0D', 0); };
 const press = (where, text) => run(where, `(() => { const b = [...document.querySelectorAll('button,a,label,summary')].find(b => (b.textContent.trim() || b.title || b.ariaLabel) === ${JSON.stringify(text)}); if (!b) throw Error('ingen knapp ${text}: ' + [...document.querySelectorAll('button')].map(b => b.textContent.trim() || b.title).join('|')); b.click(); })()`);
-const picture = name => does('bild', resolve(work, name + '.png'));
+const picture = name => {
+    holds('bilder är spärrade vid lösenordsprov', !vaultStep);
+    return does('bild', resolve(work, name + '.png'));
+};
 /** Läser testprofilens databas. Den är låst medan programmet är igång. */
 function saved(sql) { const db = new DatabaseSync(join(profile, 'norr.sqlite3'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } }
 async function quit() {
@@ -421,8 +436,11 @@ test('behörigheter, rensning och import', async () => {
     const brought = await ask('imported', { cmd: 'import', from: 'chrome' }); holds('import: ' + JSON.stringify(brought), brought.event === 'imported');
     const rights = await ask('permissions', { cmd: 'permissions' }); holds('behörigheter: ' + JSON.stringify(rights), rights.event === 'permissions');
     const gone = await ask('cleared', { cmd: 'clearData', kinds: ['history', 'cookies', 'cache'], hours: 0 }); holds('rensat: ' + JSON.stringify(gone), gone.event === 'cleared');
-    // Det som inte är portat säger det, i stället för att låtsas.
-    for (const m of [{ cmd: 'settingsSet', key: 'browser_ai', value: true }, { cmd: 'vaultList' }, { cmd: 'privacyUnlock' }]) holds('svaret på ' + m.cmd, (await ask('error', m)).text.includes('Norr-Blood'));
+    const logins = await ask('vault', {cmd:'vaultList'});
+    holds('tomt valv i provprofilen', logins.event === 'vault' && logins.entries?.length === 0);
+    const denial = await ask('error', {cmd:'privacyAdd', domain:'nekad.test'});
+    same('redigering kräver verifiering', denial.text, 'Lås upp domänlistan med Windows Hello först.');
+    holds('AI saknas ännu', (await ask('error', {cmd:'settingsSet', key:'browser_ai', value:true})).text.includes('Norr-Blood'));
     await does('tangent', '48', 1); await title('Historik'); await pause(400); same('historiken är tom', await run('historik', `document.body.innerText.includes('Kontroll')`), false);
     await does('tangent', '57', 1); await does('tangent', '57', 1);
 });
@@ -845,21 +863,487 @@ test('docka i en synlig flikrad utan omladdning', async () => {
     await does('tangent', '25', 4); await title('Sida två');
 });
 
+// ── Lösenord och Alltid inkognito ──
+part = 8;
+const loginSite = 'https://norr-login.test';
+const vaultFile = () => join(profile, 'passwords.dpapi');
+const loginPage = 'norr.invalid/losenord';
+const vaultOutput = [];
+let outputSize = 0;
+function collectVaultOutput(bytes) {
+    outputSize += bytes.length;
+    if (outputSize <= 1024 * 1024) vaultOutput.push(bytes);
+    else bytes.fill(0);
+}
+async function vaultReady(where, expression) {
+    await until(vaultStep, () => run(where, expression));
+}
+async function vaultKey(where, label) {
+    // Matcha exakt. Knappar för Windows Hello får aldrig tryckas av provprogrammet.
+    holds('otillåten knapp', !label.includes('Hello'));
+    const button = `[...document.querySelectorAll('button')].find(b => !b.disabled && (b.textContent.trim() === ${JSON.stringify(label)} || b.ariaLabel === ${JSON.stringify(label)}))`;
+    await vaultReady(where, '!!' + button);
+    await run(where, button + '.click()');
+}
+async function vaultForm(where, origin, name) {
+    await vaultKey(where, 'Lägg till');
+    await vaultReady(where, "document.querySelectorAll('form input').length === 3");
+    await run(where, `(() => {
+        const [site, user] = document.querySelectorAll('form input');
+        site.value = ${JSON.stringify(origin)}; user.value = ${JSON.stringify(name)};
+    })()`);
+    await vaultKey(where, 'Skapa starkt lösenord');
+    await vaultReady(where, `(() => {
+        const p = document.querySelector('input[type=password]').value;
+        return /^[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%*_\\-]{24}$/.test(p)
+            && /[A-Z]/.test(p) && /[a-z]/.test(p) && /[2-9]/.test(p) && /[^A-Za-z0-9]/.test(p);
+    })()`);
+}
+async function vaultReply(where, message) {
+    // Enbart svar om listan eller ett fel. Inga lösenord behöver lämna sidan.
+    return run(where, `new Promise(resolve => {
+        const done = value => { chrome.webview.removeEventListener('message', receive); clearTimeout(timer); resolve(value); };
+        const timer = setTimeout(() => done(null), 3000);
+        const receive = ({data}) => {
+            if (data.event === 'error') done({error:true, locked:data.text === 'Lås upp domänlistan med Windows Hello först.'});
+            else if (data.event === 'vault') done(data.entries.length === 1 && data.entries.every(e =>
+                Object.keys(e).sort().join() === 'id,origin,username') ? data.entries[0] : null);
+            else if (data.event === 'domains' || Array.isArray(data)) done(null);
+        };
+        chrome.webview.addEventListener('message', receive);
+        const request = ${JSON.stringify(message)};
+        if (request.cmd === 'vaultSave') request.password = crypto.randomUUID();
+        chrome.webview.postMessage(request);
+    })`);
+}
+
+// Sök i den stängda testprofilens vanliga filer, även WebView2:s, i begränsade block.
+// Spara varken filinnehåll eller provvärden i felmeddelanden.
+async function hiddenOnDisk(folder, needles) {
+    const overlap = Math.max(...needles.map(b => b.length)) - 1;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const path = join(folder, entry.name);
+        if (entry.isDirectory()) await hiddenOnDisk(path, needles);
+        if (!entry.isFile()) continue;
+        let tail = Buffer.alloc(0);
+        for await (const chunk of createReadStream(path)) {
+            const block = Buffer.concat([tail, chunk]);
+            holds('lösenord i klartext', needles.every(value => !block.includes(value)));
+            tail = block.subarray(-overlap);
+        }
+    }
+}
+
+test('lösenord, skapa och byta, skydda mot fel adress, spara krypterat och radera', async () => {
+    await firstWindow('valv');
+    vaultStep = 'öppna annonsblockeringen med Ctrl+Skift+S';
+    await does('tangent', '53', 3);
+    await vaultReady('panel', "document.body.innerText.includes('Blockerade på sidan')");
+    vaultStep = 'öppna valvet från annonsblockeringen med Ctrl+Skift+P';
+    await run('panel', "document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'P',ctrlKey:true,shiftKey:true,bubbles:true}))");
+    await vaultReady('panel', "document.body.innerText.includes('Lägg till en inloggning')");
+    vaultStep = 'Esc i valvet går tillbaka till menyn';
+    const escapePanel = () => run('panel', "document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await escapePanel();
+    await vaultReady('panel', "document.querySelector('#root').className === 'menu'");
+    vaultStep = 'Esc i menyn stänger panelen';
+    await escapePanel();
+    await until('panelen stängd', async () => !(await targets()).some(t => t.url.startsWith('data:')));
+    vaultStep = 'Ctrl+Skift+P på HTTP öppnar lösenordssidan';
+    await does('tangent', '50', 3); await title('Lösenord');
+    await vaultReady(loginPage, "document.body.innerText.includes('Lägg till en inloggning')");
+    vaultStep = 'generera nytt lösenord med alla fyra teckengrupperna';
+    await vaultForm(loginPage, 'HTTPS://NORR-LOGIN.test:443/konto?val=1', 'provkonto');
+    const first = Buffer.from(await run(loginPage, "document.querySelector('input[type=password]').value"));
+    const replacement = Buffer.from(crypto.randomUUID());
+    const needles = [first, replacement, Buffer.from(first.toString(), 'utf16le'), Buffer.from(replacement.toString(), 'utf16le')];
+    try {
+        vaultStep = 'spara och läsa endast användarnamn, webbplats och id';
+        await vaultKey(loginPage, 'Spara');
+        await vaultReady(loginPage, "document.querySelector('.row.card .meta')?.textContent === 'provkonto'");
+        const entry = await vaultReply(loginPage, { cmd:'vaultList' });
+        holds('inloggningen', entry?.origin === loginSite && entry.username === 'provkonto' && /^[a-f0-9]{32}$/.test(entry.id));
+        holds('ingen fyllning på intern sida', await run(loginPage, "![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Fyll i')"));
+        const saved = readFileSync(vaultFile());
+        holds('dold information', [first, Buffer.from(loginSite), Buffer.from('provkonto')].every(b => !saved.includes(b)));
+        vaultStep = 'neka dublett, annan värd eller port, HTTP och tvetydiga adresser';
+        for (const origin of [loginSite, loginSite + ':8443', 'https://sub.norr-login.test', 'http://norr-login.test', 'https://@norr-login.test', 'https://norr.invalid']) {
+            const answer = await vaultReply(loginPage, {cmd:'vaultSave', id:origin === loginSite ? undefined : entry.id, username:'provkonto', origin});
+            holds('otillåten ändring', answer?.error && readFileSync(vaultFile()).equals(saved));
+        }
+        vaultStep = 'redigering visar aldrig det sparade lösenordet';
+        await vaultKey(loginPage, 'Hantera inloggningen');
+        holds('kräver Windows Hello', await run(loginPage, `(() => {
+            const [site,user,p] = document.querySelectorAll('form input');
+            return site.readOnly && site.value === '${loginSite}' && user.value === 'provkonto' && p.type === 'password'
+                && !p.value && document.body.innerText.includes('Visa med Windows Hello');
+        })()`));
+        await run(loginPage, "document.querySelectorAll('form input')[1].value='andratkonto'; document.querySelector('input[type=password]').focus()");
+        const client = await connect(loginPage);
+        try { await client.ask('Input.insertText', {text: replacement.toString()}); } finally { client.close(); }
+        vaultStep = 'spara ändringar och avsluta';
+        await vaultKey(loginPage, 'Spara ändringar');
+        await vaultReady(loginPage, "document.querySelector('.row.card .meta')?.textContent === 'andratkonto'");
+        await quit();
+
+        vaultStep = 'ingen klartext i programmets utmatning';
+        const output = Buffer.concat(vaultOutput);
+        try { holds('utmatning', outputSize <= 1024 * 1024 && needles.every(b => !output.includes(b))); }
+        finally { output.fill(0); }
+        vaultStep = 'klartextkontroll i hela testprofilen';
+        // WebView2 kan fortsätta städa temporära filer efter att porten släppts.
+        // Börja i så fall om från första filen. En träff får aldrig provas om.
+        for (let attempt = 0; ; attempt++) {
+            try { await hiddenOnDisk(profile, needles); break; }
+            catch (e) {
+                if (!['EBUSY', 'ENOENT', 'EPERM'].includes(e.code)) {
+                    vaultStep = e.message === 'lösenord i klartext' ? 'klartext hittades i testprofilen' : 'kunde inte läsa alla filer';
+                    throw e;
+                }
+                if (attempt === 2) throw e;
+                await pause(500);
+            }
+        }
+        vaultStep = 'klartextkontroll i det yttre DPAPI-lagret';
+        // Läs bara det yttre indexet i provprofilen. Låt det inre DPAPI-skyddet vara kvar.
+        const inspect = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$u = [Text.Encoding]::UTF8
+$p = [IO.File]::ReadAllBytes((Join-Path $env:NORR_PROFILE 'passwords.dpapi'))
+$v = [Security.Cryptography.ProtectedData]::Unprotect($p, $u.GetBytes('Norr-Blood 1'), 'CurrentUser')
+try {
+    $text = $u.GetString($v)
+    $login = ($text | ConvertFrom-Json).V1[0]
+    $inputText = [Console]::In.ReadToEnd()
+    if ($login.entry.username -ne 'andratkonto' -or !$login.protected.Count -or !$inputText.Length -or
+        $text.Contains($inputText) -or $u.GetString([byte[]]$login.protected).Contains($inputText)) { exit 1 }
+} finally { [Array]::Clear($v, 0, $v.Length) }`;
+        execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', inspect], {
+            env:testEnvironment(), input:replacement, timeout:10000, stdio:'pipe', windowsHide:true,
+        });
+        vaultStep = 'öppna det sparade kontot och ta bort med bekräftelse';
+        await open('--settings'); await title('Inställningar');
+        await vaultReady('installningar', "!!document.querySelector('#side a[href=\"/losenord\"]')");
+        await press('installningar', 'Lösenord'); await title('Lösenord');
+        await vaultReady(loginPage, "document.querySelector('.row.card .meta')?.textContent === 'andratkonto'");
+        const after = await vaultReply(loginPage, {cmd:'vaultList'});
+        holds('samma id efter omstart', after?.id === entry.id && after.origin === loginSite);
+        await vaultKey(loginPage, 'Hantera inloggningen'); await vaultKey(loginPage, 'Ta bort');
+        await vaultReady(loginPage, "document.body.innerText.includes('Det går inte att ångra borttagningen.')");
+        await vaultKey(loginPage, 'Ta bort');
+        await vaultReady(loginPage, "document.body.innerText.includes('Lägg till en inloggning')");
+        await does('tangent', '74', 0);
+        await vaultReady(loginPage, "document.body.innerText.includes('Lägg till en inloggning') && !document.querySelector('.row.card')");
+        await quit();
+    } finally { for (const b of needles) b.fill(0); }
+});
+
+test('lösenord, en gammal bekräftelse får inte ta bort en ändrad inloggning i ett annat fönster', async () => {
+    const first = await firstWindow('valv-fonster');
+    vaultStep = 'välj en inloggning i första fönstret';
+    await does('tangent', '50', 3); await title('Lösenord');
+    await vaultForm(loginPage, loginSite, 'forsta');
+    await vaultKey(loginPage, 'Spara');
+    await vaultReady(loginPage, "document.querySelector('.row.card .meta')?.textContent === 'forsta'");
+    const chosen = await vaultReply(loginPage, { cmd:'vaultList' });
+    await vaultKey(loginPage, 'Hantera inloggningen');
+    await vaultKey(loginPage, 'Ta bort');
+    await vaultReady(loginPage, "document.body.innerText.includes('Det går inte att ångra borttagningen.')");
+    vaultStep = 'redigera samma inloggning i andra fönstret';
+    await addedWindow(() => does('tangent', '4E', 1)); await title('Ny flik');
+    const second = loginPage + '?andra';
+    await go('https://' + second); await title('Lösenord');
+    await vaultKey(second, 'Hantera inloggningen');
+    await run(second, "document.querySelectorAll('form input')[1].value='andra'");
+    await vaultKey(second, 'Skapa starkt lösenord');
+    await vaultReady(second, "document.querySelector('input[type=password]').value.length === 24");
+    await vaultKey(second, 'Spara ändringar');
+    await vaultReady(second, "document.querySelector('.row.card .meta')?.textContent === 'andra'");
+    await does('stang'); await oneLeft(first);
+    vaultStep = 'den gamla bekräftelsen ska visa uppdaterad lista utan att radera';
+    await vaultKey(loginPage, 'Ta bort');
+    await vaultReady(loginPage, "document.querySelector('.row.card .meta')?.textContent === 'andra'");
+    const now = await vaultReply(loginPage, { cmd:'vaultList' });
+    holds('samma id, nytt användarnamn', chosen?.id && now?.id === chosen.id && now.username === 'andra');
+    await quit();
+});
+
+test('lösenord, fyll bara i rätt HTTPS-formulär och skicka aldrig in det', async () => {
+    await firstWindow('inloggning');
+    vaultStep = 'lokal HTTPS-provsida i testfliken';
+    // Som i Rusts smoke.rs besvaras denna reserverade testadress helt i minnet.
+    // Ingen TLS-inställning ändras. Varken WebView2 eller Node ska ansluta till någon webbserver här.
+    const html = page('Testinloggning', `<form id="login" method="post" action="/login">
+        <input id="user" autocomplete="username"><input id="pass" type="password" autocomplete="current-password"></form>
+        <button form="login" formaction="https://annan.test/login">Logga in</button>
+        <script>
+        document.querySelector('form').addEventListener('submit', event => {event.preventDefault();document.title='Oväntat skickat'});
+        chrome.webview.postMessage({cmd:'vaultSave',origin:location.origin,password:crypto.randomUUID(),username:'sidans-konto'});
+        const input = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+        Object.defineProperty(HTMLInputElement.prototype, 'value', {...input, set(){throw Error('Fel skriptmiljö')}});
+        document.querySelector('#pass').addEventListener('change', () => {
+            if (document.querySelector('#user').value === 'provfyll' && document.querySelector('#pass').value.length === 24)
+                document.title = 'Ifyllt';
+        });
+        </script>`, '<link rel="icon" href="data:,">');
+    let pages = 0, unexpected = false;
+    const client = await connect('en.html', (method, params) => {
+        if (method !== 'Fetch.requestPaused') return;
+        const {requestId, request} = params;
+        const local = request.method === 'GET' && request.url === loginSite + '/';
+        if (local) pages++;
+        else unexpected = true;
+        const reply = local ? client.ask('Fetch.fulfillRequest', {
+            requestId, responseCode:200, body:Buffer.from(html).toString('base64'),
+            responseHeaders:[{name:'Content-Type', value:'text/html; charset=utf-8'}, {name:'Cache-Control', value:'no-store'}],
+        }) : client.ask('Fetch.failRequest', {requestId, errorReason:'BlockedByClient'});
+        reply.then(r => { if (r.error) unexpected = true; }).catch(() => { unexpected = true; });
+    });
+    try {
+        const ready = await client.ask('Fetch.enable', {patterns:[{urlPattern:'https://*.test/*', requestStage:'Request'}]});
+        holds('lokala provsvaret måste vara inkopplat', !ready.error);
+        await go(loginSite + '/'); await title('Testinloggning');
+        holds('rätt testursprung', await run(loginSite, "isSecureContext && location.origin === 'https://norr-login.test'"));
+        vaultStep = 'webbsidan kan inte spara en egen inloggning';
+        await does('tangent', '50', 3);
+        await vaultReady('panel', "document.body.innerText.includes('Lägg till en inloggning')");
+        holds('inget eget konto från webbsidan', !existsSync(vaultFile()));
+        vaultStep = 'lägg till från panelen';
+        await vaultForm('panel', loginSite, 'provfyll');
+        await vaultKey('panel', 'Spara');
+        await vaultReady('panel', "document.querySelector('.row.card .meta')?.textContent === 'provfyll'");
+        const confirm = async () => {
+            await vaultKey('panel', 'Fyll i');
+            await vaultReady('panel', "document.body.innerText.includes('https://norr-login.test')");
+            await vaultKey('panel', 'Fyll i på sidan');
+        };
+        const empty = async () => holds('formuläret ska vara orört', await run(loginSite,
+            "[...document.querySelectorAll('input')].every(e => !e.value) && document.title === 'Testinloggning'"));
+        vaultStep = 'neka annan destination även på en knapp utanför formuläret';
+        await confirm();
+        await vaultReady('panel', "document.body.innerText.includes('annan webbplats')");
+        await empty(); await vaultKey('panel', 'Avbryt');
+        vaultStep = 'neka formulär med GET';
+        await run(loginSite, "document.querySelector('button').removeAttribute('formaction'); document.querySelector('form').method='get'");
+        await confirm(); await vaultReady('panel', "document.body.innerText.includes('måste använda POST')");
+        await empty(); await vaultKey('panel', 'Avbryt');
+        vaultStep = 'bekräftelsen gäller inte en annan adress med samma ursprung';
+        await run(loginSite, "document.querySelector('form').method='post'");
+        await vaultKey('panel', 'Fyll i');
+        await run(loginSite, "history.replaceState(null, '', '/annan')");
+        await until('ny adress i fönstret', async () => (await does('falt')).endsWith('/annan'));
+        await vaultKey('panel', 'Fyll i på sidan');
+        await vaultReady('panel', "document.querySelector('.row.card .meta')?.textContent === 'provfyll'");
+        await empty();
+        vaultStep = 'fyll i i isolerad skriptmiljö och lämna formuläret öppet';
+        await confirm(); await title('Ifyllt');
+        holds('en enda lokal dokumenthämtning', pages === 1 && !unexpected);
+        holds('ingen skickad blankett', await run(loginSite, "document.title === 'Ifyllt' && document.querySelector('#pass').value.length === 24"));
+    } finally { client.close(); }
+    await quit();
+});
+
+test('Alltid inkognito, listan förblir dold och kan inte ändras utan Windows Hello', async () => {
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    await fresh('domanlas');
+    vaultStep = 'förbered krypterad testregel';
+    const create = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$u = [Text.Encoding]::UTF8
+$p = [Security.Cryptography.ProtectedData]::Protect($u.GetBytes('{"domains":["127.0.0.1"]}'), $u.GetBytes('Norr-Blood 1'), 'CurrentUser')
+[IO.File]::WriteAllBytes((Join-Path $env:NORR_PROFILE 'private-domains.dpapi'), $p)`;
+    execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', create], {
+        env:testEnvironment(), timeout:10000, stdio:'pipe', windowsHide:true,
+    });
+    const path = join(profile, LIST), before = readFileSync(path);
+    holds('domänen ska vara krypterad', !before.includes('127.0.0.1'));
+    vaultStep = 'låst lista i inställningarna';
+    await open('--settings'); await title('Inställningar');
+    await vaultReady('installningar', "!!document.querySelector('#side a[href=\"/inkognito\"]')");
+    await press('installningar', 'Alltid inkognito'); await title('Alltid inkognito');
+    const page = 'norr.invalid/inkognito';
+    const locked = () => vaultReady(page, `document.body.innerText.includes('Domänlistan är låst')
+        && document.body.innerText.includes('Lås upp med Windows Hello')
+        && !document.body.innerText.includes('127.0.0.1') && !document.querySelector('#private-domain')`);
+    await locked();
+    // Klicka inte på Lås upp. Inte ens direkta redigeringsmeddelanden från den egna sidan får godtas.
+    for (const [cmd, domain] of [['privacyAdd','annan.test'], ['privacyRemove','127.0.0.1']]) {
+        vaultStep = cmd + ' utan verifiering';
+        const reply = await vaultReply(page, {cmd, domain});
+        holds('kräver Windows Hello', reply?.error && reply.locked);
+        await locked();
+        holds('oförändrad domänlista', readFileSync(path).equals(before));
+    }
+    vaultStep = 'regeln fungerar trots att listan är låst';
+    await go(SITE + '/hemlig.html'); await title('Inkognito');
+    await vaultReady('hemlig.html', "document.title === 'Hemlig sida'");
+    await does('tangent', '57', 1); await title('Alltid inkognito');
+    await locked(); await quit();
+    holds('filen lämnades orörd', readFileSync(path).equals(before));
+});
+
+test('en ny eller skadad domänlista märks utan omstart', async () => {
+    await firstWindow('domanbyte');
+    vaultStep = 'ändra filen medan programmet körs';
+    const file = join(profile, 'private-domains.dpapi');
+    writeFileSync(file, Buffer.from([0x4e,0x6f,0x72,0x72]));
+    await go(SITE + '/hemlig.html'); await title('Inkognito');
+    await vaultReady('hemlig.html', "document.title === 'Hemlig sida'");
+    await does('tangent', '57', 1);
+    vaultStep = 'normal surfning när testfelet är åtgärdat';
+    rmSync(file);
+    await go(SITE + '/tva.html'); await title('Sida två');
+    await quit();
+});
+
+// ── Endast manuell körning med -Del 9 -WindowsHello ──
+part = 9;
+test('Windows Hello, visa och dölj en inloggning och redigera Alltid inkognito', async () => {
+    holds('manuellt prov av Windows Hello saknar godkännande', manualHello);
+    console.error('Det här provet kräver två verifieringar i Windows Hello. Svara själv när Windows frågar.');
+    await fresh('hello-' + process.pid);
+    const privacyPage = 'norr.invalid/inkognito', historyPage = 'norr.invalid/historik';
+    const challenge = async (where, label, ready) => {
+        // Bara knappen på Norrs egen sida. Ingen inmatning eller fönsterhjälp
+        // medan Windows sköter verifieringen. Ett avbrott ger aldrig ett nytt försök.
+        const url = 'https://' + where;
+        const request = `(() => {
+            if (location.href !== ${JSON.stringify(url)}) return false;
+            const buttons = [...document.querySelectorAll('button')].filter(b =>
+                !b.disabled && b.textContent.trim() === ${JSON.stringify(label)});
+            if (buttons.length !== 1) return false;
+            buttons[0].click();
+            return true;
+        })()`;
+        holds('ingen verifiering startad', await run(where, request));
+        const outcome = await until(vaultStep, () => run(where, `(${ready}) ? 'ok' :
+            /Verifieringen avbröts|Kunde inte starta Windows Hello|Windows Hello svarade inte/.test(document.body.innerText) ? 'avbruten' : false`), 95000);
+        holds('verifieringen lyckades inte', outcome === 'ok');
+    };
+
+    // Prova först att den senare spärrade sidan verkligen finns i båda listorna.
+    vaultStep = 'lokala besök och nyligen stängda flikar';
+    await open('http://localhost:' + PORT + '/en.html'); await title('Testsida ett');
+    await does('tangent', '54', 1); await title('Ny flik');
+    await go(SITE + '/hemlig.html'); await title('Hemlig sida');
+    await vaultReady('hemlig.html', "document.readyState === 'complete'");
+    await does('tangent', '57', 1); await title('Testsida ett');
+    await does('tangent', '54', 3); await title('Hemlig sida');
+    await vaultReady('hemlig.html', "document.readyState === 'complete'");
+    await does('tangent', '57', 1); await title('Testsida ett');
+    await does('tangent', '48', 1); await title('Historik');
+    await vaultReady(historyPage, "document.body.innerText.includes('Testsida ett') && document.body.innerText.includes('Hemlig sida')");
+
+    vaultStep = 'skapa en tillfällig inloggning';
+    await press(historyPage, 'Lösenord'); await title('Lösenord');
+    await vaultReady(loginPage, "document.body.innerText.includes('Lägg till en inloggning')");
+    await vaultForm(loginPage, loginSite, 'provkonto');
+    // Bara ett kontrollvärde lämnar sidan vid jämförelsen. Själva lösenordet
+    // skrivs varken till testprocessen, en bild eller loggen.
+    const fingerprint = selector => run(loginPage, `(async () => {
+        const input = document.querySelector(${JSON.stringify(selector)});
+        if (!input || input.value.length !== 24) return [];
+        const bytes = new TextEncoder().encode(input.value);
+        try { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))); }
+        finally { bytes.fill(0); }
+    })()`);
+    const created = Buffer.from(await fingerprint('#root input[type=password]'));
+    try {
+        holds('genererat lösenord', created.length === 32);
+        await vaultKey(loginPage, 'Spara');
+        await vaultKey(loginPage, 'Hantera inloggningen');
+        await vaultReady(loginPage, "!document.querySelector('input[type=password]').value && document.body.innerText.includes('Visa med Windows Hello')");
+        vaultStep = 'första verifieringen och visning av provlösenordet';
+        console.error('Första verifieringen gäller det sparade provlösenordet.');
+        const visible = '#root input[type=text][readonly]';
+        await challenge(loginPage, 'Visa med Windows Hello',
+            `document.querySelector('${visible}')?.value.length === 24 && document.body.innerText.includes('Dölj nu')`);
+        const shown = Buffer.from(await fingerprint(visible));
+        try { holds('rätt lösenord visas', created.equals(shown)); } finally { shown.fill(0); }
+        vaultStep = 'automatisk döljning efter 15 sekunder';
+        await pause(12500);
+        holds('lösenordet visas under tidsfristen', await run(loginPage, `!!document.querySelector('${visible}')`));
+        await vaultReady(loginPage, `!document.querySelector('${visible}') && document.querySelector('.row.card .meta')?.textContent === 'provkonto'`);
+    } finally { created.fill(0); }
+    await vaultKey(loginPage, 'Hantera inloggningen');
+    await vaultReady(loginPage, "!document.querySelector('input[type=password]').value");
+    await vaultKey(loginPage, 'Ta bort'); await vaultKey(loginPage, 'Ta bort');
+    await vaultReady(loginPage, "document.body.innerText.includes('Lägg till en inloggning')");
+
+    vaultStep = 'andra verifieringen och upplåsning av domänlistan';
+    await press(loginPage, 'Alltid inkognito'); await title('Alltid inkognito');
+    await vaultReady(privacyPage, "document.body.innerText.includes('Domänlistan är låst')");
+    console.error('Andra verifieringen gäller listan Alltid inkognito i provprofilen.');
+    await challenge(privacyPage, 'Lås upp med Windows Hello', "!!document.querySelector('#private-domain')");
+    vaultStep = 'lägg till och ta bort en tillfällig domän';
+    const add = async (url, domain) => {
+        await run(privacyPage, `document.querySelector('#private-domain').value = ${JSON.stringify(url)}`);
+        await vaultKey(privacyPage, 'Lägg till');
+        await vaultReady(privacyPage, `[...document.querySelectorAll('.entry .title')].some(e => e.textContent === ${JSON.stringify(domain)})`);
+    };
+    await add('https://EXTRA.test:8443/konto', 'extra.test');
+    await vaultKey(privacyPage, 'Ta bort extra.test');
+    await vaultReady(privacyPage, "document.body.innerText.includes('Ta bort från listan?')");
+    await vaultKey(privacyPage, 'Ta bort');
+    await vaultReady(privacyPage, "!!document.querySelector('#private-domain') && !document.querySelector('.entry')");
+    vaultStep = 'lägg till den besökta domänen och lås igen';
+    await add(SITE + '/hemlig.html', '127.0.0.1');
+    const before = readFileSync(join(profile, LIST));
+    holds('skyddad domänlista', before.length > 0 && !before.includes('127.0.0.1'));
+    await vaultKey(privacyPage, 'Lås');
+    await vaultReady(privacyPage, `document.body.innerText.includes('Domänlistan är låst')
+        && !document.querySelector('#private-domain') && !document.body.innerText.includes('127.0.0.1')`);
+    vaultStep = 'neka borttagning efter låsning';
+    const rejected = await vaultReply(privacyPage, { cmd:'privacyRemove', domain:'127.0.0.1' });
+    holds('domänlistan är åter låst', rejected?.locked && readFileSync(join(profile, LIST)).equals(before));
+
+    const checkHistory = async () => {
+        await title('Historik');
+        await vaultReady(historyPage, "document.body.innerText.includes('Testsida ett')");
+        holds('enbart den andra webbplatsen finns kvar', await run(historyPage, "!document.body.innerText.includes('Hemlig sida')"));
+        const count = (await targets()).length;
+        await does('tangent', '54', 3); await pause(350);
+        holds('ingen nyligen stängd sida återställdes', (await targets()).length === count);
+        await title('Historik');
+    };
+    vaultStep = 'rensa tidigare besök och nyligen stängda flikar för bara rätt domän';
+    await press(privacyPage, 'Historik'); await checkHistory();
+    vaultStep = 'domänregeln gäller nästa besök';
+    await go(SITE + '/hemlig.html'); await title('Inkognito');
+    await vaultReady('hemlig.html', "document.title === 'Hemlig sida'");
+    await quit();
+    vaultStep = 'historik och nyligen stängda efter omstart';
+    await open('--history'); await checkHistory(); await quit();
+});
+
 // ── Kör ──
 rmSync(join(work, 'appdata'), { recursive: true, force: true }); mkdirSync(join(work, 'appdata'), { recursive: true });
 await new Promise(r => server.listen(PORT, '127.0.0.1', r));
 let failed = 0;
 for (const [name, body, where] of tests) {
+    // Varken en vanlig genomgång eller ett namnsökord får starta verifiering.
+    if (where === 9 && !manualHello) continue;
     if (chosen ? where !== chosen : only ? !name.includes(only) : where === 5) continue;
     const began = Date.now();
+    vaultStep = where === 8 || where === 9 ? 'start' : '';
     try { await body(); console.log(`ok   ${name} (${Date.now() - began} ms)`); }
     catch (e) {
+        // Ta aldrig bilder eller skriv ut råa fel från en sida med inloggningsuppgifter.
+        if (vaultStep) {
+            failed++; console.log(`FEL  ${name}, steg ${vaultStep}`);
+            if (app?.exitCode != null) break;
+            continue;
+        }
         failed++; console.log(`FEL  ${name}: ${e.message}`);
         try { console.log(`     titel: ${await does('titel')} | fält: ${await does('falt')} | ruta: ${await does('ruta')}`); await picture(`fel-${failed}`); } catch {}
         if (app.exitCode !== null) { console.log(`     programmet har avslutats med kod ${app.exitCode}`); break; }
+    } finally {
+        for (const b of vaultOutput.splice(0)) b.fill(0);
+        outputSize = 0;
     }
 }
-if (app?.exitCode === null) { try { await closeExtraWindows(); await quit(); } catch (e) { failed++; console.log('FEL  avsluta: ' + e.message); app.kill(); } }
+if (app?.exitCode === null) { try { await closeExtraWindows(); await quit(); } catch (e) { failed++; console.log(vaultStep ? 'FEL  avsluta provprofilen' : 'FEL  avsluta: ' + e.message); app.kill(); } }
+for (const b of vaultOutput.splice(0)) b.fill(0);
 hand.kill(); server.close(); server.closeAllConnections();
 console.log(failed ? `${failed} prov misslyckades` : 'Alla prov gick bra');
 process.exit(failed ? 1 : 0);
