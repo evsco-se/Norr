@@ -44,6 +44,9 @@ enum Act {
     ToggleBar
     ViewSource
     PictureInPicture
+    Cast
+    CastVideo
+    CastScreen
     Menu
     Vault
     Assistant

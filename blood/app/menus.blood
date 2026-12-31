@@ -24,6 +24,7 @@ fn App.main_menu(mut a: App) needs { Desk } {
     rows.push(row_if(web, 0xe721, w.tr("Sök på sidan"), w.tr("Ctrl+F"), .Do(.Find)))
     rows.push(row_if(web, 0xe749, w.tr("Skriv ut"), w.tr("Ctrl+P"), .Do(.Print)))
     rows.push(row_if(web, 0xe8a7, w.tr(if t.is_floating() { "Stäng bild-i-bild" } else { "Bild-i-bild" }), "Alt+P", .Do(.PictureInPicture)))
+    rows.push(row(0xec15, w.tr("Casta"), "", .Do(.Cast)))
     rows.push(row_if(web && !t.source.is_shown(), 0xe8a5, w.tr("Visa sidans källkod"), w.tr("Ctrl+U"), .Do(.ViewSource)))
     rows.push(row(0xec7a, w.tr("Granska"), "F12", .Do(.DevTools)))
     rows.push(.Line)

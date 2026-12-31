@@ -95,6 +95,12 @@ extern service Win {
     fn wipe(mut out: [u8]) = "nw_wipe"
     fn hello(request: u64, message: [u8]) -> bool = "nw_hello"
     fn hello_cancel(frame: u32) = "nw_hello_cancel"
+    fn cast_discover(id: u32) -> bool = "nw_cast_discover"
+    fn cast_open(id: u32, ip: u32, port: u32) -> bool = "nw_cast_open"
+    fn cast_send(id: u32, frame: [u8]) -> bool = "nw_cast_send"
+    fn cast_more(id: u32) = "nw_cast_more"
+    fn cast_close(id: u32) = "nw_cast_close"
+
     fn http(id: u32, host: [u8], port: u32, path: [u8], secure: bool, headers: [u8], body: [u8], timeout_ms: u32) -> bool = "nw_http"
     fn http_active(id: u32) -> bool = "nw_http_active"
     fn http_more(id: u32) = "nw_http_more"

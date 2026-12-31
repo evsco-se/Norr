@@ -16,7 +16,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
         KEY => Win.answer(if a.key(e.a, e.b, e.c) { 1 } else { 0 })
         TYPED => a.typed()
         FIELD_FOCUS => a.field_focus(e.a != 0)
-        TICK => { if e.a == TICK_TIMER.to_i64() { a.tick() } else if e.a == MODEL_TIMER.to_i64() { a.install_tick() } else { a.redraw() } }
+        TICK => { if e.a == TICK_TIMER.to_i64() { a.tick() } else if e.a == CAST_TIMER.to_i64() { a.cast_tick() } else if e.a == MODEL_TIMER.to_i64() { a.install_tick() } else { a.redraw() } }
         LATER => a.run_task()
         ASK_CLOSE => a.ask_close()
         ACTIVE => {
@@ -50,6 +50,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
         }
         ENGINE => a.engine_ready(e.a)
         HTTP => a.http_event(e)
+        CAST => a.cast_event(e)
         HELLO => { if e.a > 0 { a.hello_result(e.a.to_u64(), e.b == 1) } }
         HELPER => a.filters_built(e.a == 0)
         // A download goes on after its tab has been closed.
@@ -116,8 +117,9 @@ priv fn App.script_done(mut a: App, i: u64, tag: u32, well: bool, e: Event) need
         TAG_VIDEO => a.video_filter_ready(i, well)
         TAG_EARLY => { if well && e.words() == "true" { a.hid_early(i) } }
         TAG_REST => a.rest_answered(i, number, well, e.words())
+        TAG_CAST => a.cast_captured(i, number, well, e)
         TAG_SCORE => a.video_scored(i, number, well, e.words())
-        TAG_PLAYER => { if !well { a.media_says(i, number, "failed") } }
+        TAG_PLAYER => { if !well || e.words() != "true" { a.media_says(i, number, "failed") } }
         TAG_BACK | TAG_FORWARD | TAG_BACK_FRONT | TAG_FORWARD_FRONT => a.steps_known(i, tag & 0xFF, well, e.words())
         TAG_FORGET => a.forgotten(well)
         TAG_RIGHTS => a.rights_known(well, e.words())

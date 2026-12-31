@@ -37,7 +37,7 @@ enum Kind : uint32_t {
     ON_ENGINE = 30, ON_VIEW, ON_ASK_GO, ON_SOURCE, ON_HISTORY, ON_TITLE, ON_LOADED, ON_ASK_WINDOW, ON_ASK_LOAD, ON_CONTENT,
     ON_DOM, ON_MESSAGE, ON_SOUND, ON_FULL, ON_FAILED, ON_ASK_RIGHT, ON_ASK_SAVE, ON_SAVING, ON_ICON, ON_DONE,
     ON_SHUT, ON_ASLEEP, ON_VIEW_FOCUS, ON_FRAME,
-    ON_FETCHED = 60, ON_CHILD, ON_HELLO, ON_HTTP,
+    ON_FETCHED = 60, ON_CHILD, ON_HELLO, ON_HTTP, ON_CAST,
 };
 
 enum Pointer : int64_t { MOVE, LEAVE, DOWN, UP, CANCEL };
@@ -59,6 +59,7 @@ struct PrivateText {
 void ask_web(Event event, std::unique_ptr<PrivateText> text, std::string source);
 extern "C" void nw_hello_cancel(uint32_t frame);
 extern "C" void nw_http_cancel(uint32_t id);
+extern "C" void nw_cast_close(uint32_t id);
 
 // Runs `work` from the message loop, when nothing else is going on. Works from any thread.
 void on_loop(std::function<void()> work);

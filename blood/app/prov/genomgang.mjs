@@ -10,9 +10,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 
 const [, , program, helper, folder, only = '', permission] = process.argv;
-const chosen = /^(?:[1-9]|10)$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const chosen = /^(?:[1-9]|10|11)$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
 const manualHello = chosen === 9 && permission === '-WindowsHello' && process.argv.length === 7;
-if ((chosen === 9 || permission !== undefined) && !manualHello) {
+const castTest = chosen === 11 && permission === '-ProvCast' && process.argv.length === 7;
+if (chosen === 11 || permission === '-ProvCast') {
+    // Innan programmet ens startas. Exporten finns bara i det separat länkade
+    // provbygget, där både sökning, TCP och Lounge är låsta till provet.
+    if (!castTest || !readFileSync(program).includes(Buffer.from('Norr_Cast_Prov_127_0_0_1_8009_8010\0'))) {
+        console.error('TV-provet kräver både -Del 11 -ProvCast och det särskilda provbygget.');
+        process.exit(2);
+    }
+} else if ((chosen === 9 || permission !== undefined) && !manualHello) {
     console.error('Manuellt prov av Windows Hello kräver både -Del 9 och -WindowsHello.');
     process.exit(2);
 }
@@ -1612,6 +1620,142 @@ test('byte av leverantör, Ollama-flöde och statusfrågor till LM Studio utan r
     });
 });
 
+// ── Separat provbygge och -Del 11 -ProvCast. Ingen mDNS eller riktig tv. ──
+part = 11;
+
+async function playOnTv(youtube) {
+    const { withReceiver, clip, makeClip, videoId } = await import('./cast.mjs');
+    const url = youtube ? 'https://www.youtube.com/watch?v=' + videoId + '&list=privat'
+        : 'https://film.test/visning';
+    const html = page('Fjällsjön', `<main><small>NORR &nbsp; / &nbsp; TESTFILM</small><h1>Fjällsjön</h1>
+        <video id="film" width="640" muted playsinline loop autoplay controls src="${clip}#kapitel"></video>
+        <p>En lokal testfilm för Chromecast</p></main>
+        <style>body{background:#121d30;color:#f5eeee}main{margin:5% 7%;max-width:640px}h1{font-size:38px;margin:12px 0 24px}
+        small{letter-spacing:3px;color:#ffc594}video{border-radius:16px;max-width:100%}p{color:#c7cdef}</style>
+        <script>const film=document.getElementById('film'); window.pauses=0;
+        film.addEventListener('pause',()=>window.pauses++); film.playbackRate=.5;</script>`,
+        '<link rel="icon" href="data:,">');
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    await fresh(youtube ? 'tv-youtube' : 'tv-direkt');
+    await open(SITE + '/en.html'); await title('Testsida ett');
+    const film = await makeClip(js => run('en.html', js));
+    let pages = 0, videos = 0, unexpected = false;
+    // Alla anrop fångas innan navigeringen. Inget skickas vidare, inte ens
+    // till den riktiga värden på den simulerade YouTube-sidan.
+    const client = await connect('en.html', (method, params) => {
+        if (method !== 'Fetch.requestPaused') return;
+        const {requestId, request} = params;
+        const headers = [{ name:'Cache-Control', value:'no-store' }];
+        let data, responseCode = 200;
+        if (request.method === 'GET' && request.url === url) {
+            pages++;
+            headers.push({ name:'Content-Type', value:'text/html; charset=utf-8' });
+            data = Buffer.from(html);
+        } else if (request.method === 'GET' && request.url === clip) {
+            videos++;
+            headers.push({ name:'Content-Type', value:'video/webm' }, { name:'Accept-Ranges', value:'bytes' });
+            data = film;
+            const range = request.headers.Range ?? request.headers.range;
+            if (range) {
+                const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+                const start = Number(m?.[1]), end = m?.[2] ? Math.min(Number(m[2]), film.length - 1) : film.length - 1;
+                if (start >= 0 && start <= end) {
+                    responseCode = 206; data = film.subarray(start, end + 1);
+                    headers.push({ name:'Content-Range', value:`bytes ${start}-${end}/${film.length}` });
+                } else data = null;
+            }
+        }
+        if (!data) unexpected = true;
+        const reply = data ? client.ask('Fetch.fulfillRequest', { requestId, responseCode,
+            responseHeaders: [...headers, { name:'Content-Length', value:String(data.length) }], body:data.toString('base64') })
+            : client.ask('Fetch.failRequest', { requestId, errorReason:'BlockedByClient' });
+        reply.then(r => { if (r.error) unexpected = true; }).catch(() => { unexpected = true; });
+    });
+    try {
+        const ready = await client.ask('Fetch.enable', {patterns:[{urlPattern:'*', requestStage:'Request'}]});
+        holds('lokala provsvaret måste vara inkopplat', !ready.error);
+        await withReceiver(youtube, async tv => {
+            const onPage = js => run(url, js);
+            const panel = js => run('panel', js);
+            const waitFor = (what, js) => until(what, () => panel(js));
+            await go(url); await title('Fjällsjön');
+            await until('testfilmen spelar', () => onPage(`isSecureContext && film.videoWidth === 640 &&
+                !film.paused && film.currentTime > .5 && Number.isFinite(film.duration)`));
+            holds('bara lokala testsvar', pages === 1 && videos > 0 && !unexpected);
+            const width = Number((await does('storlek')).split(' ')[0]);
+            await does('klick', width - 25, 68); await letter('43', 'Casta i huvudmenyn');
+            const device = '[data-device="0"]:enabled';
+            await waitFor('Prov-TV', `document.querySelector('${device}')?.textContent.includes('Prov-TV') &&
+                document.querySelector('${device} .hint').textContent === '192.168.1.40'`);
+            if (youtube) {
+                holds('YouTube i menyn', await panel("document.querySelector('#root').textContent.includes('YouTube')"));
+            } else {
+                // Inget kommando från själva webbsidan får starta något.
+                await onPage("window.chrome?.webview?.postMessage({cmd:'chromecast', op:'start', ip:'192.168.1.40'})");
+                await panel("document.querySelector('details summary').click()");
+                for (const ip of ['localhost','127.0.0.1','0.0.0.0','203.0.113.1','192.168.1.40:80']) {
+                    const denied = await panel(`new Promise(resolve => {
+                        const hear = ({data}) => {
+                            if (data.event !== 'error') return;
+                            chrome.webview.removeEventListener('message', hear);
+                            resolve(data.text.includes('IPv4'));
+                        };
+                        chrome.webview.addEventListener('message', hear);
+                        document.querySelector('details input').value = '${ip}';
+                        document.querySelector('details button[type=submit]').click();
+                        setTimeout(() => resolve(false), 2000);
+                    })`);
+                    holds('endast lokal IPv4 utan port', denied);
+                }
+                await panel(`document.querySelector('details summary').click();
+                    window.castWrong = false;
+                    chrome.webview.addEventListener('message', ({data}) => {
+                        if (data.event === 'error' && data.text.includes('Chromecast')) window.castWrong = true;
+                    });
+                    chrome.webview.postMessage({cmd:'chromecast', op:'start', index:0, address:'192.168.1.41:8009'})`);
+                await waitFor('gammal adress nekas', 'window.castWrong');
+                await panel("document.querySelector('#status button:last-child')?.click()");
+                await onPage('film.disableRemotePlayback = true');
+                await panel(`document.querySelector('${device}').click()`);
+                await waitFor('skyddad film avvisas', "document.querySelector('.cast-list .error')?.textContent.includes('fjärruppspelning')");
+                await onPage('film.disableRemotePlayback = false');
+            }
+            same('ingen anslutning vid sökning eller avvisat val', tv.connections, 0);
+            const before = await onPage('film.currentTime');
+            await panel(`document.querySelector('${device}').click()`);
+            await until('mottagaren väntar på uppspelning', () => !!tv.start || !!tv.error, 15000);
+            holds('starten nådde mottagaren', !!tv.start);
+            await pause(250);
+            same('fel klipp och buffring får inte pausa', await onPage('[film.paused, window.pauses]'), [false, 0]);
+            const after = await onPage('film.currentTime');
+            holds('startpositionen följer filmen', Number.isFinite(tv.position) &&
+                tv.position >= (youtube ? Math.floor(before) : before) && tv.position <= after);
+            tv.start();
+            const playing = "document.querySelector('.cast-list')?.textContent.includes('Spelar upp') && !!document.querySelector('.cast-list .btn:enabled')";
+            await waitFor('spelar upp', playing);
+            await until('lokal paus först vid rätt bekräftelse', () => onPage('film.paused && window.pauses === 1'));
+            if (!youtube) { await pause(200); await picture('cast'); }
+            await panel("document.querySelector('.cast-list .btn:enabled').click()");
+            await waitFor('paus på tv', "document.querySelector('.cast-list').textContent.includes('Pausad') && !!document.querySelector('.cast-list .btn:enabled')");
+            await panel("document.querySelector('.cast-list .btn:enabled').click()");
+            await waitFor('spela igen', playing);
+            await panel("document.querySelector('.cast-list .danger:enabled').click()");
+            await waitFor('stoppa', `!!document.querySelector('${device}') && !document.querySelector('.cast-list .error')`);
+            await until('TLS-anslutningen stängs', () => tv.closed);
+            same('fjärrkontroll', tv.controls, ['PAUSE','PLAY','STOP']);
+            same('en anslutning', tv.connections, 1);
+            holds('svar på Cast-hjärtslag', tv.pong);
+            same('Lounge bara för YouTube', tv.posts, youtube ? 3 : 0);
+            same('lokal paus en gång', await onPage('window.pauses'), 1);
+            holds('inga övriga nätanrop', !unexpected);
+        });
+    } finally { client.close(); }
+    await quit();
+}
+
+test('Chromecast, endast valda videon till Prov-TV över TLS', () => playOnTv(false));
+test('Chromecast, endast video-id och starttid till lokala YouTube Lounge', () => playOnTv(true));
+
 // ── Kör ──
 rmSync(join(work, 'appdata'), { recursive: true, force: true }); mkdirSync(join(work, 'appdata'), { recursive: true });
 await new Promise(r => server.listen(PORT, '127.0.0.1', r));
@@ -1619,6 +1763,7 @@ let failed = 0;
 for (const [name, body, where] of tests) {
     // Varken en vanlig genomgång eller ett namnsökord får starta verifiering.
     if (where === 9 && !manualHello) continue;
+    if (where === 11 && !castTest) continue;
     if (chosen ? where !== chosen : only ? !name.includes(only) : where === 5) continue;
     const began = Date.now();
     vaultStep = where === 8 || where === 9 ? 'start' : '';

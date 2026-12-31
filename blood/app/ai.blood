@@ -210,6 +210,9 @@ fn accept_chunk(mut data: Vec<u8>, e: Event) needs { Win } fails { norr.user.Ref
 fn App.http_event(mut a: App, e: Event) needs { Desk } {
     if e.a < 1 || e.a > 0xFFFFFFFF { return }
     let id = e.a.to_u32()
+    if a.cast.link is .Some(link) && link.lounge is .Some(channel) && channel.http == id {
+        return a.advance_cast(.Response(e), std.sys.Clock.now())
+    }
     if a.install is .Some(job) && job.http == id { return a.install_event(e) }
     if !(a.panel.editor.pending is .Some(q) && q.http == id) { return Win.http_cancel(id) }
     let .Some(request) = std.mem.take(mut a.panel.editor.pending) else { return }

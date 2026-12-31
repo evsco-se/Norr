@@ -10,13 +10,20 @@
 # Del 10 startar egna låtsasservrar på 127.0.0.1. Inga modellfiler behövs eller hämtas.
 # Del 7 kräver att datorn är upplåst och att fönstren inte skyms av andra program.
 #   -Del 9 -WindowsHello    enbart det manuella provet med två verifieringar.
+#   -Del 11 -ProvCast -Program ...   kräver särskilt bygge för den lokala låtsas-tv:n.
 param(
     [string]$Program = (Join-Path $PSScriptRoot '..\..\target\norr-blood\norr-blood.exe'),
     [string]$Arbete = (Join-Path $PSScriptRoot '..\..\target\genomgang'),
     [int[]]$Del = @(1, 2, 3, 4, 6, 7, 8, 10),
-    [switch]$WindowsHello
+    [switch]$WindowsHello,
+    [switch]$ProvCast
 )
 $ErrorActionPreference = 'Stop'
+if ($ProvCast -or $Del -contains 11) {
+    if (!$ProvCast -or $WindowsHello -or $Del.Count -ne 1 -or $Del[0] -ne 11) {
+        throw 'TV-provet kräver både -Del 11 och -ProvCast och körs separat.'
+    }
+}
 if ($WindowsHello -or $Del -contains 9) {
     if (!$WindowsHello -or $Del.Count -ne 1 -or $Del[0] -ne 9) {
         throw 'Det manuella provet kräver både -Del 9 och -WindowsHello och körs separat.'
@@ -40,6 +47,7 @@ foreach ($d in ($Del | Sort-Object { [int]($_ -ge 6) })) {
     $svar = Join-Path $Arbete "del$d.txt"
     $parametrar = @("`"$(Join-Path $PSScriptRoot 'genomgang.mjs')`"", "`"$Program`"", "`"$hand`"", "`"$Arbete`"", $d)
     if ($d -eq 9) { $parametrar += '-WindowsHello' }
+    if ($d -eq 11) { $parametrar += '-ProvCast' }
     $p = Start-Process node -ArgumentList $parametrar -NoNewWindow -PassThru -RedirectStandardOutput $svar
     $null = $p.Handle   # annars glöms svarskoden
     $prov += [pscustomobject]@{ Del = $d; Process = $p; Svar = $svar }

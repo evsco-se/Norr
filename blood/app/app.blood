@@ -40,6 +40,8 @@ linear struct App {
     last_fill: u32 = 0
     last_capture: u32 = 0
     last_http: u32 = 0
+    last_cast: u32 = 0
+    cast: Casting = Casting {}
     ai_workers: Vec<u32> = []
     install: Option<Install> = .None
     scripts: Scripts = Scripts {}
@@ -559,7 +561,12 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         .DevTools => { let _ = Web.act(a.tabs[i].id, DEV_TOOLS) }
         .Address => a.focus_address()
         .ViewSource => a.view_source()
-        .PictureInPicture => a.find_video()
+        .PictureInPicture => a.find_video("pip")
+        .Cast => a.show_panel("cast")
+        .CastVideo => a.find_video("cast")
+        .CastScreen => {
+            if !Win.launch("ms-settings-connectabledevices:devicediscovery", "") { a.notice("Det gick inte att öppna Windows enhetslista. Prova Win + K.") }
+        }
         .Star => {
             if a.tabs[i].private || !a.on_web_page() { return a.open_page("bokmarken") }
             if a.bookmarks.find(a.tabs[i].url) is .None {

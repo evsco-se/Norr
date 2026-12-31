@@ -146,7 +146,8 @@ fn App.frame_changed(mut a: App, i: u64, id: u32, news: i64) needs { Web } {
     }
 }
 
-priv const MISSING: str = "Hittade ingen video som är redo att spelas. Starta videon och försök igen."
+const MISSING: str = "Hittade ingen video som är redo att spelas. Starta videon och försök igen."
+priv const NO_CAST: str = "Spelarens enhetslista är inte tillgänglig. För Chromecast väljer du enheten direkt under Casta."
 priv const NO_FLOATING: str = "Det går inte att visa den här videon i bild-i-bild."
 
 /// What a page or one of its frames says about its video and sound. 0 is the page itself.
@@ -172,14 +173,19 @@ fn App.media_says(mut a: App, i: u64, frame: u32, status: str) needs { Desk } {
             f.playing = false
             quiet = true
         }
-        "pip" if asked => {
+        "pip" if asked && !f.asked_cast => {
             f.floating = true
             wake = true
         }
         "inline" => f.floating = false
+        "casting" if asked && f.asked_cast => {
+            f.casting = true
+            wake = true
+        }
+        "disconnected" => f.casting = false
         "done" | "failed" | "missing" => {
             f.asked_at = .None
-            if asked && status != "done" && i == a.active { a.notice(if status == "missing" { MISSING } else { NO_FLOATING }) }
+            if asked && status != "done" && i == a.active { a.notice(if status == "missing" { MISSING } else if f.asked_cast { NO_CAST } else { NO_FLOATING }) }
         }
         _ => {}
     }
@@ -192,63 +198,90 @@ fn App.media_says(mut a: App, i: u64, frame: u32, status: str) needs { Desk } {
     if quiet { a.save_memory_of(i) }
 }
 
-/// Looks for the video to show in a window of its own. Every frame gives its best video a score.
+/// One round of scores per request. A frame's answer is valid only for the document we asked.
 struct VideoSearch {
     tab: u32 = 0
     trip: i64 = 0
-    /// Tells this search from the ones before it.
+    action: str = "pip"
+    selection: u32 = 0
     number: u32 = 0
-    /// The frames that were asked. 0 is the page itself.
-    frames: Vec<u32> = []
+    frames: Vec<(u32, u64)> = []
     waits_for: u64 = 0
     best: f64 = 0.0
     frame: u32 = 0
+    document: u64 = 0
 }
 
-priv fn video_script(probe: bool, label: str) -> str needs { Win } {
-    if probe { "(${asset("media.js")})('pip',true)" } else { "(${asset("media.js")})('pip',false,null,${json_text(label)})" }
+priv fn video_script(action: str, probe: bool, label: str) -> str needs { Win } {
+    let source = asset("media.js")
+    if probe || action == "chromecast" { return "($source)('$action',$probe)" }
+    "($source)('$action',false,null,${json_text(label)})"
 }
 
-fn App.find_video(mut a: App) needs { Desk } {
+priv fn App.no_video(mut a: App, action: str) needs { Desk } {
+    if action == "chromecast" { a.cast_error(MISSING) } else { a.notice(MISSING) }
+}
+
+fn App.find_video(mut a: App, action: str) needs { Desk } {
     let i = a.active
     let id = a.tabs[i].id
-    let _ = Web.act(id, FOCUS_PAGE)
-    if a.tabs[i].source.is_shown() || !a.tabs[i].ready { return a.notice(MISSING) }
+    if action != "chromecast" { let _ = Web.act(id, FOCUS_PAGE) }
+    if a.tabs[i].source.is_shown() || !a.tabs[i].ready { return a.no_video(action) }
     let number = a.video_search.number + 1 & 0xFF
-    let frames: Vec<u32> = [0]
-    for f in a.tabs[i].frames { frames.push(f.id) }
-    a.video_search = VideoSearch { tab: id, trip: a.tabs[i].trip, number, frames: frames.clone(), waits_for: frames.len() }
-    if frames.len() == 1 { return a.float_video(i, 0) }
-    let script = video_script(true, "")
+    let selection = if action == "chromecast" && a.cast.selection is .Some(s) { s.id } else { 0u32 }
+    let doc = a.tabs[i].main.document
+    let frames: Vec<(u32, u64)> = [(0, doc)]
+    for f in a.tabs[i].frames { frames.push((f.id, f.document)) }
+    if frames.len() > 65536 { return a.no_video(action) }
+    a.video_search = VideoSearch { tab: id, trip: a.tabs[i].trip, number, action: action.clone(), selection,
+        frames: frames.clone(), waits_for: frames.len(), document: doc }
+    if frames.len() == 1 || (action == "chromecast" && youtube_id(a.tabs[i].url) is .Some(_)) {
+        a.video_search.waits_for = 0
+        return a.run_player(i)
+    }
+    let script = video_script(action, true, "")
     for n in 0..frames.len() {
         let which = n.to_u32() | number << 16
-        if !Web.run(id, frames[n], TAG_SCORE | which << 8, script) { a.video_scored(i, which, false, "") }
+        if !Web.run(id, frames[n].0, TAG_SCORE | which << 8, script) { a.video_scored(i, which, false, "") }
     }
 }
 
-/// `which` is the place of the frame in the search, and 16 bits up the number of the search.
 fn App.video_scored(mut a: App, i: u64, which: u32, well: bool, reply: str) needs { Desk } {
     let place = (which & 0xFFFF).to_u64()
-    if a.video_search.number != which >> 16 || a.video_search.waits_for == 0 || place >= a.video_search.frames.len() { return }
+    if a.video_search.number != which >> 16 || a.video_search.tab != a.tabs[i].id ||
+        a.video_search.waits_for == 0 || place >= a.video_search.frames.len() { return }
     a.video_search.waits_for -= 1
-    let score = if well { std.num.parse_f64(reply) ?? 0.0 } else { 0.0 }
-    if score > a.video_search.best {
+    let (frame, doc) = a.video_search.frames[place]
+    let score = if well && reply.len() < 64 { std.num.parse_f64(reply) ?? 0.0 } else { 0.0 }
+    if score.is_finite() && score > a.video_search.best && a.tabs[i].player_document(frame) == .Some(doc) {
         a.video_search.best = score
-        a.video_search.frame = a.video_search.frames[place]
+        a.video_search.frame = frame
+        a.video_search.document = doc
     }
     if a.video_search.waits_for > 0 || i != a.active || a.tabs[i].trip != a.video_search.trip { return }
-    if a.video_search.best <= 0.0 { return a.notice(MISSING) }
-    let frame = a.video_search.frame
-    a.float_video(i, frame)
+    let action = a.video_search.action.clone()
+    if a.video_search.best <= 0.0 { return a.no_video(action) }
+    a.run_player(i)
 }
 
-priv fn App.float_video(mut a: App, i: u64, frame: u32) needs { Desk } {
+priv fn App.run_player(mut a: App, i: u64) needs { Desk } {
+    let action = a.video_search.action.clone()
+    let frame = a.video_search.frame
+    if a.tabs[i].player_document(frame) != .Some(a.video_search.document) { return a.no_video(action) }
+    if action == "chromecast" {
+        if !(a.cast.selection is .Some(s) && s.id == a.video_search.selection) { return }
+        let tag = TAG_CAST | (a.video_search.selection & 0xFFFFFF) << 8
+        if !Web.run(a.tabs[i].id, frame, tag, video_script(action, false, "")) { a.cast_error(MISSING) }
+        return
+    }
     let now: Option<u64> = .Some(std.sys.Clock.now())
     if frame == 0 {
         a.tabs[i].main.asked_at = now
+        a.tabs[i].main.asked_cast = action == "cast"
     } else if a.tabs[i].frame_place(frame) is .Some(n) {
         a.tabs[i].frames[n].asked_at = now
+        a.tabs[i].frames[n].asked_cast = action == "cast"
     }
-    let script = video_script(false, a.tr("Öppna bild-i-bild"))
-    if !Web.run(a.tabs[i].id, frame, TAG_PLAYER | frame << 8, script) { a.media_says(i, frame, "failed") }
+    let label = a.tr(if action == "cast" { "Casta video" } else { "Öppna bild-i-bild" })
+    if !Web.run(a.tabs[i].id, frame, TAG_PLAYER | frame << 8, video_script(action, false, label)) { a.media_says(i, frame, "failed") }
 }

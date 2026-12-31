@@ -92,6 +92,8 @@ const HELPER: u32 = 61
 const HELLO: u32 = 62
 /// WinHTTP. a is the request, b status or a negative Windows code, c 1 for a block or 0 for EOF.
 const HTTP: u32 = 63
+/// DNS-SD or a Schannel stream. The originating frame and operation id must still match.
+const CAST: u32 = 64
 
 /// What the mouse did.
 const MOVE: u32 = 0

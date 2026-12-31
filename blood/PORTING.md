@@ -1,6 +1,8 @@
 # Norr i Blood – analys och plan
 
-**Status: alla fyra faser är klara.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Den slutliga mätningen mot Norr i Rust, Chrome och Brave finns i [`bench/RESULTAT.md`](bench/RESULTAT.md). Rust-versionens egna tester går fortfarande igenom: 145 av 145. Ytterligare 11 körs bara på begäran och är inte körda.
+**Status för andra etappen av portningen**
+
+Alla fem delarna har kod i webbläsaren. Prov med låtsasservrar och en lokal mottagare beskrivs nedan. Återdockning med synlig flikrad, Windows Hello och riktig Chromecast återstår att kontrollera. [`bench/RESULTAT.md`](bench/RESULTAT.md) skiljer den tidigare jämförelsen av fyra webbläsare från de nya delmätningarna. Rust-versionens 145 ordinarie tester går igenom. Ytterligare 11 körs bara på begäran och är inte körda.
 
 Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
 
@@ -14,6 +16,7 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Ctrl+N, privat fönster, flytt till nytt fönster, Esc, stängning och återställning efter avbrott är provade. Återdockning behöver en synlig flikrad. |
 | Lösenord och Alltid inkognito | Infört | Fem programprov med och utan minneskontroll och 5 000 slumpfall för Hello-gränssnittet. Riktig verifiering återstår. |
 | AI-assistent och lokala modeller | Infört | Lokala provservrar för Ollama och LM Studio. Inga hämtade modeller, externa AI-tjänster eller riktiga nycklar. |
+| Chromecast | Infört | Lokal TLS-mottagare och simulerad YouTube-tjänst. Riktig Chromecast återstår. |
 | Snabblista i aktivitetsfältet | Portad | De fem kommandona vid start och vid överlämning, fönstrets omstartskommando och en tillfällig lista via Windows COM. Den vanliga Start-menyn har lämnats orörd. |
 | Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
 | Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
@@ -75,6 +78,21 @@ Blood kontrollerar leverantör, protokoll, server, sökväg, svarsstorlek och sv
 
 Del 10 startar egna servrar på `127.0.0.1`. Installation och förlopp simuleras av servern. På provdatorn gick det att lyssna på `::1`, men inte att ansluta där. Det separata TCP-provet gav Windows-fel 10060. IPv6-transporten är därför oprövad.
 
+### Casta
+
+När man öppnar Casta söker Windows efter enheter i det lokala nätverket under fyra sekunder. Blood kontrollerar både adressen och valet i listan. Direktuppspelning använder en videolänk utan kakor eller inloggningsuppgifter. För YouTube skickas videons id och starttid. Den lokala spelaren pausas när mottagaren bekräftar uppspelning. Skärmdelning med Windows är ett eget val.
+
+Cast använder Schannel med stöd för mottagarens självsignerade certifikat, som i Rust. Det identifierar inte tv:n. Välj bara en känd enhet på ett nätverk som du litar på. Vanliga HTTPS-anrop inklusive YouTube använder WinHTTP med ordinarie certifikatkontroll.
+
+Prov 11 bygger en separat kopia med en egen enhetslista. I det bygget kan Cast och YouTube bara gå till låtsasmottagaren på `127.0.0.1` port 8009 och 8010. Den riktiga körbara filen har inget sådant läge.
+
+### Senaste provningen av andra etappen
+
+- Alla 115 Blood-tester klarade ordinarie körning, `--guard` och release med Blood 0.0.28. Samma arbetsyta testas från både `app` och `norr`.
+- 46 programprov gick igenom i release och under AddressSanitizer. Provet för minnesbrist gick igenom i sitt särskilda bygge. Båda tv-proven gick igenom i separata provbyggen med och utan AddressSanitizer.
+- Fönsterskalet klarade fyra slumpfrön. Med minneskontroll klarade snabblistan 500 slumpfall, Hello-gränssnittet 5 000, WinHTTP 3 000 och Cast 5 000. Testet av simulerade DNS-svar täcker även en full kö, avbrutna sökningar och återkallade adresser.
+- Alla nio JavaScript-tester och de äldre WebView2-proven gick igenom. Det finns ingen automatisk bekräftelse av Windows Hello. Prov 7, 9 och en fysisk Chromecast behöver en person vid datorn.
+
 ### Så körs kontrollerna
 
 Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\blood\miljo.ps1`. Kontrollera att `blood --version` visar 0.0.28. Med `$env:BLOOD_OFFLINE='1'` och `$env:CARGO_NET_OFFLINE='true'` använder byggverktygen bara lokala beroenden.
@@ -87,6 +105,8 @@ Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\bloo
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
 | Snabblista med minneskontroll, tillfälligt id och egna genvägar | `blood\app\prov\Tasks.ps1` |
+| DNS-SD och Schannel med minneskontroll i PowerShell 7 | `blood\app\prov\Cast.ps1` |
+| Del 11, lokal tv och YouTube-tjänst i ett separat bygge | `blood\app\prov\ProvCast.ps1` och `blood\app\prov\ProvCast.ps1 -Minneskontroll` |
 | WinHTTP med lokal provserver och minneskontroll | `blood\app\prov\Http.ps1` |
 | Avbrutna och felaktiga Hello-svar med minneskontroll | `blood\app\prov\Hello.ps1` |
 | Riktig verifiering med Windows Hello i en tillfällig profil | `blood\app\prov\Genomgang.ps1 -Del 9 -WindowsHello` |
@@ -115,12 +135,6 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 12. **Granska öppnas i ett eget fönster** i stället för inuti Norr.
 13. **Inga animationer** när flikar och paneler öppnas.
 14. **Fel när något rensas visas.** Går det inte att ta bort den sparade sessionen eller hämtningslistan får du veta det. Rust säger inget.
-
-### Inte portat
-
-- Skicka till tv (Chromecast)
-
-Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.
 
 ### Kända svagheter
 

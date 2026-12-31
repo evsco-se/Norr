@@ -146,7 +146,7 @@ static int64_t dispatch(Event event, std::string &&text, std::string &&more, int
     if (over || frames.empty()) return otherwise;
     if (!global_event(event.kind)) {
         // Worker completions identify their original window.
-        if (event.kind != ON_HELLO && event.kind != ON_HTTP) event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
+        if (event.kind != ON_HELLO && event.kind != ON_HTTP && event.kind != ON_CAST) event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
         if (!event.frame || !frame_for(event.frame)) return otherwise;
     }
     event.text = message ? message->bytes.size() : text.size();
@@ -1096,6 +1096,7 @@ extern "C" bool nw_hand_over(uint64_t profile, const uint8_t *text, size_t len) 
 }
 
 void end_windows() {
+    nw_cast_close(0);
     nw_http_cancel(0);
     nw_hello_cancel(0);
     current.message.reset();

@@ -1,0 +1,222 @@
+/// A scripted Cast V2 receiver. No socket, timer, DNS lookup or Lounge request leaves these tests.
+namespace app
+
+priv const TEST_RECEIVER: str = r#"{"type":"RECEIVER_STATUS","status":{"applications":[{"appId":"CC1AD845","sessionId":"app-session","transportId":"tv"}]}}"#
+priv const TEST_MDX: str = r#"{"type":"mdxSessionStatus","data":{"screenId":"screen=1"}}"#
+priv const TEST_PLAYING: str = r#"{"type":"MEDIA_STATUS","requestId":2,"status":[{"mediaSessionId":17,"playerState":"PLAYING"}]}"#
+priv const TEST_SECOND: u64 = 1_000_000_000
+
+priv fn test_cast_media(yt: bool) -> CastMedia {
+    if yt { return CastMedia { url: "", mime: "", position: 15.0, youtube: .Some("abcDEF_9-12") } }
+    CastMedia { url: "https://example.test/x.mp4", mime: "video/mp4", position: 12.5, youtube: .None }
+}
+
+priv fn test_cast_open(yt: bool) -> CastSession fails { norr.user.Refused } {
+    let cast = CastSession.start(test_cast_media(yt), 0, 0)?
+    let _ = cast.take_actions()
+    let reply = if yt { TEST_RECEIVER.replace("CC1AD845", "233637DE") } else { TEST_RECEIVER }
+    cast.receive(cast_encode("receiver-0", "*", CAST_RECEIVER, reply)?, 1)?
+    cast
+}
+
+priv fn test_cast_reply(mut cast: CastSession, body: str, now: u64) fails { norr.user.Refused } {
+    cast.receive(cast_encode("tv", "sender-0", CAST_MEDIA, body)?, now)?
+}
+
+priv fn test_sent(action: CastAction, to: str, channel: str, kind: str, id: u64) -> bool {
+    let .Send(packet) = action else { return false }
+    if packet.len() < 4 || std.bytes.load_u32_be(packet, 0).to_u64() + 4 != packet.len() { return false }
+    let .Some(msg) = cast_decode(packet[4..]) else { return false }
+    if msg.source != "sender-0" || msg.destination != to || msg.channel != channel { return false }
+    let .Ok(doc) = try std.json.Doc.parse(msg.text) else { return false }
+    let node = doc.root()
+    cast_text(node, "type") == .Some(kind.clone()) && (cast_id(node, "requestId") ?? 0) == id
+}
+
+test "Cast V2 protobuf includes both required zero fields and a network order length" {
+    let frame = cast_encode("s", "r", "n", "{}")?
+    assert std.bytes.eq(frame, b"\x00\x00\x00\x11\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x02{}")
+    let .Some(packet) = cast_decode(frame[4..]) else { assert false
+        return }
+    assert packet.source == "s" && packet.destination == "r" && packet.channel == "n" && packet.text == "{}"
+    assert cast_decode(frame[4..9]) is .None
+    assert cast_decode(b"\x08\x00\x12\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02") is .None
+    assert cast_decode(b"\x08\x00\x12\x01\xff\x1a\x01r\x22\x01n\x28\x00\x32\x02{}") is .None
+    assert (try cast_encode("s", "r", "n", std.text.repeat("x", 65536))) is .Err(_)
+    let too_large = CastSession.start(test_cast_media(false), 0, std.u32.MAX)?
+    assert (try too_large.receive(b"\x00\x01\x00\x01", 1)) is .Err(_)
+    let empty = CastSession.start(test_cast_media(false), 0, 0)?
+    assert (try empty.receive(b"\x00\x00\x00\x00", 1)) is .Err(_)
+}
+
+test "Cast launch is sent once, handles fragmented frames, multiplexing and heartbeat" {
+    let s = CastSession.start(test_cast_media(false), 0, 0)?
+    let start = s.take_actions()
+    assert start.len() == 2 && test_sent(start[0], "receiver-0", CAST_CONNECTION, "CONNECT", 0)
+    assert test_sent(start[1], "receiver-0", CAST_RECEIVER, "GET_STATUS", 1)
+    let message = cast_encode("receiver-0", "*", CAST_RECEIVER, r#"{"type":"RECEIVER_STATUS","status":{"applications":[]}}"#)?
+    for c in message { s.receive([c], 10)? }
+    let launch = s.take_actions()
+    assert launch.len() == 1 && test_sent(launch[0], "receiver-0", CAST_RECEIVER, "LAUNCH", 2)
+    s.receive(message, 20)?
+    assert s.take_actions().is_empty()
+    let joined = std.bytes.Bytes.new()
+    joined.push_bytes(cast_encode("receiver-0", "*", CAST_HEARTBEAT, r#"{"type":"PING"}"#)?)
+    joined.push_bytes(cast_encode("receiver-0", "sender-0", CAST_RECEIVER, TEST_RECEIVER.replace("appId", "universalAppId"))?)
+    s.receive(joined, 25)?
+    let events = s.take_actions()
+    assert events.len() == 3 && test_sent(events[0], "receiver-0", CAST_HEARTBEAT, "PONG", 0)
+    assert test_sent(events[1], "tv", CAST_CONNECTION, "CONNECT", 0)
+    assert test_sent(events[2], "tv", CAST_MEDIA, "LOAD", 3)
+    let .Send(packet) = events[2] else { assert false
+        return }
+    let .Some(load) = cast_decode(packet[4..]) else { assert false
+        return }
+    let doc = std.json.Doc.parse(load.text)?
+    let .Some(media) = doc.root().get("media") else { assert false
+        return }
+    assert cast_text(media, "contentId") == .Some("https://example.test/x.mp4")
+    assert cast_text(media, "contentType") == .Some("video/mp4")
+    assert cast_text(media, "streamType") == .Some("BUFFERED")
+    assert cast_text(doc.root(), "sessionId") == .Some("app-session")
+    assert doc.root().get("currentTime") is .Some(pos) && pos.as_f64() == .Some(12.5)
+}
+
+test "Cast ignores foreign senders, destinations, stale load answers and mismatched videos" {
+    let s = test_cast_open(false)?
+    let _ = s.take_actions()
+    s.receive(cast_encode("other", "*", CAST_MEDIA, TEST_PLAYING)?, 2)?
+    s.receive(cast_encode("tv", "else", CAST_MEDIA, TEST_PLAYING)?, 3)?
+    s.receive(cast_encode("tv", "*", CAST_RECEIVER, TEST_PLAYING)?, 4)?
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":1,"), 5)?
+    test_cast_reply(mut s, TEST_PLAYING.replace("17,", "17,\"media\":{\"contentId\":\"other\"},"), 6)?
+    test_cast_reply(mut s, TEST_PLAYING.replace("PLAYING", "LOADING"), 7)?
+    assert s.take_actions().is_empty()
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":99,"), 8)?
+    assert s.take_actions() == [CastAction.Playing]
+    s.receive(cast_encode("other", "*", CAST_CONNECTION, r#"{"type":"CLOSE"}"#)?, 9)?
+    assert (try s.receive(cast_encode("tv", "*", CAST_CONNECTION, r#"{"type":"CLOSE"}"#)?, 10)) is .Err(_)
+}
+
+test "Cast controls match the request and original media session and require stop confirmation" {
+    let s = test_cast_open(false)?
+    let _ = s.take_actions()
+    test_cast_reply(mut s, TEST_PLAYING, 2)?
+    assert s.take_actions() == [CastAction.Playing]
+    s.control("pause", 3)?
+    let out = s.take_actions()
+    assert out.len() == 1 && test_sent(out[0], "tv", CAST_MEDIA, "PAUSE", 3)
+    test_cast_reply(mut s, TEST_PLAYING, 4)?
+    assert s.take_actions().is_empty()
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":3,").replace("PLAYING", "PAUSED"), 5)?
+    assert s.take_actions() == [CastAction.Paused]
+    s.control("play", 6)?
+    let _ = s.take_actions()
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":4,").replace("PLAYING", "BUFFERING"), 7)?
+    assert s.take_actions() == [CastAction.Buffering]
+    s.control("stop", 8)?
+    let _ = s.take_actions()
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":5,").replace("17", "18"), 9)?
+    assert s.take_actions() == [CastAction.Ended]
+    let other = test_cast_open(false)?
+    test_cast_reply(mut other, TEST_PLAYING, 2)?
+    other.control("stop", 3)?
+    assert (try test_cast_reply(mut other, TEST_PLAYING.replace(":2,", ":3,"), 4)) is .Err(_)
+}
+
+test "Cast polling hands a waiting user command the next request without releasing its waiting indicator" {
+    let s = test_cast_open(false)?
+    test_cast_reply(mut s, TEST_PLAYING, 2)?
+    let _ = s.take_actions()
+    s.tick(5 * TEST_SECOND)?
+    let requests = s.take_actions()
+    assert requests.len() == 2
+    assert test_sent(requests[0], "receiver-0", CAST_HEARTBEAT, "PING", 0)
+    assert test_sent(requests[1], "tv", CAST_MEDIA, "GET_STATUS", 3)
+    s.control("pause", 5 * TEST_SECOND + 1)?
+    assert s.take_actions().is_empty()
+    test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":3,"), 5 * TEST_SECOND + 2)?
+    let pending = s.take_actions()
+    assert pending.len() == 1 && test_sent(pending[0], "tv", CAST_MEDIA, "PAUSE", 4)
+    assert (try s.tick(13 * TEST_SECOND)) is .Err(_)
+}
+
+test "Cast rejects player failures and keeps absolute deadlines over fragmented messages" {
+    for reply in [
+        r#"{"type":"INVALID_PLAYER_STATE","requestId":2}"#, r#"{"type":"LOAD_FAILED"}"#,
+        r#"{"type":"ERROR"}"#, r#"{"type":"LOAD_CANCELLED"}"#, r#"{"type":"INVALID_REQUEST"}"#,
+        TEST_PLAYING.replace("PLAYING", "UNEXPECTED"), TEST_PLAYING.replace("PLAYING", "IDLE\",\"idleReason\":\"ERROR"),
+    ] {
+        let s = test_cast_open(false)?
+        assert (try test_cast_reply(mut s, reply, 2)) is .Err(_)
+    }
+    let slow = CastSession.start(test_cast_media(false), 0, 0)?
+    slow.receive(b"\x00\x00", 5 * TEST_SECOND)?
+    assert (try slow.tick(6 * TEST_SECOND)) is .Err(_)
+    let end = test_cast_open(false)?
+    test_cast_reply(mut end, TEST_PLAYING, 2)?
+    end.control("pause", 3)?
+    let _ = end.take_actions()
+    test_cast_reply(mut end, TEST_PLAYING.replace(":2,", ":3,").replace("PLAYING", "IDLE\",\"idleReason\":\"FINISHED"), 4)?
+    assert end.take_actions() == [CastAction.Ended]
+}
+
+priv fn test_cast_youtube() -> CastSession fails { norr.user.Refused } {
+    let s = test_cast_open(true)?
+    let _ = s.take_actions()
+    s.receive(cast_encode("tv", "*", CAST_MDX, TEST_MDX)?, 2)?
+    let _ = s.take_actions()
+    s
+}
+
+test "Cast YouTube pairs only after a snapshot, then requires a new anonymous session or changed title" {
+    let first = TEST_PLAYING.replace(":2,", ":3,").replace("17,", "17,\"media\":{\"metadata\":{\"title\":\"First\"}},")
+    for changed in [first.replace("First", "Second"), first.replace("17", "18")] {
+        let s = test_cast_youtube()?
+        test_cast_reply(mut s, first, 3)?
+        assert s.take_actions() == [CastAction.Pair("screen=1")]
+        test_cast_reply(mut s, changed, 4)?
+        assert s.take_actions().is_empty()
+        s.paired(5)?
+        let requests = s.take_actions()
+        assert requests.len() == 1 && test_sent(requests[0], "tv", CAST_MEDIA, "GET_STATUS", 4)
+        test_cast_reply(mut s, first.replace(":3,", ":4,"), 6)?
+        test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":4,"), 7)?
+        assert s.take_actions().is_empty()
+        test_cast_reply(mut s, changed.replace(":3,", ":4,"), 8)?
+        assert s.take_actions() == [CastAction.Playing]
+    }
+}
+
+test "Cast YouTube accepts only the chosen id or URL when the old status is unknown" {
+    for content in ["abcDEF_9-12", "https://www.youtube.com/watch?v=abcDEF_9-12&t=30"] {
+        let s = test_cast_youtube()?
+        s.tick(3 * TEST_SECOND + 2)?
+        assert s.take_actions() == [CastAction.Pair("screen=1")]
+        s.paired(3 * TEST_SECOND + 3)?
+        let _ = s.take_actions()
+        test_cast_reply(mut s, TEST_PLAYING.replace(":2,", ":4,"), 3 * TEST_SECOND + 4)?
+        let old = TEST_PLAYING.replace("17,", "17,\"media\":{\"contentId\":\"oldDEF_9-12\"},")
+        test_cast_reply(mut s, old, 3 * TEST_SECOND + 5)?
+        assert s.take_actions().is_empty()
+        test_cast_reply(mut s, old.replace("oldDEF_9-12", content), 3 * TEST_SECOND + 6)?
+        assert s.take_actions() == [CastAction.Playing]
+    }
+}
+
+test "Cast parsers bound arbitrary lengths, varints, UTF-8 and malformed device replies" {
+    let rng = std.rand.seeded(83461)
+    let frame = cast_encode("tv", "*", CAST_MEDIA, TEST_PLAYING)?
+    for _ in 0..4000 {
+        let bytes: Vec<u8> = [rng.below(256).to_u8() for _ in 0..rng.below(130)]
+        let _ = cast_decode(bytes)
+        let at = rng.below(frame.len())
+        let modified = frame.clone()
+        modified[at] = rng.below(256).to_u8()
+        let _ = cast_decode(modified[4..])
+        let s = test_cast_open(false)?
+        let _ = try s.receive(modified, 4)
+        let changed = TEST_PLAYING.replace("PLAYING", std.text.from_utf8_lossy(bytes))
+        let _ = try test_cast_reply(mut s, changed, 6)
+    }
+}
