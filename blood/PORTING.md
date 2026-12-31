@@ -1,6 +1,6 @@
 # Norr i Blood – analys och plan
 
-**Status: fas 3 är klar.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Fas 4, den slutliga mätningen, återstår.
+**Status: alla fyra faser är klara.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Den slutliga mätningen mot Norr i Rust, Chrome och Brave finns i [`bench/RESULTAT.md`](bench/RESULTAT.md). Rust-versionens egna tester går fortfarande igenom: 145 av 145. Ytterligare 11 körs bara på begäran och är inte körda.
 
 Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
 
