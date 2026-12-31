@@ -515,7 +515,12 @@ test('dolda flikar vilar och vaknar', async () => {
 part = 4;
 test('lokal fil från kommandoraden', async () => {
     await fresh('lokal'); const file = join(work, 'Å sida & mer.html'); writeFileSync(file, page('Lokal sida', '<h1>Lokal</h1>'));
-    await open(resolve(file)); await title('Lokal sida'); await picture('lokal'); await does('tangent', '74', 0); await title('Lokal sida');
+    await open(resolve(file)); await title('Lokal sida'); await picture('lokal');
+    // Fönstret behåller sin titel över F5. Kontrollera att vi faktiskt testar det nya dokumentet.
+    await run('Lokal sida', 'window.foreOmladdning = true');
+    await does('tangent', '74', 0);
+    await until('lokal sida omladdad', () => run('Lokal sida', "!window.foreOmladdning && document.readyState === 'complete' && document.title === 'Lokal sida'"));
+    await title('Lokal sida');
     same('ingen annan fil', await run('Lokal sida', `new Promise(r => { location.href = 'file:///C:/Windows/win.ini'; setTimeout(() => r(document.title), 500); })`), 'Lokal sida');
 });
 
@@ -697,6 +702,133 @@ test('dra ut en levande flik, ångra med Esc och släpp utan omladdning', async 
     const { first, floating } = await detach();
     await choose(floating); await does('tangent', '25', 4); await title('Sida två');
     await does('stang'); await oneLeft(first); await title('Testsida ett');
+});
+
+test('snabblistan, alla fem snabbvalen vid start och med öppet fönster', async () => {
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    const actions = [
+        ['--new-window', 'Ny flik', ''],
+        ['--incognito', 'Inkognito', ''],
+        ['--bookmarks', 'Bokmärken', 'bokmarken'],
+        ['--history', 'Historik', 'historik'],
+        ['--settings', 'Inställningar', 'installningar'],
+    ];
+    async function check(flag, text, path) {
+        await title(text);
+        same('adressfält vid ' + flag, await does('falt'), path ? 'norr://' + path : '');
+        const url = 'https://norr.invalid/' + path;
+        await until('inbyggd sida för ' + flag, async () => (await targets()).some(t => t.url === url));
+        if (!path) await until('rätt startsida vid ' + flag, async () => await run(url, "document.body.classList.contains('private')") === (flag === '--incognito'));
+    }
+    await fresh('snabbval');
+    for (const [flag, text, path] of actions) {
+        await open(flag); await check(flag, text, path);
+        same('ett fönster vid ' + flag, (await frames()).length, 1);
+        await quit();
+    }
+    const first = await firstWindow('snabbval-igang');
+    for (const [flag, text, path] of actions) {
+        if (path) {
+            await handOver(flag); await check(flag, text, path);
+            same('samma fönster vid ' + flag, await frames(), [first]);
+            await does('tangent', '57', 1);
+        } else {
+            await addedWindow(() => handOver(flag)); await check(flag, text, path);
+            await does('stang'); await oneLeft(first);
+        }
+        await title('Testsida ett');
+        same('ursprunglig adress efter ' + flag, await does('falt'), SITE + '/en.html');
+    }
+});
+
+test('snabblistan, mittklick startar utan argument och öppnar nytt fönster', async () => {
+    const first = await firstWindow('mittklick');
+    // Samma tomma argumentlista som vid mittklick. Starta bara vår egen testkopia.
+    await addedWindow(() => execFileSync(program, [], { env: testEnvironment(), timeout: 6000 }));
+    await title('Ny flik'); same('ingen adress från första fönstret', await does('falt'), '');
+    await does('stang'); await oneLeft(first); await title('Testsida ett');
+});
+
+test('snabblistan, omstartskommandot innehåller bara programmet även i inkognito', async () => {
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    await fresh('omstart');
+    const file = resolve(work, 'Resplan för Åre.html');
+    writeFileSync(file, page('Resplan', '<h1>Testresa</h1>'));
+    await open(file); await title('Resplan');
+    const [regular] = await frames();
+    const hidden = await addedWindow(() => handOver('--incognito'));
+    await title('Inkognito'); await go(SITE + '/hemlig.html?q=provord');
+    await until('privat sida i andra fönstret', () => run('hemlig.html', 'document.title'));
+    // Läs endast egenskaper på våra båda provfönster. Kör aldrig deras kommandon.
+    const read = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WindowProperties {
+    [StructLayout(LayoutKind.Sequential)] struct Key { public Guid Group; public uint Id; }
+    [StructLayout(LayoutKind.Explicit, Size=24)] struct Value {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(8)] public IntPtr Text;
+    }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        void GetCount(out uint count);
+        void GetAt(uint n, out Key key);
+        void GetValue(ref Key key, out Value value);
+    }
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr w, ref Guid id, out IPropertyStore store);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref Value value);
+    public static int Check(long handle, uint pid, string exe) {
+        var w = new IntPtr(handle);
+        uint owner;
+        if (GetWindowThreadProcessId(w, out owner) == 0 || owner != pid) return 6;
+        Guid id = typeof(IPropertyStore).GUID;
+        IPropertyStore store;
+        Marshal.ThrowExceptionForHR(SHGetPropertyStoreForWindow(w, ref id, out store));
+        try {
+            // System.AppUserModel: RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource, ID.
+            var key = new Key { Group = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 2 };
+            foreach (string expected in new[] { (char)34 + exe + (char)34, exe + ",-1", "Norr-Blood", "Norr.Blood.Browser" }) {
+                Value value;
+                store.GetValue(ref key, out value);
+                try { if (value.Type != 31 || Marshal.PtrToStringUni(value.Text) != expected) return (int)key.Id; }
+                finally { PropVariantClear(ref value); }
+                key.Id++;
+            }
+            return 0;
+        } finally { Marshal.ReleaseComObject(store); }
+    }
+}
+'@
+foreach ($h in $env:PROV_FONSTER.Split(',')) {
+    $result = [WindowProperties]::Check([long]$h, [uint32]$env:PROV_PROCESS, $env:PROV_EXE)
+    if ($result) { exit $result }
+}`;
+    const env = { ...testEnvironment(), TEMP: work, TMP: work, PROV_FONSTER: [regular, hidden].join(','), PROV_PROCESS: String(app.pid), PROV_EXE: resolve(program) };
+    try { execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', read], { env, windowsHide: true, timeout: 15000, stdio: 'pipe' }); }
+    catch (e) {
+        const key = { 2: 'kommando', 3: 'ikon', 4: 'namn', 5: 'program-id', 6: 'fönsterprocess' };
+        throw Error('Kunde inte bekräfta egenskap på aktivitetsfältet, ' + (key[e.status] ?? e.code ?? e.status));
+    }
+    await does('stang'); await oneLeft(regular); await title('Resplan');
+});
+
+test('snabblistan, --register-start-menu med NORR_PROFILE öppnar varken fönster eller profil', async () => {
+    const first = await firstWindow('registrering');
+    await handOver('--register-start-menu');
+    same('inget nytt fönster', await frames(), [first]);
+    await does('tangent', '39', 1); await pause(180); await title('Testsida ett');
+    same('ingen ny flik', (await targets()).length, 1);
+    await quit();
+    // Även med en oanvänd profil ska kommandot gå ur direkt utan att starta WebView2.
+    profile = join(work, 'profiler', 'registrering-tom');
+    rmSync(profile, { recursive: true, force: true });
+    mkdirSync(profile, { recursive: true });
+    await handOver('--register-start-menu');
+    same('den tomma profilen förblev tom', readdirSync(profile), []);
+    await portFree();
 });
 
 // WindowFromPoint måste kunna se det andra fönstret, även i programmet.

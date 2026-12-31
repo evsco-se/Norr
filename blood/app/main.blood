@@ -2,7 +2,7 @@
 namespace app
 
 /// Everything that the window needs.
-layer Desk = { Win, Web, Dpapi, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv }
+layer Desk = { Win, Web, JumpList, Dpapi, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv }
 
 /// Windows seals what the profile keeps about the user, so that only the same account can read it.
 layer Dpapi: norr.user.Seal needs { Win } {
@@ -24,12 +24,14 @@ priv fn sealed(open: bool, text: [u8]) -> Vec<u8> needs { Win } fails { norr.use
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { Desk } {
+    provide { Desk, std.tasks.PoolTasks } {
         let args = std.os.args()
         let profile = profile_folder()
         if args.len() == 2 && args[0] == UPDATE_COMMAND { return update_command(profile, args[1]) }
         if args.len() == 3 && args[0] == BUILD_COMMAND { return build_command(args[1], args[2]) }
-        run(profile, args)
+        let regular = (try std.os.env("NORR_PROFILE")) is .Err(_)
+        if register_only(args) { return if regular { register_tasks(profile) } else { 0 } }
+        run(profile, args, regular)
         Win.end()
         0
     }
@@ -60,7 +62,7 @@ priv fn page_for(arg: str) -> Option<str> {
 
 priv const NO_PROFILE: str = "Norr kunde inte öppna sin profil. Den kan vara öppen i ett annat program, eller vara skadad. Inget har ändrats.\n\n"
 
-priv fn run(profile: str, args: [str]) needs { Desk } {
+priv fn run(profile: str, args: [str], regular: bool) needs { Desk, std.tasks.Tasks } {
     let private = args.any { arg => arg == "--incognito" }
     let alone = private || args.any({ arg => arg == "--new-window" })
     let start: Option<str> = .None
@@ -71,6 +73,7 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
     }
     let number = profile_number(profile)
     if !Win.claim(number) {
+        let alone = frame_launch(args, alone)
         let mode: u32 = if !alone { 0 } else if private { 2 } else { 1 }
         if alone && start is .Some(_) { mode += 2 }
         let address = start ?? (if alone { "" } else { HOME })
@@ -80,6 +83,7 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
         return
     }
 
+    if regular { let _ = Win.task_identify(APP_ID) }
     if (try std.sys.Fs.make_dir_all(profile)) is .Err(_) { return Win.alert("Norr kunde inte skapa profilmappen $profile.") }
     // The engine takes the longest to start, so it does that while the profile is read. A private
     // page is of another kind than the one that is made here.
@@ -113,9 +117,25 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
         layout: Layout.new(Room { w: 1280.0, h: 840.0 }), settings, bookmarks
     }
     a.begin(start, private, alone)
+    if regular {
+        // Shell extensions can block. Build the list off the WebView2 thread,
+        // with only the executable and translated, fixed task names.
+        let exe = read_text(260, { mut out => Win.program(mut out) })
+        let tasks = jump_entries(a.words)
+        scope {
+            let job = fork { publish_tasks(exe, tasks, false) }
+            a.dispatch()
+            let _ = job.join_ok()
+        }
+    } else {
+        a.dispatch()
+    }
+    a.end()
+}
+
+priv fn App.dispatch(mut a: App) needs { Desk } {
     let e = Event { kind: 0, page: 0, a: 0, b: 0, c: 0, d: 0, text: 0, more: 0, frame: 0 }
     while Win.wait(mut e) { a.handle(e) }
-    a.end()
 }
 
 /// Something that the user wrote after the program's name.
@@ -140,6 +160,7 @@ priv fn App.begin(mut a: App, start: Option<str>, private: bool, alone: bool) ne
     }
     a.resize()
     let maximized = !alone && a.settings.window is .Some(place) && place.len() == 5 && place[4] == 1
+    a.configure_taskbar()
     Win.show(maximized)
     Win.timer(TICK_TIMER, 5000)
     let _ = Win.short_of_memory(true)

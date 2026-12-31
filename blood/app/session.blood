@@ -195,6 +195,7 @@ fn App.close_window(mut a: App) needs { Desk } {
     a.release_pages()
     if !a.others.is_empty() { return a.discard_empty() }
     a.closing = true
+    Win.task_clear()
     Win.destroy_frame()
 }
 
@@ -222,6 +223,7 @@ fn App.close_all(mut a: App) needs { Desk } {
         a.hide_menu()
         a.hide_panel()
         a.release_pages()
+        Win.task_clear()
         Win.destroy_frame()
     }
 }

@@ -22,6 +22,9 @@ struct Event {
 
 /// The window, the drawing and the rest of Windows.
 extern service Win {
+    fn task_identify(id: [u8]) -> bool = "nw_task_identify"
+    fn task_window(id: [u8], name: [u8]) -> bool = "nw_task_window"
+    fn task_clear() = "nw_task_clear"
     fn wait(mut e: Event) -> bool = "nw_wait"
     fn answer(value: i64) = "nw_answer"
     fn text(which: u32, mut out: [u8]) -> u64 = "nw_text"

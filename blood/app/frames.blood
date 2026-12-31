@@ -80,6 +80,7 @@ fn App.empty_frame(mut a: App, x: i32, y: i32, w: i32, h: i32) -> bool needs { D
     if !a.switch_to(id) { return false }
     a.measure_window()
     a.apply_theme()
+    a.configure_taskbar()
     Win.timer(TICK_TIMER, 5000)
     true
 }
@@ -95,6 +96,7 @@ fn App.discard_empty(mut a: App) needs { Desk } {
     let next = a.others[0].frame
     Win.timer(TICK_TIMER, 0)
     Win.timer(PAINT_TIMER, 0)
+    Win.task_clear()
     Win.destroy_frame()
     if a.switch_to(next) && a.others.find_index({ f => f.frame == id }) is .Some(i) {
         let _ = a.others.try_remove(i)
