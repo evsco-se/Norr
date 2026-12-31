@@ -203,6 +203,23 @@ Vi mätte de två versionerna två gånger vardera med `-TillatLast` och skilde 
 
 I ett separat prov ökade det reserverade minnet i huvudprogrammet med 4 MB när databasen förbereddes och drygt 4 MB när Direct2D avslutade första ritningen. Vi har inte kunnat avgöra vilken del som begär de 4 MB under databasstarten. Mätningen visar heller inte hur mycket av samma arbete som ingår i Rusts siffror.
 
+## Start och minne efter filter, fönster och snabblista
+
+Vi körde de fyra versionerna i blandad ordning på samma dator den 31 december. Varje version fick nya provprofiler med samma sex listor, skyddet på och ett index byggt av den egna versionen. Skärmen var låst och vi använde `-TillatLast`. Mätaren rapporterade ibland mer än 8 % processorlast från annat. Alla varv finns kvar.
+
+Varje rad visar median och de två kvartilerna. Efter uppvärmning gav 20 varv 20 första starter, 60 upprepade starter och 20 minnesprov per version. Vi använde startprovet och den första delen av minnesprovet med en flik. Där slutade provet innan de övriga nio flikarna öppnades.
+
+Intervallen överlappar för varje steg. Vi kan alltså varken visa en tydligt snabbare start eller en säker försämring här. Reserverat minne ökade med 0,92 MB i median från första till sista versionen.
+
+| Releasebygge | Första start, ms | Upprepad start, ms | RAM, MB | Reserverat, MB |
+|---|---:|---:|---:|---:|
+| Före ändringarna | 560,5 (550,7–594,7) | 531,0 (506,9–558,6) | 94,88 (94,48–95,16) | 161,21 (160,73–161,83) |
+| Nytt filterindex | 558,8 (538,0–591,6) | 532,5 (511,5–547,4) | 94,80 (94,58–95,13) | 161,31 (160,83–161,96) |
+| Även flera fönster | 562,6 (544,0–581,1) | 528,4 (514,1–550,9) | 95,08 (94,87–96,05) | 161,56 (161,14–162,66) |
+| Även snabblistan | 566,5 (545,0–585,7) | 524,9 (507,8–541,9) | 95,08 (94,66–96,91) | 162,13 (161,08–163,69) |
+
+[Rådata med alla varv](radata/delar1/matningar.csv)
+
 ## Kör om
 
 ```powershell
