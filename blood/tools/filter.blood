@@ -7,7 +7,7 @@
 ///     sidcss FILTER PAGE                 the style sheet of one page
 ///     tolka FILTER IN OUT                how each address is taken apart
 ///     matning IN ROUNDS SUFFIX LIST...   time and memory
-namespace norr.tools.facit
+namespace tools.filter
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let args = std.os.args()
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Std
             "tolka" if n == 4 => parsed(args[1], args[2], args[3])?
             "matning" if n >= 5 => measure(args[1], args[2].parse_u64()?, args[3], args[4..])?
             _ => {
-                say("användning: se början av tools/facit.blood\n")?
+                say("användning: se början av tools/filter.blood\n")?
                 return 2
             }
         }

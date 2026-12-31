@@ -66,6 +66,7 @@ extern service Win {
 
     fn asset(name: [u8], mut out: [u8]) -> u64 = "nw_asset"
     fn program(mut out: [u8]) -> u64 = "nw_program"
+    fn short_of_memory(watch: bool) -> bool = "nw_short_of_memory"
     fn helper(args: [u8]) -> bool = "nw_helper"
     fn seal(open: bool, text: [u8], mut out: [u8]) -> i64 = "nw_seal"
     fn fetch(host: [u8], path: [u8], mut out: [u8]) -> i64 = "nw_fetch"

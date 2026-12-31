@@ -105,6 +105,7 @@ priv fn Builder.add_line(mut b: Builder, line: [u8]) {
     }
 }
 
+@derive(Copy)
 enum LineKind {
     Network
     /// An element rule, with the position of its first `#`.
@@ -179,6 +180,7 @@ priv fn push_spans(text: [u8], tag: u32, spans: [std.bytes.Span], mut tmp: std.b
 }
 
 /// What a rule can be found by.
+@derive(Copy)
 enum Found {
     Words
     Pages

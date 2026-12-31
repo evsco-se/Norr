@@ -94,6 +94,7 @@ struct Spot {
 }
 
 /// What has changed since the profile was saved.
+@derive(Copy)
 struct Unsaved {
     settings: bool = false
     bookmarks: bool = false

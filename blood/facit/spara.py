@@ -4,9 +4,9 @@
     python spara.py spara ADRESSER SIDOR     gör ett nytt urval med Rust-programmen
 
 Filterlistorna är EasyList och EasyPrivacy ur projektets mapp `filters`. Bygg först:
-    blood build norr.tools.facit.main -o ../bench/arbete/motor/facit-blood.exe --release
-    blood build norr.tools.facit_profil.main -o ../bench/arbete/profil/facit-profil-blood.exe --release
-Blood-programmen byggs i mappen `blood/norr`. Rust-programmen behövs bara för `spara`.
+    blood build tools.filter.main -o ../bench/arbete/motor/facit-blood.exe --release
+    blood build tools.profile.main -o ../bench/arbete/profil/facit-profil-blood.exe --release
+Blood-programmen byggs i mappen `blood/tools`. Rust-programmen behövs bara för `spara`.
 """
 import json, pathlib, random, shutil, subprocess, sys
 

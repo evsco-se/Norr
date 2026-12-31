@@ -1,30 +1,59 @@
 # Norr i Blood – analys och plan
 
-**Status: fas 3 pågår.** Filtermotorn, profildelen och skriptsystemets regler är portade och ger samma svar som Rust. Fönster, webbmotor och menysidor återstår.
+**Status: fas 3 är klar.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Fas 4, den slutliga mätningen, återstår.
 
 Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
 
 ## Läget
 
-| Del | Läge | Kontrollerat mot Rust |
+| Del | Läge | Kontrollerat |
 |---|---|---|
-| Filtermotor (`norr/filter`) | Portad | 120 000 adresser och 17 697 sidor med alla sex listorna: 0 skillnader. Slumpade listor: se nedan. |
-| Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad, utom krypteringen som hör ihop med Windows-skalet | 48 000 slumpade frågor: 1 skillnad, som är medveten (nr 6) |
-| Hämtning av filterlistor | Återstår | |
-| Skriptsystem (`norr/script`): regler för recept, väljare och sidanrop, sidkoden, svar från sidan, sparande | Portat. Kopplingen till panelen kommer med fönstret. | 60 000 slumpade frågor: 0 skillnader |
-| Fönster, flikar och adressfält | Återstår | |
-| Menysidor | Återstår | |
+| Filtermotor (`norr/filter`) | Portad | Mot Rust: 120 000 adresser och 17 697 sidor med alla sex listorna, 0 skillnader. Slumpade listor, 0 oväntade skillnader. |
+| Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
+| Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
+| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Genomgången, och bild mot bild med Rust-versionen |
+| Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
+| Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
+| Hämtning av nya filterlistor (`app/update.blood`) | Portad | En hämtning på riktigt av EasyList och EasyPrivacy |
+
+### Så hänger det ihop
+
+| Mapp | Innehåll |
+|---|---|
+| `norr/` | Alla regler, i ren Blood utan anrop till Windows |
+| `app/` | Webbläsaren. Alla beslut fattas i Blood. |
+| `app/win/` | Ett tunt skikt i C++ mot Windows, Direct2D och WebView2. Det gör om meddelanden till händelser och fattar inga beslut. |
+| `tools/` | Program som svarar på samma frågor som Rust-versionen, för jämförelsen |
+| `facit/` | Frågor och svar från Rust-versionen |
+| `bench/` | Prestandatesterna och deras resultat |
+
+Windows vill ha svar direkt, även mitt i en egen slinga, till exempel när fönstret dras i storlek. Därför har meddelandeslingan en egen fiber. Bloods huvudprogram är en vanlig slinga som tar emot en händelse i taget och svarar på den.
+
+### Så bygger och startar du
+
+```powershell
+powershell -ExecutionPolicy Bypass -File blood\bygg.ps1
+blood\target\norr-blood\norr-blood.exe
+```
+
+Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. Med miljövariabeln `NORR_PROFILE` väljer du en annan mapp.
 
 ### Så körs kontrollerna
 
 | Vad | Kommando |
 |---|---|
 | Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
+| Hela webbläsaren, 29 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
+| Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
+| Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
 | Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
 | Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
 | Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1`, med `--skript` för skriptsystemet |
 
 `blood\facit\data` innehåller 3 000 adresser, 400 sidor, 500 profilfrågor och 464 skriptfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
+
+Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden.
 
 ### Skillnader mot Rust
 
@@ -38,8 +67,27 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 6. **Grekiskt sigma i slutet av ord.** Sökförslagen skiljer på `Σ` och `ς` i slutet av ett ord. Rust gör inte det.
 7. **`secure_delete` saknas i databaspaketet.** Raderade rader kan ligga kvar i filen tills platsen används igen. Historik, session och privata domäner är krypterade i filen.
 8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
-9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte.
+9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte. Ett program läser inte heller det andras krypterade historik.
 10. **Halva tecken i sparade skript.** Ett ensamt surrogatpar i JSON (`\ud800`) blir `�` i Blood. Rust vägrar hela skriptet.
+11. **Ett fönster per profil.** `Ctrl+N` och att dra ut en flik till ett eget fönster finns inte. Startas programmet igen öppnas adressen i fönstret som redan finns.
+12. **Granska öppnas i ett eget fönster** i stället för inuti Norr.
+13. **Inga animationer** när flikar och paneler öppnas.
+14. **Fel när något rensas visas.** Går det inte att ta bort den sparade sessionen eller hämtningslistan får du veta det. Rust säger inget.
+
+### Inte portat
+
+- AI-assistenten och de lokala modellerna
+- Lösenordsvalvet och Windows Hello. Listan ”Alltid inkognito” följs, men går därför inte att ändra.
+- Skicka till tv (Chromecast)
+- Flera fönster
+- Snabblistan på ikonen i aktivitetsfältet
+
+Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.
+
+### Kända svagheter
+
+- Sidor utan egen bakgrundsfärg får mörk bakgrund i mörkt tema, och svart text syns då dåligt. Norr i Rust gör likadant, så det är inte ändrat här.
+- Blood 0.0.28 är en tidig version och dess stöd för Windows är experimentellt. Använd inte Norr-Blood med riktiga konton.
 
 ### Licens
 

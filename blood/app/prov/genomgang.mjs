@@ -1,0 +1,500 @@
+// Startar Norr-Blood med en egen testprofil, använder det som en människa skulle göra och
+// kontrollerar resultatet. Allt sker mot en server på den här datorn. Körs av Genomgang.ps1:
+//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-5, eller en del av ett provs namn]
+// Delarna har var sin profil och var sin port, så de kan köras samtidigt.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { join, resolve } from 'node:path';
+
+const [, , program, helper, folder, only = ''] = process.argv;
+const chosen = /^[1-5]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const PORT = 8127 + chosen, DEBUG = 9447 + chosen, SITE = `http://127.0.0.1:${PORT}`;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+// ── Sidorna ──
+const log = [];
+const page = (title, body, head = '') => `<!doctype html><html lang="sv"><meta charset="utf-8"><title>${title}</title>${head}<style>body{background:#fff;font:16px sans-serif}</style>${body}</html>`;
+const PAGES = {
+    '/en.html': page('Testsida ett', `<h1>Testsida ett</h1><a id=l href="/tva.html">Till sida två</a> <a id=n href="/tva.html" target=_blank>Ny flik</a> <a id=d href="/fil.txt" download>Hämta</a>
+        <button id=k onclick="this.dataset.n=1+Number(this.dataset.n||0)">Klicka</button><input id=q>
+        <div class=rad data-pris=10>Ett 10 kr</div><div class=rad data-pris=20>Två 20 kr</div><div class=rad data-pris=30>Tre 30 kr</div>`,
+        `<link rel=icon type=image/png href=/ikon.png>`),
+    '/tva.html': page('Sida två', '<h1>Sida två</h1>'),
+    '/tre.html': page('Sida tre', '<h1>Sida tre</h1>'),
+    '/hemlig.html': page('Hemlig sida', '<h1>Hemlig</h1>'),
+    '/annonser.html': page('Annonssida', `<script src="http://acdn.adnxs.com/ast/ast.js"></script><script src="${SITE}/legitim.js"></script><img src="http://ib.adnxs.com/ttj?id=1&size=300x250">
+        <div id=reklam class="adsbygoogle-box">Annons</div><div id=innehall>Riktigt innehåll</div>`),
+    '/kontroll.html': page('Kontroll', `<h1>Rubrik</h1><label for=city>Din ort</label><input id=city placeholder="Sök ort" name=place>
+        <select data-testid=choices><option>Välj</option><option>Örebro</option></select>
+        <button onclick="bad()">Open</button> <button onclick="bad()">Open</button>
+        <button type=button style="position:fixed;left:45px;top:230px;width:120px;height:40px" id="7:menu.more" onclick="document.title='ID klickat'"><span>Visa fler</span></button>
+        <button onclick="bad()" hidden>Visa nästa</button>
+        <form id=private><button type=button id=private-button onclick="bad()">Info</button></form><input type=password form=private>
+        <button type=button id=delete onclick="bad()">Ta bort</button>
+        <div class=rad data-pris=10>Ett 10 kr</div><div class=rad data-pris=20>Två 20 kr</div><div class=rad data-pris=30>Tre 30 kr</div>
+        <script>const bad=()=>document.title='Fel knapp';const city=document.querySelector('#city');
+        document.querySelector('select').onchange=()=>{if(document.activeElement!==city||city.value!=='Västerås'||document.querySelector('select').selectedIndex!==1)return bad();
+          const b=document.createElement('button');b.disabled=true;b.innerHTML='<span>Visa</span>   nästa';b.onclick=()=>document.title='Alla steg klara';
+          setTimeout(()=>document.body.appendChild(b),125);setTimeout(()=>b.disabled=false,325)};</script>`),
+    '/elak.html': page('Elak sida', '<h1>Elak</h1>'),
+    '/kakor.html': page('Kakor', `<div role=dialog aria-label="Cookies" style="position:fixed;inset:auto 0 0 0;padding:20px;background:#eee"><p>Vi använder cookies.</p><button onclick="document.title='Godkända'">Godkänn alla</button> <button onclick="document.title='Nekade'">Neka</button></div>`),
+    '/spela.html': page('Spelar', `<button id=ljud onclick="const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();g.gain.value=.0008;o.frequency.value=30;o.connect(g).connect(c.destination);o.start()">Ljud</button>
+        <button id=hel onclick="document.documentElement.requestFullscreen()">Helskärm</button><button id=fonster onclick="window.open('/tre.html','x','width=300,height=200')">Fönster</button>`),
+};
+const ICON = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAgMAAABinRfyAAAADFBMVEUAAAAYR7T/yTzuNyhpYeSjAAAAAXRSTlMAQObYZgAAAFtJREFUeAEBUACv/wAFVVVQABVVVVQAVVaVVQBVWqVVAFVqqVUAVaqqVQBWq+qVAFqv+qUAWq/6pQBWq+qVAFWqqlUAVWqpVQBVWqVVAFVWlVUAFVVVVAAFVVVQa+0cZw3JmSAAAAAASUVORK5CYII=', 'base64');
+const server = createServer((q, s) => {
+    const url = new URL(q.url, `http://${q.headers.host}`);
+    log.push(url.href);
+    const type = t => ({ 'content-type': t, 'cache-control': 'no-store' });
+    if (PAGES[url.pathname]) return s.writeHead(200, type('text/html; charset=utf-8')).end(PAGES[url.pathname]);
+    if (url.pathname === '/ikon.png') return s.writeHead(200, type('image/png')).end(ICON);
+    if (url.pathname === '/fil.txt') return s.writeHead(200, { ...type('text/plain'), 'content-disposition': 'attachment; filename="fil.txt"' }).end('En liten testfil\n');
+    if (url.pathname === '/sakta.bin') { s.writeHead(200, { ...type('application/octet-stream'), 'content-length': 50_000_000, 'content-disposition': 'attachment' }); const t = setInterval(() => s.write(Buffer.alloc(20_000)), 50); s.on('close', () => clearInterval(t)); return; }
+    if (url.pathname.endsWith('.js')) return s.writeHead(200, type('text/javascript')).end(`window.${url.pathname === '/legitim.js' ? 'legitim' : 'annons'}=1`);
+    s.writeHead(404, type('text/html')).end('Finns inte');
+});
+
+// ── Programmet ──
+const hand = spawn(helper), answers = [];
+createInterface({ input: hand.stdout }).on('line', l => answers.shift()?.(l));
+const does = (...a) => new Promise(r => { answers.push(r); hand.stdin.write(a.join('\t') + '\n'); });
+let app, profile;
+
+function start(...args) {
+    app = spawn(program, args, { env: { ...process.env, NORR_PROFILE: profile, LOCALAPPDATA: join(work, 'appdata'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG} --host-resolver-rules="MAP * 127.0.0.1:${PORT}, EXCLUDE 127.0.0.1"` } });
+    app.done = new Promise(r => app.on('exit', code => { app.code = code; r(code); }));
+    app.stderr.on('data', d => process.stderr.write(d));
+    return app;
+}
+
+/** Väntar tills något stämmer. Frågar ofta, i högst åtta sekunder. */
+async function until(what, ask, wait = 8000) {
+    let last;
+    for (const end = Date.now() + wait; Date.now() < end;) {
+        try { last = await ask(); if (last) return last; } catch (e) { last = e.message; }
+        await pause(60);
+    }
+    throw Error(`${what}: ${JSON.stringify(last)}`);
+}
+const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw Error(`${what}: fick ${JSON.stringify(got)}, väntade ${JSON.stringify(want)}`); };
+const holds = (what, ok) => { if (!ok) throw Error(what); };
+
+const targets = async () => (await (await fetch(`http://127.0.0.1:${DEBUG}/json`)).json()).filter(t => t.type === 'page');
+/** Kopplar upp mot den sida vars adress eller titel innehåller texten. */
+async function connect(where) {
+    const t = await until(`sidan ${where}`, async () => (await targets()).find(t => (where === 'panel' ? t.url.startsWith('data:') : t.url.includes(where) || t.title.includes(where))));
+    const ws = new WebSocket(t.webSocketDebuggerUrl), waiting = new Map();
+    await new Promise((r, no) => { ws.onopen = r; ws.onerror = no; });
+    ws.onmessage = m => { const { id, result, error } = JSON.parse(m.data); waiting.get(id)?.(result ?? { error }); };
+    let last = 0;
+    return {
+        ask: (method, params = {}) => new Promise((r, no) => { waiting.set(++last, r); setTimeout(() => no(Error('sidan svarade inte på ' + method)), 7000); ws.send(JSON.stringify({ id: last, method, params })); }),
+        close: () => ws.close(),
+    };
+}
+/** Kör JavaScript i en sida. */
+async function run(where, js) {
+    const c = await connect(where);
+    try {
+        const reply = await c.ask('Runtime.evaluate', { expression: js, awaitPromise: true, returnByValue: true, userGesture: true });
+        const bad = reply.exceptionDetails;
+        if (bad) throw Error(bad.exception?.description ?? bad.text);
+        return reply.result?.value;
+    } finally { c.close(); }
+}
+/** Ett riktigt musklick i en sida. */
+async function mouse(where, x, y) {
+    const c = await connect(where);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+        await c.ask('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+        await pause(40);
+    }
+    c.close();
+}
+/** Klickar på en knapp i rutan som ett skript visar. Den är dold för sidans egna skript. */
+async function answer(where, text) {
+    const spot = await until(`rutans knapp ${text}`, async () => {
+        const c = await connect(where);
+        try {
+            const { root } = await c.ask('DOM.getDocument', { depth: -1, pierce: true });
+            const all = n => [n, ...[...(n.children ?? []), ...(n.shadowRoots ?? [])].flatMap(all)];
+            const button = all(root).find(n => n.nodeName === 'BUTTON' && JSON.stringify(n).includes(`"nodeValue":"${text}"`));
+            if (!button) return false;
+            const [x, y, , , u, v] = (await c.ask('DOM.getBoxModel', { nodeId: button.nodeId })).model.border;
+            return [(x + u) / 2, (y + v) / 2];
+        } finally { c.close(); }
+    });
+    await mouse(where, ...spot);
+}
+const count = async part => (await targets()).filter(t => t.url.includes(part)).length;
+const title = text => until(`fönstret heter ”${text}”`, async () => (await does('titel')).startsWith(text) || (await does('titel'), false));
+const go = async text => { await does('tangent', '4C', 1); await does('skriv', text); await pause(150); await does('falttangent', '0D', 0); };
+const press = (where, text) => run(where, `(() => { const b = [...document.querySelectorAll('button,a,label,summary')].find(b => (b.textContent.trim() || b.title || b.ariaLabel) === ${JSON.stringify(text)}); if (!b) throw Error('ingen knapp ${text}: ' + [...document.querySelectorAll('button')].map(b => b.textContent.trim() || b.title).join('|')); b.click(); })()`);
+const picture = name => does('bild', resolve(work, name + '.png'));
+/** Läser testprofilens databas. Den är låst medan programmet är igång. */
+function saved(sql) { const db = new DatabaseSync(join(profile, 'norr.sqlite3'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } }
+async function quit() { await does('stang'); await Promise.race([app.done, pause(6000)]); holds('programmet avslutades inte', app.exitCode !== null); same('avslutningskod', app.exitCode, 0); }
+
+async function fresh(name, settings = {}) {
+    profile = join(work, 'profiler', name);
+    rmSync(profile, { recursive: true, force: true });
+    mkdirSync(profile, { recursive: true });
+    // Programmet gör databasen själv. Sedan läggs inställningarna in, och hämtning av nya listor stängs av.
+    start(`${SITE}/en.html`); await does('process', app.pid); await until('fönstret', async () => await does('finns') === 'ja'); await quit();
+    const db = new DatabaseSync(join(profile, 'norr.sqlite3'));
+    const put = db.prepare('INSERT INTO preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+    for (const [k, v] of Object.entries({ filter_updates: false, download_dir: join(work, 'hamtat'), ...settings })) put.run(k, JSON.stringify(v));
+    db.exec('DELETE FROM history; DELETE FROM session'); db.close();
+}
+async function open(...args) { start(...args); await does('process', app.pid); await until('fönstret', async () => await does('finns') === 'ja'); }
+
+// ── Proven ──
+const tests = [];
+let part = 1;
+const test = (name, body) => tests.push([name, body, part]);
+
+test('start, titel och ikon', async () => {
+    await fresh('start');
+    await open(`${SITE}/en.html`);
+    await title('Testsida ett – Norr');
+    same('adressfältet', await does('falt'), `${SITE}/en.html`);
+    await until('ikonen hämtas', () => log.some(u => u.endsWith('/ikon.png')));
+    await picture('start');
+});
+
+test('adressfält, bakåt, framåt, läs om och hem', async () => {
+    await go(`127.0.0.1:${PORT}/tva.html`); await title('Sida två');
+    await does('klick', 25, 68); await title('Testsida ett');
+    await does('klick', 60, 68); await title('Sida två');
+    const before = log.length; await does('klick', 95, 68); await until('sidan läses om', () => log.slice(before).some(u => u.endsWith('/tva.html')));
+    await does('klick', 130, 68); await title('Ny flik');
+    await does('tangent', '25', 4); await title('Sida två');
+});
+
+test('flikar: ny, länk i ny flik, stäng, öppna igen, byt', async () => {
+    await does('tangent', '54', 1); await title('Ny flik');
+    await go(`${SITE}/en.html`); await title('Testsida ett');
+    await run('en.html', `document.querySelector('#n').click()`);
+    await until('tre flikar', async () => await count(SITE) === 3); await title('Sida två');
+    await does('tangent', '57', 1); await title('Testsida ett'); await until('två flikar', async () => await count(SITE) === 2);
+    await does('tangent', '54', 3); await title('Sida två');
+    await does('tangent', '31', 1); await title('Sida två'); await does('tangent', '32', 1); await title('Testsida ett');
+    await does('tangent', '09', 1); await title('Sida två');
+    await does('tangent', '57', 1); await until('två flikar kvar', async () => await count(SITE) === 2);
+});
+
+test('sökning och förslag', async () => {
+    await does('tangent', '54', 1); await title('Ny flik');
+    await does('skriv', 'testsida'); await until('förslagen visas', async () => await does('meny') === 'öppen'); await picture('forslag');
+    await does('falttangent', '1B', 0); await until('förslagen stängs', async () => await does('meny') === 'stängd');
+    await go('två ord'); await until('sökadressen', async () => (await does('falt')).startsWith('https://duckduckgo.com/?q=tv%C3%A5'));
+    await does('tangent', '57', 1);
+});
+
+test('bokmärken: stjärna, fältet, egen sida, dra och släpp', async () => {
+    await go(`${SITE}/en.html`); await title('Testsida ett');
+    await does('klick', 1069, 68); await until('panelen', () => run('panel', `!!document.querySelector('form')`)); await picture('stjarna');
+    await run('panel', `document.querySelector('form').requestSubmit()`);
+    await pause(500);
+    await does('klick', 80, 110); await until('samma sida öppnas från fältet', async () => (await does('titel')).startsWith('Testsida ett'));
+    // Drar adressens symbol till bokmärkesfältet från en annan sida.
+    await go(`${SITE}/tre.html`); await title('Sida tre'); await pause(300);
+    await does('dra', 172, 68, 500, 110); await pause(500); await picture('bokmarken');
+    await does('tangent', '4F', 3); await title('Bokmärken');
+    const names = await until('bokmärkena på sidan', () => run('bokmarken', `(() => { const t = document.body.innerText; return t.includes('Testsida ett') && t.includes('Sida tre') && t.length })()`));
+    holds('sidan har innehåll', names > 50); await picture('bokmarkssida');
+    await does('tangent', '57', 1);
+});
+
+test('historik', async () => {
+    await does('tangent', '48', 1); await title('Historik');
+    await until('besöken', () => run('historik', `document.body.innerText.includes('Sida tre') && document.body.innerText.includes('Testsida ett')`)); await picture('historik');
+    await does('tangent', '57', 1);
+});
+
+test('inställningar: tema och språk', async () => {
+    await does('tangent', 'BC', 1); await title('Inställningar');
+    await until('sidan', () => run('installningar', `document.querySelectorAll('input,select').length > 5`)); await picture('installningar');
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'ui_theme', value:'light'})`);
+    await until('ljust tema', () => run('installningar', `document.documentElement.dataset.theme === 'light'`)); await picture('ljust');
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'language', value:'en'})`);
+    await until('engelska', () => run('installningar', `document.documentElement.lang === 'en' && document.body.innerText.includes('Settings')`)); await title('Settings');
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'language', value:'sv'})`);
+    await until('svenska', () => run('installningar', `document.documentElement.lang === 'sv' && document.body.innerText.includes('Inställningar')`));
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'ui_theme', value:'dark'})`);
+    await until('mörkt tema', () => run('installningar', `document.documentElement.dataset.theme === 'dark'`));
+    await does('tangent', '57', 1);
+});
+
+test('annonsblockering på och av', async () => {
+    log.length = 0;
+    await go(`http://sajt.test/annonser.html`) /* Reglerna för annonsrutor gäller inte rena IP-adresser. */; await title('Annonssida'); await pause(700);
+    holds('annonsen stoppades inte', !log.some(u => u.includes('adnxs')));
+    same('skript från sidan', await run('annonser.html', `[!!window.legitim, !!window.annons]`), [true, false]);
+    same('dolt och synligt', await run('annonser.html', `[getComputedStyle(reklam).display, getComputedStyle(innehall).display]`), ['none', 'block']);
+    await does('klick', 1128, 68); await until('panelen', () => run('panel', `document.body.innerText.includes('Blockerade på sidan')`));
+    await until('räknaren', () => run('panel', `/\\b2\\b/.test(document.body.innerText)`)); await picture('skold');
+    await run('panel', `document.querySelector('input[type=checkbox],[role=switch]').click()`);
+    await until('annonserna kommer fram', () => log.some(u => u.includes('ast.js')) && log.some(u => u.includes('ttj')));
+    await until('annonsen syns', () => run('annonser.html', `getComputedStyle(reklam).display === 'block' && !!window.annons`));
+    await run('panel', `document.querySelector('input[type=checkbox],[role=switch]').click()`);
+    await until('skyddet är på igen', () => run('annonser.html', `!window.annons && getComputedStyle(reklam).display === 'none'`));
+    await does('klick', 1128, 68); await pause(300); await does('klick', 1128, 68);
+    await until('räknaren börjar om', () => run('panel', `/\\b2\\b[^]*sidan[^]*\\b4\\b/.test(document.body.innerText)`));
+});
+
+test('hämtade filer', async () => {
+    rmSync(join(work, 'hamtat'), { recursive: true, force: true }); mkdirSync(join(work, 'hamtat'));
+    await go(`${SITE}/en.html`); await title('Testsida ett');
+    await run('en.html', `document.querySelector('#d').click()`);
+    await until('filen', () => existsSync(join(work, 'hamtat', 'fil.txt')) && readFileSync(join(work, 'hamtat', 'fil.txt'), 'utf8') === 'En liten testfil\n');
+    await does('tangent', '4A', 1); await title('Hämtade filer');
+    await until('filen i listan', () => run('hamtat', `document.body.innerText.includes('fil.txt')`)); await picture('hamtade');
+    await does('tangent', '57', 1);
+});
+
+test('inkognito sparas inte', async () => {
+    await does('tangent', '4E', 3); await title('Inkognito');
+    await go(`${SITE}/hemlig.html`); await until('hemliga sidan', () => run('hemlig.html', 'document.title')); await picture('inkognito');
+    await does('tangent', '57', 1); await pause(300);
+    await does('tangent', '48', 1); await title('Historik'); await pause(500);
+    same('hemlig sida i historiken', await run('historik', `document.body.innerText.includes('Hemlig')`), false);
+    await does('tangent', '57', 1);
+});
+
+test('zoom, sök på sidan och källkod', async () => {
+    await go(`${SITE}/en.html`); await title('Testsida ett');
+    const normal = await run('en.html', 'devicePixelRatio');
+    await does('tangent', 'BB', 1); await until('större', async () => await run('en.html', 'devicePixelRatio') > normal);
+    await does('tangent', '30', 1); await until('vanlig storlek', async () => await run('en.html', 'devicePixelRatio') === normal);
+    await does('tangent', '55', 1); await until('källkoden', async () => (await does('falt')).startsWith('view-source:')); await picture('kallkod');
+    await does('tangent', '57', 1); await until('sidan igen', async () => (await does('falt')) === `${SITE}/en.html`);
+});
+
+test('ljud, helskärm och fönster från en sida', async () => {
+    await go(`${SITE}/spela.html`); await title('Spelar');
+    await run('spela.html', `document.querySelector('#hel').click()`); await until('helskärm', () => run('spela.html', `!!document.fullscreenElement && innerHeight === screen.height`));
+    await run('spela.html', `document.exitFullscreen()`); await until('vanligt läge', () => run('spela.html', `innerHeight < screen.height - 100`));
+    const before = await count(SITE);
+    await run('spela.html', `document.querySelector('#fonster').click()`); await until('fönstret blir en flik', async () => await count(SITE) === before + 1); await title('Sida tre');
+    await does('tangent', '57', 1); await title('Spelar');
+});
+
+test('andra starten lämnar adressen till fönstret', async () => {
+    const second = spawn(program, [`${SITE}/tva.html`], { env: { ...process.env, NORR_PROFILE: profile } });
+    same('kod', await new Promise(r => second.on('exit', r)), 0);
+    await title('Sida två');
+});
+
+test('session, historik och bokmärken finns kvar efter omstart', async () => {
+    await quit();
+    same('bokmärken', saved('SELECT title FROM bookmarks ORDER BY position').map(r => r.title), ['Testsida ett', 'Sida tre']);
+    holds('historiken är krypterad', saved('SELECT payload FROM history').every(r => !Buffer.from(r.payload).toString('latin1').includes('127.0.0.1')));
+    const db = new DatabaseSync(join(profile, 'norr.sqlite3')); db.prepare(`UPDATE preferences SET value='"restore"' WHERE key='startup'`).run(); db.close();
+    await open(); await title('Sida två'); await until('flikarna', async () => (await count(SITE)) >= 1);
+    await does('klick', 330, 24); await title('Spelar'); await until('sidan läses in', () => run('spela.html', `!!document.querySelector('#hel')`)); await picture('session');
+});
+
+// Kör steg som om skriptpanelen hade skickat dem, och ger svaret.
+const steps = list => run('panel', `new Promise(r => { const hear = ({data}) => { if (data.event !== 'scriptResult') return; chrome.webview.removeEventListener('message', hear); r(data); }; chrome.webview.addEventListener('message', hear);
+    chrome.webview.postMessage({cmd:'scriptRun', recipe:{id:'prov', name:'prov', origin:'http://sajt.test', steps:${JSON.stringify(list)}}}); })`);
+
+test('stegskript: välj mål, prova, kör, spara', async () => {
+    await go('http://sajt.test/kontroll.html'); await title('Kontroll');
+    await does('tangent', '4B', 3); await until('panelen', () => run('panel', `!!document.querySelector('.open-library')`)); await picture('skript');
+    await run('panel', `document.querySelector('.open-library').click(); document.querySelector('[data-template=click]').click()`);
+    await run('panel', `document.querySelector('#script-steps button[title^=Välj]').click()`); await pause(700);
+    await mouse('kontroll.html', 100, 250);
+    await until('målet kom tillbaka', () => run('panel', `document.querySelector('[data-target=by]')?.value === 'id' && document.querySelector('[data-target=selector]').value === '7:menu.more'`)); await title('Kontroll');
+    await run('panel', `document.querySelector('.step-options').click(); document.querySelector('[data-action=preview]').click()`);
+    await until('målet lyser upp', () => run('kontroll.html', `document.getElementById('7:menu.more').getAnimations().length > 0`)); await title('Kontroll'); await picture('steg');
+    await until('förhandsvisningen är klar', () => run('panel', `!document.querySelector('#bar .btn:not(.primary)').disabled`));
+    await run('panel', `document.querySelector('#bar .btn:not(.primary)').click()`); await title('ID klickat');
+    await until('kan spara', () => run('panel', `!!document.querySelector('#bar .primary')`)); await run('panel', `document.querySelector('#bar .primary').click()`);
+    await until('sparat', () => existsSync(join(profile, 'scripts.json')) && readFileSync(join(profile, 'scripts.json'), 'utf8').includes('7:menu.more'));
+});
+
+test('stegskript: fylla i, välja, vänta och skydd', async () => {
+    const all = await steps([{ kind: 'click', by: 'id', selector: 'finns-inte', optional: true, timeout: 0 }, { kind: 'focus', by: 'label', selector: 'Din ort' }, { kind: 'wait', by: 'name', selector: 'place' },
+        { kind: 'fill', by: 'placeholder', selector: 'Sök ort', value: 'Västerås' }, { kind: 'select', by: 'testid', selector: 'choices', value: 'Örebro' }, { kind: 'click', by: 'button', selector: 'VISA nästa', timeout: 3000 }]);
+    holds(`stegen: ${all.text}`, all.ok); await title('Alla steg klara');
+    holds('flera likadana', (await steps([{ kind: 'click', by: 'button', selector: 'Open', optional: true }])).text.includes('Flera synliga'));
+    holds('skyddat formulär', (await steps([{ kind: 'click', by: 'id', selector: 'private-button' }])).text.includes('Skyddat'));
+    holds('spärrad knapp', (await steps([{ kind: 'click', by: 'id', selector: '#delete' }])).text.includes('spärrat')); await title('Alla steg klara');
+});
+
+const code = async text => { await run('panel', `(() => { const e = document.querySelector('#code-editor'); e.value = ${JSON.stringify(text)}; e.dispatchEvent(new Event('input')); document.querySelector('[data-code=run]').click(); })()`); };
+const status = text => until(`skriptet blir ”${text}”`, async () => await run('panel', `document.querySelector('#code-status').textContent`) === text || await run('panel', `document.querySelector('#code-status').textContent + ' ' + document.querySelector('#console').textContent`) && false, 12000);
+const output = () => run('panel', `document.querySelector('#console').textContent`);
+
+test('egen JavaScript: loop, mål, ruta och filläsare', async () => {
+    if (!await run('panel', `!!document.querySelector('[data-new-code]')`)) { await does('tangent', '4B', 3); await pause(400); await does('tangent', '4B', 3); await until('panelen', () => run('panel', `!!document.querySelector('.open-library,[data-new-code]')`)); }
+    await run('panel', `(document.querySelector('[data-new-code]') ?? document.querySelector('.open-library')).click()`); await pause(300);
+    await run('panel', `document.querySelector('#code-editor') || document.querySelector('[data-new-code]').click()`); await until('redigeraren', () => run('panel', `!!document.querySelector('#code-editor')`));
+    await code(`let summa = 0;\nconst rader = await page.all('.rad');\nfor (const rad of rader) { summa += parseInt(rad.text.match(/(\\d+) kr/)[1]); log(rad.text); }\nlog('Summa: ' + summa);`);
+    await status('Klart'); holds('loopen: ' + await output(), (await output()).includes('Summa: 60')); await picture('kod');
+    await code(`await page.fill('#city', 'Umeå'); await page.click('[id="7:menu.more"]'); await gui.show({title: 'Klart nu', text: 'Orten är ifylld', buttons: ['Klar', 'Nej']});`);
+    await until('klicket', async () => (await does('titel')).startsWith('ID klickat') || (await output())); same('ifyllt', await run('kontroll.html', 'city.value'), 'Umeå'); await pause(500); await picture('ruta');
+    await answer('kontroll.html', 'Klar'); await status('Klart');
+    await code(`const svar = await gui.form({title: 'Sök', fields: [{name: 'ord', label: 'Sökord', type: 'text', value: 'fjäll'}]}); log(svar.ord ?? JSON.stringify(svar));`); await answer('kontroll.html', 'OK'); await status('Klart'); holds('formuläret: ' + await output(), (await output()).includes('fjäll'));
+    await code(`if (typeof window !== 'undefined' || typeof document !== 'undefined' || self.chrome?.webview) throw Error('inte isolerat');\nconst fil = await file.readJSON();\nlog('Hej ' + fil.namn);`);
+    await until('filväljaren', () => run('panel', `!!document.querySelector('input[type=file]')`));
+    await run('panel', `(() => { const f = document.querySelector('input[type=file]'), t = new DataTransfer(); t.items.add(new File(['{"namn":"Ada"}'], 'prov.json', {type:'application/json'})); f.files = t.files; f.dispatchEvent(new Event('change')); })()`);
+    await status('Klart'); same('filen', (await output()).trim(), 'Hej Ada');
+    await code('while (true) {}'); await pause(600); await run('panel', `document.querySelector('#bar .stop').click()`); await status('Avbrutet');
+    await run('panel', `(() => { const t = document.querySelector('.code-intro input'); t.value = 'Mitt skript'; t.dispatchEvent(new Event('input')); document.querySelector('[data-code=save]').click(); })()`);
+    await until('koden sparas', () => readFileSync(join(profile, 'scripts.json'), 'utf8').includes('Mitt skript'));
+    await does('tangent', '4B', 3); await until('panelen stängs', async () => !(await targets()).some(t => t.url.startsWith('data:')) || await run('kontroll.html', 'innerWidth') > 1200);
+});
+
+test('en elak sida får inte styra Norr', async () => {
+    await go('http://sajt.test/elak.html'); await title('Elak sida');
+    const before = readFileSync(join(profile, 'scripts.json'), 'utf8'), tabs = (await targets()).length;
+    await run('elak.html', `(() => { const p = m => { try { chrome.webview.postMessage(m); } catch {} };
+        for (const m of [{cmd:'settingsSet',key:'ui_theme',value:'light'},{cmd:'clearData',kinds:['history']},{cmd:'scriptDelete',id:'prov'},{cmd:'open',page:'installningar'},{cmd:'bookmarkSave',url:'http://elak.test',title:'x'},
+            JSON.stringify({norr:'fel',ok:true,text:'#x'}), 'x'.repeat(3000000), {a:{b:{c:[1,2,{}]}}}, null, 7, '{', '"\\ud800"', {cmd:'startSave',start_page:{}}]) p(m); })()`);
+    await pause(500);
+    same('skripten', readFileSync(join(profile, 'scripts.json'), 'utf8'), before); same('flikar', (await targets()).length, tabs); await title('Elak sida');
+    // Norrs egna sidor kan inte läsas eller visas i en ram, och lokala filer öppnas inte.
+    same('kan inte läsas', await run('elak.html', `fetch('https://norr.invalid/installningar').then(r => r.text(), () => 'nej')`), 'nej');
+    await run('elak.html', `(() => { const f = document.createElement('iframe'); f.src = 'https://norr.invalid/installningar'; document.body.append(f); })()`); await pause(500);
+    same('ingen ram', await run('elak.html', `(() => { try { return document.querySelector('iframe').contentDocument === null || document.querySelector('iframe').contentDocument.querySelectorAll('input').length === 0; } catch { return true; } })()`), true);
+    await run('elak.html', `location.href = 'file:///C:/Windows/win.ini'`).catch(() => {}); await pause(500); same('ingen lokal fil', (await targets()).some(t => t.url.startsWith('file:')), false);
+});
+
+test('flikpanel, bokmärkesmeny, fästa och tysta', async () => {
+    await does('klick', 1122, 23); await until('flikpanelen', () => run('panel', `document.body.innerText.includes('Elak sida')`)); await picture('flikpanel');
+    await does('klick', 1122, 23); await pause(300);
+    await does('klick', 100, 24, 2); await until('flikmenyn', async () => await does('meny') === 'öppen'); await picture('flikmeny');
+    await does('tangent', '1B', 0); await until('menyn stängs', async () => await does('meny') === 'stängd');
+    await does('klick', 60, 110, 2); await until('bokmärkesmenyn', async () => await does('meny') === 'öppen'); await picture('bokmarkesmeny'); await does('tangent', '1B', 0);
+});
+
+test('behörigheter, rensning och import', async () => {
+    const from = join(work, 'appdata', 'Google', 'Chrome', 'User Data', 'Default'); mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, 'Bookmarks'), JSON.stringify({ roots: { bookmark_bar: { type: 'folder', name: 'Bokmärkesfältet', children: [{ type: 'url', name: 'Importerad', url: 'http://sajt.test/importerad' }, { type: 'folder', name: 'Mapp', children: [{ type: 'url', name: 'I mappen', url: 'http://sajt.test/mapp' }] }] }, other: { type: 'folder', name: 'Övriga', children: [] } } }));
+    await does('tangent', 'BC', 1); await title('Inställningar'); await until('sidan', () => run('installningar', `document.querySelectorAll('input,select').length > 5`));
+    const ask = (event, message) => run('installningar', `new Promise((r, no) => { const hear = ({data}) => { if (data.event !== '${event}' && data.event !== 'error') return; chrome.webview.removeEventListener('message', hear); r(data); }; chrome.webview.addEventListener('message', hear); chrome.webview.postMessage(${JSON.stringify(message)}); setTimeout(() => no(Error('inget svar')), 5000); })`);
+    const brought = await ask('imported', { cmd: 'import', from: 'chrome' }); holds('import: ' + JSON.stringify(brought), brought.event === 'imported');
+    const rights = await ask('permissions', { cmd: 'permissions' }); holds('behörigheter: ' + JSON.stringify(rights), rights.event === 'permissions');
+    const gone = await ask('cleared', { cmd: 'clearData', kinds: ['history', 'cookies', 'cache'], hours: 0 }); holds('rensat: ' + JSON.stringify(gone), gone.event === 'cleared');
+    // Det som inte är portat säger det, i stället för att låtsas.
+    for (const m of [{ cmd: 'settingsSet', key: 'browser_ai', value: true }, { cmd: 'vaultList' }, { cmd: 'privacyUnlock' }]) holds('svaret på ' + m.cmd, (await ask('error', m)).text.includes('Norr-Blood'));
+    await does('tangent', '48', 1); await title('Historik'); await pause(400); same('historiken är tom', await run('historik', `document.body.innerText.includes('Kontroll')`), false);
+    await does('tangent', '57', 1); await does('tangent', '57', 1);
+});
+
+test('avslut med hämtning på gång', async () => {
+    await go('http://sajt.test/en.html'); await title('Testsida ett');
+    await run('sajt.test/en.html', `(() => { const a = document.createElement('a'); a.href = '/sakta.bin'; a.download = ''; document.body.append(a); a.click(); })()`); await pause(900);
+    await does('stang'); const text = await until('frågan', () => does('ruta')); holds(text, text.includes('En fil hämtas fortfarande'));
+    await does('svara', 7); await pause(300); same('fönstret är kvar', await does('finns'), 'ja');
+    await does('stang'); await until('frågan igen', () => does('ruta')); await does('svara', 6);
+    await Promise.race([app.done, pause(5000)]); same('kod', app.exitCode, 0);
+});
+
+const letter = async (key, name) => { await until(name ?? 'menyn', async () => await does('meny') === 'öppen'); await does('tangent', key, 0); await does('tangent', '0D', 0); await until('menyn stängs', async () => await does('meny') === 'stängd'); };
+
+part = 2;
+test('flikar: flytta, fästa, tysta, stänga andra', async () => {
+    await fresh('flikar', { startup: 'restore', auto_accept_cookies: true, sleep_after: 30 });
+    await open(`${SITE}/en.html`); await title('Testsida ett');
+    for (const [url, name] of [['/tva.html', 'Sida två'], ['/tre.html', 'Sida tre'], ['/spela.html', 'Spelar']]) { await does('tangent', '54', 1); await title('Ny flik'); await go(SITE + url); await title(name); }
+    const x = i => 10 + 245 * i + 100;
+    await does('dra', x(3), 24, 20, 24); await title('Spelar'); await does('tangent', '31', 1); await title('Spelar');
+    await does('tangent', '32', 1); await title('Testsida ett');
+    await does('klick', x(2), 24, 2); await letter('46'); await title('Testsida ett'); await picture('fast');
+    await does('klick', 30, 24); await title('Sida två');
+    await does('klick', 30, 24, 2); await letter('4C'); await does('tangent', '31', 1); await title('Sida två');
+    await run('spela.html', `document.querySelector('#ljud').click()`); await pause(700);
+    await does('tangent', '31', 1); await picture('ljud');
+});
+
+test('flikar vid sidan', async () => {
+    await does('tangent', 'BC', 1); await title('Inställningar');
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'vertical_tabs', value:true})`); await pause(600); await picture('sida');
+    await does('klick', 100, 138 + 20); await title('Sida två');
+    await does('klick', 100, 138 + 60); await title('Spelar');
+    await does('tangent', '42', 6); await pause(500); await picture('smal'); await does('klick', 28, 144 + 100); await title('Testsida ett');
+    await does('tangent', '42', 6); await pause(300);
+    await does('dra', 100, 138 + 100, 100, 138 + 175); await does('tangent', '34', 1); await title('Testsida ett');
+    await does('klick', 232 - 25, 138 + 40 * 3 + 18); await until('fliken stängs', async () => await count('en.html') === 0);
+    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'vertical_tabs', value:false})`); await pause(500);
+    await does('klick', 60, 24); await does('tangent', '31', 1); await title('Sida två');
+});
+
+test('huvudmenyn och zoom', async () => {
+    await does('klick', 1280 - 25, 68); await until('menyn', async () => await does('meny') === 'öppen'); await picture('huvudmeny'); await does('tangent', '1B', 0);
+    await does('klick', 1280 - 25, 68); await letter('4F'); await title('Om Norr').catch(() => title('Testsida ett')); await until('sidan', () => run('norr.invalid/om', `document.body.innerText.includes('0.')`)); await pause(300); await picture('om');
+});
+
+test('kakrutor godkänns bara när det är valt', async () => {
+    await go('http://sajt.test/kakor.html'); await title('Godkända');
+    await does('tangent', 'BC', 1); await title('Inställningar'); await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'auto_accept_cookies', value:false})`); await pause(300);
+    await does('tangent', '54', 1); await title('Ny flik'); await go('http://annan.test/kakor.html'); await title('Kakor'); await pause(1500); await title('Kakor');
+});
+
+test('startsidan går att ändra', async () => {
+    await does('tangent', '54', 1); await title('Ny flik'); await until('sidan', () => run('Ny flik', `!document.querySelector('#customize').disabled`));
+    await run('Ny flik', `document.querySelector('#customize').click(); document.querySelector('#show-logo').click(); document.querySelector('#add-link').click();
+        document.querySelector('#link-title').value = 'Provsajt'; document.querySelector('#link-url').value = 'sajt.test/tre.html'; document.querySelector('#link-editor').requestSubmit()`);
+    await until('länken godkänns', () => run('Ny flik', `document.querySelector('#link-list').textContent.includes('Provsajt')`));
+    await run('Ny flik', `document.querySelector('#save-start').click()`); await until('sparat', () => run('Ny flik', `!document.querySelector('dialog[open]') && document.body.innerText.includes('Provsajt')`)); await pause(400); await picture('startsida');
+    await does('tangent', '57', 1); await does('tangent', '54', 1); await title('Ny flik'); await until('finns kvar', () => run('Ny flik', `document.body.innerText.includes('Provsajt')`));
+    await does('tangent', '57', 1);
+});
+
+test('en sida som kraschar går att läsa om', async () => {
+    await does('tangent', '54', 1); await title('Ny flik'); await go(SITE + '/tre.html'); await title('Sida tre');
+    const c = await connect('tre.html'); c.ask('Page.crash').catch(() => {}); await pause(1500); c.close(); same('programmet lever', await does('finns'), 'ja'); await picture('krasch');
+    await does('tangent', '74', 0); await until('sidan är tillbaka', () => run('tre.html', `document.querySelector('h1').textContent === 'Sida tre'`)); await does('tangent', '57', 1);
+});
+
+part = 3;
+test('dolda flikar vilar och vaknar', async () => {
+    await fresh('vila', { startup: 'restore', sleep_after: 30 }); await open(`${SITE}/en.html`); await title('Testsida ett');
+    await does('tangent', '54', 1); await title('Ny flik'); await go('http://sajt.test/kontroll.html'); await title('Kontroll'); await run('kontroll.html', `document.querySelector('#city').value = 'ifyllt'; document.querySelector('#city').dispatchEvent(new Event('input', {bubbles: true}))`);
+    await does('tangent', '54', 1); await title('Ny flik'); await go(SITE + '/tva.html'); await title('Sida två'); await does('tangent', '54', 1); await title('Ny flik');
+    await pause(36000); await picture('vila');
+    await does('tangent', '57', 1); await title('Sida två'); same('svarar', await run('tva.html', `document.querySelector('h1').textContent`), 'Sida två');
+    await does('tangent', '57', 1); await title('Kontroll'); same('det ifyllda finns kvar', await run('kontroll.html', `document.querySelector('#city').value`), 'ifyllt'); await does('tangent', '57', 1);
+});
+
+part = 4;
+test('lokal fil från kommandoraden', async () => {
+    await fresh('lokal'); const file = join(work, 'Å sida & mer.html'); writeFileSync(file, page('Lokal sida', '<h1>Lokal</h1>'));
+    await open(resolve(file)); await title('Lokal sida'); await picture('lokal'); await does('tangent', '74', 0); await title('Lokal sida');
+    same('ingen annan fil', await run('Lokal sida', `new Promise(r => { location.href = 'file:///C:/Windows/win.ini'; setTimeout(() => r(document.title), 500); })`), 'Lokal sida');
+});
+
+// Körs bara mot ett bygge med -DNORR_PROV_MEMORY i app/package.blood. Där låtsas gott om minne vara ont om minne.
+part = 5;
+test('vid minnesbrist laddas vilande flikar ur', async () => {
+    await fresh('minne', { startup: 'restore', sleep_after: 900, discard_after: 0 }); await open(`${SITE}/en.html`); await title('Testsida ett');
+    await does('tangent', '54', 1); await title('Ny flik'); await go(SITE + '/kontroll.html'); await title('Kontroll'); await run('kontroll.html', `document.querySelector('#city').value = 'ifyllt'; document.querySelector('#city').dispatchEvent(new Event('input', {bubbles: true}))`);
+    await does('tangent', '54', 1); await title('Ny flik'); same('båda finns', await count(SITE), 2); await pause(25000); same('inte för tidigt', await count(SITE), 2);
+    await until('den vilande laddas ur', async () => await count('en.html') === 0, 25000); same('den ifyllda är kvar', await count('kontroll.html'), 1); await picture('minne');
+    await does('tangent', '31', 1); await title('Testsida ett'); await until('sidan läses om', () => run('en.html', `!!document.querySelector('h1')`));
+});
+
+// ── Kör ──
+rmSync(join(work, 'appdata'), { recursive: true, force: true }); mkdirSync(join(work, 'appdata'), { recursive: true });
+await new Promise(r => server.listen(PORT, '127.0.0.1', r));
+let failed = 0;
+for (const [name, body, where] of tests) {
+    if (chosen ? where !== chosen : only ? !name.includes(only) : where === 5) continue;
+    const began = Date.now();
+    try { await body(); console.log(`ok   ${name} (${Date.now() - began} ms)`); }
+    catch (e) {
+        failed++; console.log(`FEL  ${name}: ${e.message}`);
+        try { console.log(`     titel: ${await does('titel')} | fält: ${await does('falt')} | ruta: ${await does('ruta')}`); await picture(`fel-${failed}`); } catch {}
+        if (app.exitCode !== null) { console.log(`     programmet har avslutats med kod ${app.exitCode}`); break; }
+    }
+}
+if (app?.exitCode === null) { try { await quit(); } catch (e) { failed++; console.log('FEL  avsluta: ' + e.message); app.kill(); } }
+hand.kill(); server.close(); server.closeAllConnections();
+console.log(failed ? `${failed} prov misslyckades` : 'Alla prov gick bra');
+process.exit(failed ? 1 : 0);

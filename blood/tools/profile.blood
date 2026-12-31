@@ -2,7 +2,7 @@
 /// the answers can be compared line by line.
 ///
 ///     facit-profil IN OUT
-namespace norr.tools.facit_profil
+namespace tools.profile
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()

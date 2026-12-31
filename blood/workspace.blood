@@ -1,5 +1,6 @@
 /// `norr` has the rules: the ad blocker, the profile and the scripts. `app` is the browser itself.
+/// `tools` compares the rules with the Rust version.
 Workspace {
-    members: ["norr", "app"]
+    members: ["norr", "app", "tools"]
     toolchain: "0.0.28"
 }

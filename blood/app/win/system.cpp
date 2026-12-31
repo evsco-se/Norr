@@ -62,6 +62,34 @@ extern "C" uint64_t nw_program(uint8_t *out, size_t len) {
     return copy_out(narrow(path.data(), path.size()), out, len);
 }
 
+// ── Memory ──────────────────────────────────────────────────────────────────────────────────
+
+#ifdef NORR_PROV_MEMORY // lets a test see a warning on a computer that has plenty
+constexpr auto SCARCE = HighMemoryResourceNotification, PLENTY = LowMemoryResourceNotification;
+#else
+constexpr auto SCARCE = LowMemoryResourceNotification, PLENTY = HighMemoryResourceNotification;
+#endif
+
+static PTP_WAIT memory_wait;
+
+static void CALLBACK memory_changed(PTP_CALLBACK_INSTANCE, void *, PTP_WAIT, TP_WAIT_RESULT) {
+    on_loop([] { ask({.kind = ON_PRESSURE}); });
+}
+
+// Whether Windows is short of memory. With `watch`, a PRESSURE event comes once when that changes.
+extern "C" bool nw_short_of_memory(bool watch) {
+    static HANDLE warning = CreateMemoryResourceNotification(SCARCE), recovered = CreateMemoryResourceNotification(PLENTY);
+    BOOL now = FALSE;
+    if (!warning || !recovered || !QueryMemoryResourceNotification(warning, &now)) return false;
+    if (watch) {
+        if (!memory_wait) memory_wait = CreateThreadpoolWait(memory_changed, nullptr, nullptr);
+        if (memory_wait) SetThreadpoolWait(memory_wait, now ? recovered : warning, nullptr);
+    }
+    return now;
+}
+
+// ── Another copy of the program ─────────────────────────────────────────────────────────────
+
 struct Child {
     HANDLE process, wait;
 };
@@ -109,4 +137,10 @@ extern "C" bool nw_helper(const uint8_t *args, size_t len) {
 extern "C" void nw_alert(const uint8_t *text, size_t len) { MessageBoxW(nullptr, wide(text, len).c_str(), L"Norr-Blood", MB_OK | MB_ICONERROR); }
 
 // Closes the pages and lets go of COM, last of all.
-extern "C" void nw_end(void) { close_everything(); }
+extern "C" void nw_end(void) {
+    if (memory_wait) {
+        SetThreadpoolWait(memory_wait, nullptr, nullptr);
+        WaitForThreadpoolWaitCallbacks(memory_wait, TRUE);
+    }
+    close_everything();
+}

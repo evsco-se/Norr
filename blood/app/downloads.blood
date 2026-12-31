@@ -150,14 +150,16 @@ fn App.downloads_message(mut a: App, op: str, id: Option<u64>) -> str needs { De
         "clear" => {
             let gone: Vec<u64> = [d.saved.id for d in a.downloads.items if d.saved.state != "active" && !d.private]
             a.downloads.items.retain { d => d.saved.state == "active" }
-            let _ = try a.store.remove_downloads(gone)
+            if (try a.store.remove_downloads(gone)) is .Err(_) { fail norr.user.Refused { text: "Det gick inte att rensa listan." } }
         }
         "remove" | "cancel" => {
             let at = a.download_with(id)?
             let number = a.downloads.items[at].number
             if number != 0 { let _ = Web.download(number, STOP_IT, "") }
             if op == "remove" {
-                if !a.downloads.items[at].private { let _ = try a.store.remove_downloads([a.downloads.items[at].saved.id]) }
+                if !a.downloads.items[at].private {
+                    if (try a.store.remove_downloads([a.downloads.items[at].saved.id])) is .Err(_) { fail norr.user.Refused { text: "Det gick inte att ändra listan." } }
+                }
                 let _ = a.downloads.items.try_remove(at)
             }
         }

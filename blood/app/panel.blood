@@ -259,10 +259,10 @@ fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } fai
             let _ = Web.act(a.tabs[a.active].id, FOCUS_PAGE)
         }
         "action" => a.panel_action(m)?
-        "bookmarkIcons" => a.say_icons(to, value_in(m, "sites")?)?
+        "bookmarkIcons" => a.say_icons(to, value_in(m, "sites")?)
         "historyList" | "historyRemove" | "historyClear" => a.history_command(to, cmd, m)?
         "privacyLock" => {}
-        "privacyUnlock" | "privacyAdd" | "privacyRemove" => fail norr.user.Refused { text: "Kunde inte starta Windows Hello." }
+        "privacyUnlock" | "privacyAdd" | "privacyRemove" => fail norr.user.Refused { text: "Listan går inte att ändra i Norr-Blood, eftersom Windows Hello saknas." }
         "bookmarkOpen" | "historyOpen" => a.open_saved(cmd, m)?
         "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" => {
             a.bookmark_command(to, cmd, m)?
@@ -314,7 +314,7 @@ priv struct IconList {
     icons: std.Map<str, str>
 }
 
-priv fn App.say_icons(a: App, to: u32, sites: std.json.Cursor) needs { Web } fails { norr.user.Refused } {
+priv fn App.say_icons(a: App, to: u32, sites: std.json.Cursor) needs { Web } {
     let icons: std.Map<str, str> = std.Map.new()
     let walk = sites
     for _ in 0..50 {

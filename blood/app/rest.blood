@@ -24,11 +24,12 @@ fn App.save_memory_of(mut a: App, i: u64) needs { Web, std.sys.Clock } {
 }
 
 /// Puts tabs to sleep when they have been hidden long enough. Those that have slept even longer
-/// are taken away and fetched again when the user returns, if the settings say so.
+/// are taken away and fetched again when the user returns, if the settings say so. When Windows is
+/// short of memory it takes only half a minute.
 fn App.rest_tabs(mut a: App) needs { Desk } {
     if a.tabs.len() <= 1 || a.drag is .Tab(_) || !a.settings.sleep_tabs { return }
     let now = std.sys.Clock.now()
-    let (after, drop_after) = (a.settings.sleep_after.to_u64(), a.settings.discard_after.to_u64() * 60)
+    let (after, drop_after) = a.rest_times()
     let changed = false
     for i in 0..a.tabs.len() {
         if i == a.active || !a.tabs[i].may_rest(now, after) { continue }
@@ -44,6 +45,12 @@ fn App.rest_tabs(mut a: App) needs { Desk } {
         }
     }
     if changed { a.redraw() }
+}
+
+/// After how many seconds a hidden tab sleeps, and after how many its page is thrown away. 0 is never.
+priv fn App.rest_times(a: App) -> (u64, u64) needs { Win } {
+    if a.settings.discard_pressure && Win.short_of_memory(false) { return (30, 30) }
+    (a.settings.sleep_after.to_u64(), a.settings.discard_after.to_u64() * 60)
 }
 
 /// Keeps the tab but not its page.
@@ -97,8 +104,9 @@ fn App.rest_answered(mut a: App, i: u64, question: u32, well: bool, reply: str) 
     a.suspend(i)
 }
 
-priv fn App.suspend(mut a: App, i: u64) needs { Web, std.sys.Clock } {
-    if i == a.active || !a.tabs[i].may_rest(std.sys.Clock.now(), a.settings.sleep_after.to_u64()) { return }
+priv fn App.suspend(mut a: App, i: u64) needs { Win, Web, std.sys.Clock } {
+    let (after, _) = a.rest_times()
+    if i == a.active || !a.tabs[i].may_rest(std.sys.Clock.now(), after) { return }
     a.tabs[i].rest.pending = Web.sleep(a.tabs[i].id, a.tabs[i].trip.to_u32())
     if !a.tabs[i].rest.pending { a.tabs[i].rest.refused = true }
 }

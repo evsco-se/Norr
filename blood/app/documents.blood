@@ -9,6 +9,7 @@ struct Documents {
 }
 
 /// Which translations a page needs.
+@derive(Copy)
 enum Screen {
     Start
     Page

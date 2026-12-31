@@ -107,7 +107,7 @@ fn Tab.actual_url(t: Tab) -> Option<str> { if t.ready && !t.source.is_shown() { 
 
 /// The source of a page has a tab of its own. The engine then says that it is at the page itself,
 /// also when the user goes on from there and comes back, so Norr has to keep track.
-@derive(Eq)
+@derive(Eq, Copy)
 enum SourceMode {
     Page
     First
@@ -185,6 +185,7 @@ fn Source.step_url(s: Source, index: u64, url: str) -> str { if index == 0 && s.
 
 /// YouTube puts its advertising in the video, so it is taken away by a script that must be in
 /// place before the page. While the script is being changed, the page is held back.
+@derive(Copy)
 struct VideoFilter {
     installed: bool = false
     busy: bool = false
@@ -217,6 +218,7 @@ struct Rest {
 }
 
 /// The page itself or a page inside it, as far as video and sound are concerned.
+@derive(Copy)
 struct Frame {
     id: u32
     /// Raised for each document.

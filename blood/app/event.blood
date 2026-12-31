@@ -34,6 +34,8 @@ const HANDED: u32 = 17
 const PAINT: u32 = 18
 /// A dialog `a` was answered. `b` is 1 for yes, and the text is the file.
 const CHOSEN: u32 = 19
+/// Windows has got short of memory, or has plenty again. `Win.short_of_memory` tells which.
+const PRESSURE: u32 = 20
 
 /// WebView2 has started, or not: `a` is an error when it is negative.
 const ENGINE: u32 = 30

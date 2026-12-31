@@ -1,6 +1,6 @@
 /// Norr in Blood. `filter/` is the ad blocker, `user/` keeps settings, bookmarks and history,
-/// `script/` holds the rules for the user's scripts, and `tools/` the programs that compare it all
-/// with the Rust version. See ../PORTING.md for what is ported and how it is checked.
+/// and `script/` holds the rules for the user's scripts. `../tools` compares it all with the Rust
+/// version. See ../PORTING.md for what is ported and how it is checked.
 Package {
     name: "norr"
     version: "0.8.1"

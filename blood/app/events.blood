@@ -40,8 +40,11 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
         HANDED => a.handed(e.words())
         PAINT => a.paint(e.page)
         CHOSEN => a.chosen(e.a.to_u32(), e.b != 0, e.words())
+        PRESSURE => { if Win.short_of_memory(true) { a.rest_tabs() } }
         ENGINE => a.engine_ready(e.a)
         HELPER => a.filters_built(e.a == 0)
+        // A download goes on after its tab has been closed.
+        SAVING => a.saving(e)
         _ => {
             if e.page != 0 && e.page == a.panel.page { return a.panel_event(e) }
             if a.place_of(e.page) is .Some(i) { a.page_event(i, e) }
@@ -74,7 +77,6 @@ priv fn App.page_event(mut a: App, i: u64, e: Event) needs { Desk } {
         }
         ASK_RIGHT => Win.answer(if a.refuses(i, e.a) { 1 } else { 0 })
         ASK_SAVE => Win.answer(if a.ask_save(i, e.a.to_u32(), e.words(), e.more_words()) { 1 } else { 0 })
-        SAVING => a.saving(e)
         ICON => { if e.a < 0 { a.want_icon(i) } else { a.icon_known(i, e.a, e.bytes()) } }
         DONE => a.script_done(i, e.a.to_u32(), e.b != 0, e)
         SHUT => a.post(.Close(e.page))

@@ -37,6 +37,10 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) nee
         }
         "settingsSet" => {
             let key = text_in(m, "key")?
+            if key == "browser_ai" {
+                a.say_settings(to)
+                fail norr.user.Refused { text: "AI-assistenten finns inte i Norr-Blood." }
+            }
             a.settings.set(key, value_in(m, "value")?)?
             a.settings_changed(key)
             a.say_settings(to)
@@ -259,7 +263,7 @@ priv fn App.clear_data(mut a: App, to: u32, m: std.json.Cursor) needs { Desk } f
         a.forget_history((from * 1000.0).to_u64())
         a.previous = []
         a.saved_session = norr.user.Session {}
-        let _ = try a.store.save_session(a.saved_session)
+        if (try a.store.save_session(a.saved_session)) is .Err(_) { fail norr.user.Refused { text: "Det gick inte att rensa all webbläsardata." } }
     }
     a.asks_clear = to
     if !Web.forget(to, kinds, from, TAG_FORGET) {

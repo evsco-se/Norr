@@ -330,8 +330,7 @@ priv fn App.picked(mut a: App, pick: Pick, front: bool, new_tab: bool, anchor: A
         }
         .ForTab(what, id) => { if a.place_of(id) is .Some(i) { a.tab_act(what, i) } }
         .LastSession => {
-            let tabs = a.previous.clone()
-            a.previous = []
+            let tabs = std.mem.take(mut a.previous)
             a.restore_tabs(tabs, 0)
         }
     }

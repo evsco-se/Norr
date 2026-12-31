@@ -51,11 +51,13 @@ priv fn Icons.new_image(mut s: Icons, pixels: [u8]) -> Option<u32> needs { Win }
 }
 
 priv fn bookmarked_sites(bookmarks: norr.user.Bookmarks) -> Vec<str> {
-    let seen: std.Set<str> = std.Set.new()
+    let sites: Vec<str> = []
     for b in bookmarks.items {
-        if site_of(b.url) is .Some(site) { let _ = seen.insert(site) }
+        if site_of(b.url) is .Some(site) { sites.push(site) }
     }
-    seen.items()
+    sites.sort()
+    sites.dedup()
+    sites
 }
 
 /// The site that an icon is for. Norr's own pages have none.
@@ -140,6 +142,7 @@ priv fn Icons.remember(mut s: Icons, site: str, text: str) -> bool needs { Win }
 
 fn App.save_icons(mut a: App) needs { std.sys.Fs } {
     if !a.icons.changed { return }
+    // At most `MAX_ICONS`, so it does not matter who picked the names.
     let all: std.Map<str, str> = std.Map.new()
     for icon in a.icons.saved { all.insert(icon.site.clone(), icon.text.clone()) }
     if (try std.sys.Fs.write_durable("${a.profile}\\$ICON_FILE", std.bytes.of_str(std.json.encode<std.Map<str, str>>(all)), .Stable)) is .Ok(_) { a.icons.changed = false }
