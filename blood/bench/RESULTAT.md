@@ -1,6 +1,69 @@
 # Prestandatest: Chrome, Brave, Norr och Norr-Blood
 
-## Kort svar
+## Andra etappen med alla fem funktionerna
+
+**Filterindexet klarade båda målen.** På disk minskade det från 10,58 MB till 7,54 MB. I [en direkt jämförelse med gamla Blood](#ett-mindre-och-snabbare-filterindex) sjönk tiden per adress från 2,08 till 1,83 µs. Alla 120 000 svar stämde med Rust. Av adresserna blockerades 47 263.
+
+**Starten blev oavgjord.** Norr-Blood hade en något lägre median första gången och en något högre vid upprepad start. Båda kvartilintervallen överlappar Rusts. [Startprovet](#start) visar att Norr väntade på WebView2 även när profilen var läst och verktygsfältet klart.
+
+**Text tog ungefär lika lång tid som i Rust. Tung JavaScript missade målet med 21 ms.** Blockeringen kostade 34 ms i båda programmen. I [ett separat prov](#tung-javascript) gick en stor del av extratiden åt till att räkna om layouten med två annonsregler som läser stilen på elementen. Vi behöll skyddet. På annonssidan blev båda programmen ungefär dubbelt så snabba med blockering som utan.
+
+**Med en flik använder Blood fortfarande mer minne än Rust.** Skillnaden blev 1,30 MB i RAM och 8,85 MB i reserverat minne. Med tio flikar blev resultatet oavgjort. Nya och gamla Blood var också oavgjorda på samtliga minnesmått.
+
+### Norr och Norr-Blood i samma prov
+
+Vi körde releasebygget `df5a938` med nya profiler och sex lokala filterlistor den 31 december 2026. Start och sidor mättes med `Kor.ps1` i två separata omgångar om 20 varv vardera. Filtermotorn mättes i samma omgång som sidorna. Skärmen var låst och vi använde `-TillatLast`. Varv 0 är uppvärmning. Tabellen visar median och första till tredje kvartilen. När intervallen överlappar är resultatet oavgjort.
+
+| Mått | Norr i Rust | Norr-Blood | Bedömning |
+|---|---:|---:|---|
+| Första starten, ms | 566 (544–573) | 560 (549–574) | Oavgjort |
+| Upprepad start, ms | 514 (494–532) | 516 (498–530) | Oavgjort |
+| Enkel text, ms | 31,0 (26,1–37,0) | 30,6 (27,1–36,8) | Oavgjort |
+| Många bilder, ms | 184 (168–191) | 187 (167–194) | Oavgjort |
+| Tung JavaScript, ms | 277 (270–284) | 276 (269–285) | Över målet 255 ms |
+| Tung JavaScript utan blockering, ms | 243 (237–249) | 242 (235–249) | Oavgjort |
+| Annonssida, ms | 146 (143–152) | 150 (143–152) | Oavgjort |
+| Annonssida utan blockering, ms | 303 (299–308) | 302 (298–306) | Oavgjort |
+| Tid per adress, µs | 4,04 (4,02–4,06) | 1,82 (1,80–1,83) | Snabbare i Blood |
+| Index på disk, MB | 7,59 | 7,54 | Under målet 7,6 MB |
+| Läsa listorna från text, ms | 86,4 (85,7–87,8) | 77,0 (76,2–77,8) | Snabbare i Blood |
+| Öppna färdigt index, ms | 1,99 (1,91–2,08) | 1,37 (1,35–1,41) | Snabbare i Blood |
+| Filtermotorns eget minne, MB | 11,9 (11,9–12,0) | 4,02 (3,93–4,02) | Mindre i Blood |
+| Filtermotorns RAM med index, MB | 16,4 (16,4–16,5) | 11,0 (11,0–11,0) | Mindre i Blood |
+
+Blockeringen var på om inget annat anges. Båda stoppade 98,5 % av annonsanropen och dolde 55 % av annonsytorna. Inga riktiga anrop stoppades och inget riktigt innehåll doldes på testsidan. [Startvärden](radata/delar2/start.csv) och [värden för sidor, blockering och filtermotor](radata/delar2/sidor-motor.csv) innehåller också uppvärmningen.
+
+### Minne med en och tio flikar
+
+Vi jämförde Rust, gamla Blood (`47ad9da`) och nya Blood i samma omgång. Varje version fick nya profiler med sina egna index byggda från samma sex listor. Blockeringen var på. Vi körde 20 varv i blandad ordning med låst skärm och `-TillatLast`.
+
+| Mått, MB | Norr i Rust | Gamla Blood | Nya Blood |
+|---|---:|---:|---:|
+| RAM med en flik | 93,71 (93,41–94,05) | 95,03 (94,77–95,38) | 95,01 (94,83–95,16) |
+| Reserverat med en flik | 152,63 (152,31–153,21) | 161,78 (161,31–162,26) | 161,48 (161,12–161,93) |
+| RAM med tio flikar | 231,19 (228,34–267,48) | 231,18 (230,02–266,73) | 232,23 (229,73–270,36) |
+| Reserverat med tio flikar | 786,00 (722,90–787,66) | 787,77 (728,29–793,26) | 783,36 (726,73–791,67) |
+
+I provet med en flik reserverade huvudprogrammet 9,04 MB i Rust, 17,22 MB i gamla Blood och 17,04 MB i nya Blood. Huvudprogrammet står därmed för större delen av skillnaden mot Rust. Se även [mätningen under starten](#minne-med-en-textflik).
+
+Med tio flikar fick vi två tydliga grupper i alla tre versionerna. Vi delade observationerna vid 250 MB efter mätningen. 39 observationer låg mellan 227 och 249 MB och 21 låg mellan 266 och 309 MB. Den högre gruppen förekom 6 gånger i Rust, 6 i gamla Blood och 9 i nya Blood. Alla 60 prov hade 21 processer var, varav 15 sidprocesser.
+
+| Processer med tio flikar, median i MB | RAM i lägre gruppen | RAM i högre gruppen | Reserverat i lägre gruppen | Reserverat i högre gruppen |
+|---|---:|---:|---:|---:|
+| Huvudprogrammet | 9,57 | 9,47 | 19,76 | 19,63 |
+| WebView2:s huvudprocess | 48,84 | 48,80 | 58,53 | 58,44 |
+| Grafikprocessen | 81,09 | 81,68 | 111,79 | 112,27 |
+| Alla 15 sidprocesserna tillsammans | 73,94 | 113,27 | 575,95 | 508,40 |
+
+I den högre gruppen använde sidprocesserna 39,33 MB mer RAM men reserverade 67,55 MB mindre. Det visar var skillnaden uppstår. Vi vet ännu inte vad som får WebView2 att växla mellan nivåerna.
+
+Det här var ett delprov. En tillfällig kopia av `Matare.cs` körde samma minnesprov fram till och med avläsningen för tio flikar. Fem avläsningar gav en median för varje program och läge. Vi sparade också minnet per process vid samma avläsningar och grupperade efter processens uppgift först efter mätningen av alla tre programmen i varje varv. Summorna stämde med samtliga 360 mätvärden, inklusive antal processer. Vi utelämnade den efterföljande femminutersvilan. Delprovet säger därför inget om minnet efter vila.
+
+[Rådata för minne](radata/delar2/minne.csv) och [fem avläsningar per processgrupp](radata/delar2/roller.csv). `Norr-Fore` är den gamla Blood-versionen och `renderer` är en sidprocess.
+
+## Tidigare mätning med fyra webbläsare
+
+Följande slutsatser och tabeller gäller den tidigare versionen i `fas4`, innan de fem funktionerna tillkom. Den nya mätningen med alla fyra webbläsarna väntar på att Chrome och Brave kan stängas. Jämför bara program som kördes i samma omgång.
 
 **Norr-Blood är ungefär lika snabb som Norr i Rust när man använder den.** Starttid, sidladdning, Speedometer och RAM med tio flikar blev oavgjort. Båda använder samma webbmotor, och den gör det mesta av jobbet. Skillnaderna finns i de delar som är skrivna om.
 
@@ -24,7 +87,7 @@
 - Speedometer blev 3 % bättre än i Brave och 10 % bättre än i Chrome.
 - Chrome är snabbast på sidan med tung JavaScript, 240 ms mot ungefär 280 i Norr. Utan blockering är alla lika snabba där, så det är blockeringen som kostar.
 
-## Tabeller
+## Tabeller från fas 4
 
 Varje ruta visar medianen. Inom parentes står första och tredje kvartilen, alltså gränserna för den mittersta hälften av mätningarna. Överlappar de två intervallen räknas skillnaden som oavgjord. Det gäller sista kolumnen, som jämför Norr-Blood med Norr i Rust.
 
@@ -108,9 +171,9 @@ Chrome har ingen inbyggd annonsblockering. Dess siffror är därför utan blocke
 Antal mätningar bakom varje median: blockering 30, bygg 10, minne 10, motor 10, sidor 30, speedometer 10, start 10, vila 10.
 <!-- tabeller slutar -->
 
-Det färdiga indexet är större i Blood eftersom det är gjort för att läsas direkt från disken utan att tolkas om. Norr i Rust har dessutom delar som inte är portade (AI-assistent, lösenord, Chromecast och flera fönster). Byggtid och storlek går därför inte att jämföra rakt av. Byggtiden för Blood varierade mycket, från 21 till 76 sekunder.
+I fas 4 var det färdiga indexet större i Blood. Då saknades ännu AI-assistent, lösenord, Chromecast, flera fönster och snabblista. Byggtid och storlek går därför inte att jämföra rakt av. Byggtiden för Blood varierade mycket, från 21 till 76 sekunder.
 
-## Så är det mätt
+## Så mätte vi i fas 4
 
 | | |
 |---|---|
@@ -129,7 +192,7 @@ Det färdiga indexet är större i Blood eftersom det är gjort för att läsas 
 
 Rådata finns i [`radata/fas4`](radata/fas4). Mätningen från fas 2, innan något var portat, finns i [`radata/fas2`](radata/fas2) och är inte inblandad här. Under den var skärmen låst. En avbruten mätning från före den snabbare starten finns i [`radata/fore-snabb-start`](radata/fore-snabb-start).
 
-## Vad som är osäkert
+## Vad som är osäkert i fas 4
 
 - **Datorn kan ha använts lite under mätningen.** Skärmen låser sig själv efter tio minuter utan rörelse, men den var upplåst under alla mätningar av webbläsarna. Den låstes först när byggtiderna mättes. Webbläsarna kördes i blandad ordning, så en störning bör inte gynna någon särskild.
 - **Chrome har ett tillägg som en policy på datorn installerar** av sig självt även i nya profiler. Det kan göra Chrome långsammare och ge högre minnesanvändning.
@@ -220,10 +283,26 @@ Intervallen överlappar för varje steg. Vi kan alltså varken visa en tydligt s
 
 [Rådata med alla varv](radata/delar1/matningar.csv)
 
+## Start och minne efter lösenord, AI och Cast
+
+Vi upprepade provet ovan i samma ordning för testerna, med blandad ordning för programmen. Snabblistan är med i båda omgångarna. Varje omgång bedöms för sig. Vi körde med låst skärm och `-TillatLast`. Mätaren registrerade vid några tillfällen högre belastning än 8 % från andra program.
+
+Med alla delarna steg medianen för första start med 7,3 ms och för upprepad start med 3,7 ms jämfört med versionen med snabblistan. En flik använde 0,27 MB mindre RAM och reserverade 0,32 MB mindre. Samtliga intervall överlappar. Inget av de tre stegen gav en säker skillnad när funktionerna var oanvända.
+
+| Releasebygge | Första start, ms | Upprepad start, ms | RAM, MB | Reserverat, MB |
+|---|---:|---:|---:|---:|
+| Med snabblistan | 547,9 (539,6–563,5) | 512,8 (492,9–528,6) | 95,35 (94,99–96,08) | 161,93 (161,59–163,19) |
+| Även lösenord och Hello | 552,7 (543,3–566,6) | 516,7 (495,6–535,2) | 95,10 (94,86–97,51) | 162,04 (161,40–164,18) |
+| Även AI och lokala modeller | 548,2 (541,2–573,6) | 511,7 (495,3–534,5) | 95,21 (94,93–95,53) | 161,67 (161,17–162,94) |
+| Även Cast | 555,2 (546,6–567,6) | 516,4 (498,2–536,8) | 95,08 (94,95–95,28) | 161,61 (161,24–162,21) |
+
+[Rådata med alla varv](radata/delar2/matningar.csv)
+
 ## Kör om
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File blood\bench\Kor.ps1
+. .\blood\miljo.ps1
+& .\blood\bench\Kor.ps1 -Varv 10
 ```
 
 Skriptet kör alla test, sparar rådata och gör tabellerna. Bygg båda Norr-versionerna först, och ha Chrome och Brave stängda. Första gången hämtas filterlistor och Speedometer. Är skärmen låst behövs även `-TillatLast`.
