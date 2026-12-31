@@ -136,7 +136,19 @@ const press = (where, text) => run(where, `(() => { const b = [...document.query
 const picture = name => does('bild', resolve(work, name + '.png'));
 /** Läser testprofilens databas. Den är låst medan programmet är igång. */
 function saved(sql) { const db = new DatabaseSync(join(profile, 'norr.sqlite3'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } }
-async function quit() { await does('stang'); await Promise.race([app.done, pause(6000)]); holds('programmet avslutades inte', app.exitCode !== null); same('avslutningskod', app.exitCode, 0); }
+async function quit() {
+    await does('stang');
+    await Promise.race([app.done, pause(6000)]);
+    holds('programmet avslutades inte', app.exitCode !== null);
+    same('avslutningskod', app.exitCode, 0);
+    // WebView2 kan äga porten en stund efter att fönsterprocessen har slutat.
+    // Nästa start behöver kunna öppna den, även när profilen återanvänds.
+    await until('WebView2 släpper testporten', () => new Promise((ok, no) => {
+        const probe = createServer();
+        probe.once('error', e => e.code === 'EADDRINUSE' ? ok(false) : no(e));
+        probe.listen(DEBUG, '127.0.0.1', () => probe.close(() => ok(true)));
+    }));
+}
 
 async function fresh(name, settings = {}) {
     profile = join(work, 'profiler', name);
@@ -229,17 +241,38 @@ test('inställningar: tema och språk', async () => {
     await does('tangent', '57', 1);
 });
 
+// Sidan kan läsa av resultatet direkt, innan någon händelse hunnit gå till Norr.
+const changedStyle = () => run('annonser.html', `(() => {
+    const box = document.createElement('div'), answers = [];
+    const read = () => answers.push(getComputedStyle(box).display);
+    box.id = 'crt-prov';
+    document.body.append(box);
+    read();
+    box.style.paddingLeft = '2px';
+    read();
+    box.id = 'innehall-prov';
+    read();
+    box.id = 'crt-prov';
+    read();
+    box.removeAttribute('style');
+    read();
+    box.remove();
+    return answers;
+})()`);
+
 test('annonsblockering på och av', async () => {
     log.length = 0;
     await go(`http://sajt.test/annonser.html`) /* Reglerna för annonsrutor gäller inte rena IP-adresser. */; await title('Annonssida'); await pause(700);
     holds('annonsen stoppades inte', !log.some(u => u.includes('adnxs')));
     same('skript från sidan', await run('annonser.html', `[!!window.legitim, !!window.annons]`), [true, false]);
     same('dolt och synligt', await run('annonser.html', `[getComputedStyle(reklam).display, getComputedStyle(innehall).display]`), ['none', 'block']);
+    same('regel med id och stil', await changedStyle(), ['block', 'none', 'block', 'none', 'block']);
     await does('klick', 1128, 68); await until('panelen', () => run('panel', `document.body.innerText.includes('Blockerade på sidan')`));
     await until('räknaren', () => run('panel', `/\\b2\\b/.test(document.body.innerText)`)); await picture('skold');
     await run('panel', `document.querySelector('input[type=checkbox],[role=switch]').click()`);
     await until('annonserna kommer fram', () => log.some(u => u.includes('ast.js')) && log.some(u => u.includes('ttj')));
     await until('annonsen syns', () => run('annonser.html', `getComputedStyle(reklam).display === 'block' && !!window.annons`));
+    same('undantag med id och stil', await changedStyle(), Array(5).fill('block'));
     await run('panel', `document.querySelector('input[type=checkbox],[role=switch]').click()`);
     await until('skyddet är på igen', () => run('annonser.html', `!window.annons && getComputedStyle(reklam).display === 'none'`));
     await does('klick', 1128, 68); await pause(300); await does('klick', 1128, 68);
@@ -415,14 +448,19 @@ test('flikar: flytta, fästa, tysta, stänga andra', async () => {
 
 test('flikar vid sidan', async () => {
     await does('tangent', 'BC', 1); await title('Inställningar');
-    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'vertical_tabs', value:true})`); await pause(600); await picture('sida');
+    const toggle = 'button[data-key=vertical_tabs]';
+    await until('reglaget för lodräta flikar', () => run('installningar', `!!document.querySelector('${toggle}[aria-checked=false]')`));
+    await run('installningar', `document.querySelector('${toggle}').click()`);
+    await until('sidofältets inställningar visas', () => run('installningar', `!!document.querySelector('button[data-key=sidebar]')`));
+    await picture('sida');
     await does('klick', 100, 138 + 20); await title('Sida två');
     await does('klick', 100, 138 + 60); await title('Spelar');
     await does('tangent', '42', 6); await pause(500); await picture('smal'); await does('klick', 28, 144 + 100); await title('Testsida ett');
     await does('tangent', '42', 6); await pause(300);
     await does('dra', 100, 138 + 100, 100, 138 + 175); await does('tangent', '34', 1); await title('Testsida ett');
     await does('klick', 232 - 25, 138 + 40 * 3 + 18); await until('fliken stängs', async () => await count('en.html') === 0);
-    await run('installningar', `chrome.webview.postMessage({cmd:'settingsSet', key:'vertical_tabs', value:false})`); await pause(500);
+    await run('installningar', `document.querySelector('${toggle}').click()`);
+    await until('sidofältets inställningar försvinner', () => run('installningar', `!!document.querySelector('${toggle}[aria-checked=false]') && !document.querySelector('button[data-key=sidebar]')`));
     await does('klick', 60, 24); await does('tangent', '31', 1); await title('Sida två');
 });
 

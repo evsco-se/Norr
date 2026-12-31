@@ -42,6 +42,8 @@ Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. 
 
 ### Så körs kontrollerna
 
+Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\blood\miljo.ps1`. Kontrollera att `blood --version` visar 0.0.28. Med `$env:BLOOD_OFFLINE='1'` och `$env:CARGO_NET_OFFLINE='true'` använder byggverktygen bara lokala beroenden.
+
 | Vad | Kommando |
 |---|---|
 | Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
@@ -55,7 +57,7 @@ Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. 
 
 `blood\facit\data` innehåller 3 000 adresser, 400 sidor, 500 profilfrågor och 464 skriptfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
 
-Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden.
+Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden. Annonsprovet läser av synligheten direkt när en ruta byter id eller stil, både med och utan skydd. Vid omstart väntar provet på att WebView2 släpper testporten. Den väntan ingår inte i prestandamätningen.
 
 ### Skillnader mot Rust
 
