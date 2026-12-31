@@ -41,17 +41,37 @@ static std::map<uint32_t, std::vector<uint8_t>> pixels; // what the bitmaps are 
 
 static D2D1_COLOR_F color_of(uint32_t rgb, float strength = 1) { return D2D1::ColorF(rgb & 0xffffff, strength); }
 
-static HRESULT prepare() {
+static HRESULT make_tools() {
     HRESULT hr = S_OK;
     if (!factory) hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.ReleaseAndGetAddressOf());
     if (SUCCEEDED(hr) && !writer) hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)writer.ReleaseAndGetAddressOf());
     if (SUCCEEDED(hr) && !target) {
-        bitmaps.clear();
         auto kind = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
         hr = factory->CreateDCRenderTarget(&kind, &target);
         if (SUCCEEDED(hr)) hr = target->CreateSolidColorBrush(color_of(0), brush.ReleaseAndGetAddressOf());
     }
     return hr;
+}
+
+// Direct2D takes a while to get going, so another thread sees to that while the profile is read.
+// Nothing else touches the tools before `stop_warming` has waited for it.
+static PTP_WORK warming;
+
+void start_warming() {
+    warming = CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void *, PTP_WORK) { make_tools(); }, nullptr, nullptr);
+    if (warming) SubmitThreadpoolWork(warming);
+}
+
+void stop_warming() {
+    if (!warming) return;
+    WaitForThreadpoolWorkCallbacks(warming, FALSE);
+    CloseThreadpoolWork(warming);
+    warming = nullptr;
+}
+
+static HRESULT prepare() {
+    stop_warming();
+    return make_tools();
 }
 
 static IDWriteTextFormat *format_of(uint32_t style, bool symbols) {
@@ -161,7 +181,11 @@ void draw_saved(uint32_t surface, HDC dc) {
     target->BeginDraw();
     target->Clear(color_of(list.back));
     for (const Shape &shape : list.shapes) draw_shape(list, shape);
-    if (FAILED(target->EndDraw())) target.Reset(); // made again next time
+    if (FAILED(target->EndDraw())) {
+        // Made again next time, together with the bitmaps that belong to it.
+        bitmaps.clear();
+        target.Reset();
+    }
 }
 
 // Replaces what a surface shows. Inside a PAINT event it is drawn at once.

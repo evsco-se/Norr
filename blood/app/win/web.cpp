@@ -35,6 +35,14 @@ static std::map<uint32_t, Download> downloads;
 static uint32_t last_id; // for frames, new windows and downloads
 static std::string own_page; // what the last ASK_LOAD should be answered with
 
+// The page that is made before anybody knows what it is for. It has not been anywhere.
+static struct {
+    bool wanted, there; // `there` when the engine has answered
+    uint32_t id;        // the tab that has asked for it, or 0
+    HRESULT hr;
+    ComPtr<ICoreWebView2Controller> controller;
+} spare;
+
 constexpr size_t MAX_MESSAGE = 5 << 20;
 constexpr uint32_t MAX_FRAMES = 1000;
 
@@ -406,14 +414,50 @@ static HRESULT attach(View *view, ICoreWebView2Controller *controller) {
     return S_OK;
 }
 
+// The engine has answered a request for a page.
+static void made(uint32_t id, HRESULT hr, ICoreWebView2Controller *controller) {
+    View *view = find(id);
+    if (!view) {
+        if (controller) controller->Close();
+        return;
+    }
+    if (SUCCEEDED(hr)) hr = attach(view, controller);
+    ask({.kind = ON_VIEW, .view = id, .a = hr});
+}
+
+static void make_spare() {
+    HRESULT hr = engine->CreateCoreWebView2Controller(frame_window, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT hr, ICoreWebView2Controller *controller) {
+        spare.there = true;
+        if (spare.id || !spare.wanted) {
+            made(spare.id, hr, controller);
+        } else {
+            spare.hr = hr;
+            spare.controller = controller;
+        }
+        return S_OK;
+    }).Get());
+    if (FAILED(hr)) spare.wanted = false;
+}
+
 // Starts WebView2 with a profile folder. An ENGINE event tells how it went.
-extern "C" int32_t nw_engine(const uint8_t *folder, size_t len) {
-    return CreateCoreWebView2EnvironmentWithOptions(nullptr, wide(folder, len).c_str(), nullptr,
+void start_engine(const std::wstring &folder, bool page) {
+    spare.wanted = page;
+    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, folder.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT hr, ICoreWebView2Environment *made) {
             engine = made;
+            if (engine && spare.wanted) make_spare();
             ask({.kind = ON_ENGINE, .a = FAILED(hr) ? hr : made ? S_OK : E_POINTER});
             return S_OK;
         }).Get());
+    if (FAILED(hr)) ask({.kind = ON_ENGINE, .a = hr});
+}
+
+// Closes the page that was made early, unless a tab has got it.
+extern "C" void nw_drop_spare(void) {
+    if (spare.id) return;
+    spare.wanted = false;
+    if (spare.controller) spare.controller->Close();
+    spare.controller.Reset();
 }
 
 extern "C" uint64_t nw_engine_version(uint8_t *out, size_t len) {
@@ -434,14 +478,13 @@ extern "C" int32_t nw_view(uint32_t id, uint32_t kind) {
     }
     HWND host = view->host;
     views[id] = std::move(view);
+    if (kind == NORMAL && spare.wanted && !spare.id) {
+        spare.id = id;
+        if (spare.there) made(id, spare.hr, std::exchange(spare.controller, nullptr).Get());
+        return S_OK;
+    }
     auto done = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([=](HRESULT hr, ICoreWebView2Controller *controller) {
-        View *view = find(id);
-        if (!view) {
-            if (controller) controller->Close();
-            return S_OK;
-        }
-        if (SUCCEEDED(hr)) hr = attach(view, controller);
-        ask({.kind = ON_VIEW, .view = id, .a = hr});
+        made(id, hr, controller);
         return S_OK;
     });
     HRESULT hr;
@@ -714,6 +757,7 @@ extern "C" bool nw_reset_right(uint32_t id, uint32_t kind, const uint8_t *site, 
 }
 
 void close_everything() {
+    nw_drop_spare();
     while (!views.empty()) nw_close(views.begin()->first);
     new_windows.clear();
     downloads.clear();

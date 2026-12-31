@@ -29,6 +29,8 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 
 Windows vill ha svar direkt, även mitt i en egen slinga, till exempel när fönstret dras i storlek. Därför har meddelandeslingan en egen fiber. Bloods huvudprogram är en vanlig slinga som tar emot en händelse i taget och svarar på den.
 
+Webbmotorn behöver ungefär 0,4 sekunder för att starta. Därför ber programmet om den och en första sida direkt, innan profilen är läst. Ska den första fliken vara i inkognito stängs den sidan oanvänd. Rust-versionen gör på liknande sätt.
+
 ### Så bygger och startar du
 
 ```powershell
@@ -43,7 +45,7 @@ Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. 
 | Vad | Kommando |
 |---|---|
 | Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
-| Hela webbläsaren, 29 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Hela webbläsaren, 31 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
 | Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |

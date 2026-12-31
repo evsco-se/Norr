@@ -2,7 +2,7 @@
 // kontrollerar resultatet. Allt sker mot en server på den här datorn. Körs av Genomgang.ps1:
 //   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-5, eller en del av ett provs namn]
 // Delarna har var sin profil och var sin port, så de kan köras samtidigt.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -468,6 +468,34 @@ test('lokal fil från kommandoraden', async () => {
     await fresh('lokal'); const file = join(work, 'Å sida & mer.html'); writeFileSync(file, page('Lokal sida', '<h1>Lokal</h1>'));
     await open(resolve(file)); await title('Lokal sida'); await picture('lokal'); await does('tangent', '74', 0); await title('Lokal sida');
     same('ingen annan fil', await run('Lokal sida', `new Promise(r => { location.href = 'file:///C:/Windows/win.ini'; setTimeout(() => r(document.title), 500); })`), 'Lokal sida');
+});
+
+/** Startar med en webbplats som ska vara privat. Webbmotorn får inte minnas något av den. */
+async function opensPrivately(...args) {
+    await open(...args); await title('Inkognito'); await until('hemliga sidan', () => run('hemlig.html', 'document.title'));
+    await until('sidan som motorn gjorde i förväg stängs', async () => (await targets()).length === 1);
+    await run('hemlig.html', `document.cookie = 'spar=1; max-age=9999'; localStorage.spar = 1`);
+    await quit(); same('historiken', saved('SELECT * FROM history').length, 0);
+}
+const SECRET = 'http://hemlig.test/hemlig.html', LIST = 'private-domains.dpapi';
+test('första sidan kan vara privat', async () => {
+    await quit(); await fresh('privat'); await opensPrivately('--incognito', SECRET);
+    // Listan ”Alltid inkognito”, krypterad som programmet gör det.
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Security; $u = [Text.Encoding]::UTF8
+        [IO.File]::WriteAllBytes('${join(profile, LIST)}', [Security.Cryptography.ProtectedData]::Protect($u.GetBytes('{"domains":["hemlig.test"]}'), $u.GetBytes('Norr-Blood 1'), 'CurrentUser'))`]);
+    await opensPrivately(SECRET);
+    rmSync(join(profile, LIST));
+    const db = new DatabaseSync(join(profile, 'norr.sqlite3')); db.prepare(`INSERT INTO preferences(key,value) VALUES('window','[80,60,1010,720,0]') ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(); db.close();
+    await open(SECRET); await title('Hemlig sida'); same('fönstrets plats', await does('storlek'), '1010 720 0');
+    same('kakor och lagring', await run('hemlig.html', `document.cookie + (localStorage.spar ?? '')`), '');
+});
+
+test('en skadad profil lämnas orörd', async () => {
+    await quit(); const file = join(profile, 'norr.sqlite3'); writeFileSync(file, 'Inte en databas. '.repeat(500)); const before = readFileSync(file);
+    start(`${SITE}/en.html`); await does('process', app.pid);
+    const text = await until('meddelandet', () => does('ruta')); holds(text, text.includes('Norr kunde inte öppna sin profil')); await pause(1500);
+    await does('svara', 2); await Promise.race([app.done, pause(6000)]); same('avslutningskod', app.exitCode, 0);
+    holds('filen är orörd', readFileSync(file).equals(before));
 });
 
 // Körs bara mot ett bygge med -DNORR_PROV_MEMORY i app/package.blood. Där låtsas gott om minne vara ont om minne.

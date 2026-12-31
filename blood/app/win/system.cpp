@@ -142,5 +142,6 @@ extern "C" void nw_end(void) {
         SetThreadpoolWait(memory_wait, nullptr, nullptr);
         WaitForThreadpoolWaitCallbacks(memory_wait, TRUE);
     }
+    stop_warming();
     close_everything();
 }

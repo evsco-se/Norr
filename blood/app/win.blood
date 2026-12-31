@@ -26,6 +26,7 @@ extern service Win {
     fn later() = "nw_later"
     fn timer(id: u32, ms: u32) = "nw_timer"
 
+    fn prepare(engine_folder: [u8], page: bool) = "nw_prepare"
     fn open(title: [u8], x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_open"
     fn show(maximized: bool) = "nw_show"
     fn on_screen(x: i32, y: i32, w: i32) -> bool = "nw_on_screen"
@@ -75,10 +76,10 @@ extern service Win {
 
 /// WebView2. Each page has a number that Blood gives it.
 extern service Web {
-    fn engine(folder: [u8]) -> i32 = "nw_engine"
     fn version(mut out: [u8]) -> u64 = "nw_engine_version"
     fn open(page: u32, kind: u32) -> i32 = "nw_view"
     fn close(page: u32) = "nw_close"
+    fn drop_spare() = "nw_drop_spare"
     fn go(page: u32, url: [u8]) -> bool = "nw_go"
     fn html(page: u32, html: [u8]) -> bool = "nw_html"
     fn act(page: u32, what: u32) -> bool = "nw_act"

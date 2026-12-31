@@ -466,14 +466,33 @@ static LRESULT CALLBACK menu_proc(HWND window, UINT message, WPARAM wp, LPARAM l
     return DefWindowProcW(window, message, wp, lp);
 }
 
-// Creates the window without showing it. A width of 0 lets this function choose the place.
-extern "C" int32_t nw_open(const uint8_t *title, size_t len, int32_t x, int32_t y, int32_t w, int32_t h, bool dark) {
+// The window as it is before anything is known about it: hidden, and without a place.
+static HRESULT make_frame() {
+    if (frame_window) return S_OK;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT hr = OleInitialize(nullptr);
     if (FAILED(hr)) return hr;
+    if (!new_class(FRAME_CLASS, frame_proc, CS_DBLCLKS) || !new_class(MENU_CLASS, menu_proc, 0)) return HRESULT_FROM_WIN32(GetLastError());
+    frame_window = CreateWindowExW(WS_EX_APPWINDOW, FRAME_CLASS, L"", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 0, 0, 1, 1, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+    return frame_window ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+// Begins what takes the longest, so that it goes on while Blood reads the profile: the engine, and
+// with `page` also a page for the first tab. nw_open tells whether there is a window.
+extern "C" void nw_prepare(const uint8_t *folder, size_t len, bool page) {
+    if (FAILED(make_frame())) return;
+    start_warming();
+    start_engine(wide(folder, len), page);
+}
+
+// Gives the window its place and what belongs in it, without showing it. A width of 0 lets this
+// function choose the place.
+extern "C" int32_t nw_open(const uint8_t *title, size_t len, int32_t x, int32_t y, int32_t w, int32_t h, bool dark) {
+    HRESULT hr = make_frame();
+    if (FAILED(hr)) return hr;
     INITCOMMONCONTROLSEX controls{sizeof controls, ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
-    if (!new_class(FRAME_CLASS, frame_proc, CS_DBLCLKS) || !new_class(MENU_CLASS, menu_proc, 0)) return HRESULT_FROM_WIN32(GetLastError());
     int screen_w = GetSystemMetrics(SM_CXSCREEN), screen_h = GetSystemMetrics(SM_CYSCREEN);
     if (w <= 0) {
         UINT dpi = GetDpiForSystem();
@@ -487,22 +506,21 @@ extern "C" int32_t nw_open(const uint8_t *title, size_t len, int32_t x, int32_t 
     loop_fiber = CreateFiberEx(64 << 10, 4 << 20, 0, run_loop, nullptr);
     if (!blood_fiber || !loop_fiber) return HRESULT_FROM_WIN32(GetLastError());
     HINSTANCE instance = GetModuleHandleW(nullptr);
-    HWND window = CreateWindowExW(WS_EX_APPWINDOW, FRAME_CLASS, wide(title, len).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h,
-                                  nullptr, nullptr, instance, nullptr);
-    if (!window) return HRESULT_FROM_WIN32(GetLastError());
+    HWND window = frame_window;
+    SetWindowTextW(window, wide(title, len).c_str());
     field = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 1, 1, window, nullptr, instance, nullptr);
     tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
                            CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr, instance, nullptr);
     if (!field) return HRESULT_FROM_WIN32(GetLastError());
-    frame_window = window;
     field_brush = CreateSolidBrush(bgr(field_back));
     page_brush = CreateSolidBrush(bgr(page_color));
     SendMessageW(field, EM_SETLIMITTEXT, 16384, 0);
     set_field_font();
     BOOL value = dark;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, sizeof value);
-    // Makes Windows ask for the client area again, now that the window has no frame.
-    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    // Windows also asks for the client area again, now that the window has no frame. On the way to
+    // a screen with another scale the size changes, so it is set once more.
+    for (int i = 0; i < 2; i++) SetWindowPos(window, nullptr, x, y, w, h, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
     return S_OK;
 }
 

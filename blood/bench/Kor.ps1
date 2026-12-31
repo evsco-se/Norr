@@ -3,7 +3,7 @@
 #   ... -Tester start,sidor -Varv 10 -Webblasare Chrome,Brave,Norr -Omgang fas2
 # Använder bara egna testprofiler i bench\arbete och avslutar bara processer som mätningen har startat.
 param(
-    [string[]]$Tester = @('fro', 'start', 'sidor', 'speedometer', 'minne', 'motor'),
+    [string[]]$Tester = @('fro', 'start', 'sidor', 'speedometer', 'minne', 'motor', 'bygg'),
     [int]$Varv = 10,
     [string[]]$Webblasare = @('Chrome', 'Brave', 'Norr', 'Norr-Blood'),
     [string]$Omgang = (Get-Date -Format 'yyyyMMdd-HHmm'),
@@ -13,6 +13,8 @@ $ErrorActionPreference = 'Stop'
 $har = $PSScriptRoot; $rot = (Resolve-Path "$har\..\..").Path; $arbete = "$har\arbete"; $ut = "$har\radata\$Omgang"
 New-Item -ItemType Directory -Force -Path $arbete, $ut, "$arbete\profiler" | Out-Null
 $Tester = @($Tester | ForEach-Object { $_ -split ',' }); $Webblasare = @($Webblasare | ForEach-Object { $_ -split ',' })
+
+& "$har\Forbered.ps1"
 
 $chromium = '--user-data-dir="{profil}" --no-first-run --no-default-browser-check {nat} "{url}"'
 $norrMiljo = 'NORR_PROFILE={profil}\nWEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS={nat}'
@@ -45,7 +47,8 @@ $exe = "$arbete\Matare.exe"; $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.
 & $csc /nologo /optimize+ /platform:x64 /out:$exe /r:System.Drawing.dll "$har\Matare.cs" "$har\Server.cs"
 if ($LASTEXITCODE) { throw 'Mätprogrammet gick inte att bygga.' }
 $extra = @(); if ($TillatLast) { $extra += '--tillat-last' }
-& $exe $har $ut ($Tester -join ',') $Varv ($Webblasare -join ',') @extra
-$kod = $LASTEXITCODE
+$prov = @($Tester | Where-Object { $_ -ne 'bygg' }); $kod = 0
+if ($prov) { & $exe $har $ut ($prov -join ',') $Varv ($Webblasare -join ',') @extra; $kod = $LASTEXITCODE }
+if ($Tester -contains 'bygg') { & "$har\Byggtid.ps1" -Omgang $Omgang -Varv $Varv }
 if (Test-Path "$ut\matningar.csv") { & "$har\Rapport.ps1" -Omgang $Omgang }
 exit $kod

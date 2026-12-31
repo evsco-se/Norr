@@ -66,8 +66,11 @@ HDC painting(); // what is being painted right now, or null
 
 // draw.cpp
 void draw_saved(uint32_t surface, HDC dc);
+void start_warming();
+void stop_warming();
 
 // web.cpp
+void start_engine(const std::wstring &folder, bool page);
 void views_moved();
 void close_everything();
 bool decode_icon(IStream *stream, uint8_t *rgba);

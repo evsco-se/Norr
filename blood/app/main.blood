@@ -73,6 +73,9 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
     if !private && Win.hand_over(number, start ?? HOME) { return }
 
     if (try std.sys.Fs.make_dir_all(profile)) is .Err(_) { return Win.alert("Norr kunde inte skapa profilmappen $profile.") }
+    // The engine takes the longest to start, so it does that while the profile is read. A private
+    // page is of another kind than the one that is made here.
+    Win.prepare(std.path.join(profile, "WebView2"), !private)
     let store = norr.user.Store.open(profile) catch { e => return Win.alert("$NO_PROFILE$e") }
     let read = try store.load()
     let (settings, bookmarks) = match read {
@@ -122,9 +125,6 @@ priv fn App.begin(mut a: App, start: Option<str>, private: bool, alone: bool) ne
         .Ok(visits) => a.history = visits
         // Nothing is written over a history that cannot be read.
         .Err(_) => a.notice("Det gick inte att läsa historiken med det här Windows-kontot.")
-    }
-    if Web.engine(std.path.join(a.profile, "WebView2")) < 0 {
-        a.post(.Fatal("Kunde inte starta WebView2. Kontrollera installationen och profilmappen."))
     }
     if private { a.open(start ?? HOME, true, true) } else { a.start_session(start, alone) }
     if a.domains.names is .None {

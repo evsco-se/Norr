@@ -9,7 +9,7 @@ $sv = [Globalization.CultureInfo]::GetCultureInfo('sv-SE'); $c = [Globalization.
 
 # Varv 0 är uppvärmning och räknas inte.
 $tal = @{}; $enheter = @{}
-foreach ($rad in [IO.File]::ReadAllLines("$mapp\matningar.csv") | Select-Object -Skip 1) {
+foreach ($rad in Get-ChildItem "$mapp\*" -Include matningar.csv, bygg.csv | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) | Select-Object -Skip 1 }) {
     $f = $rad.Split(';')
     if ($f[2] -eq '0') { continue }
     $nyckel = "$($f[1]);$($f[6]);$($f[4]);$($f[5])"
@@ -80,6 +80,10 @@ if ($tal.ContainsKey('motor;tid_per_adress;Norr;på') -or $tal.ContainsKey('moto
         @{ t = 'Öppna ett färdigt index'; k = 'motor;fardigt_index'; b = $b }, @{ t = 'Indexets storlek på disk'; k = 'motor;index_storlek'; b = $b }
         @{ t = 'Eget minne'; k = 'motor;privat_minne'; b = $b }, @{ t = 'Minne som används, med index'; k = 'motor;arbetsmangd'; b = $b })
     $ut.Add("Svaren jämfördes för $(Format-Tal (Get-Matt "motor;adresser;Norr-Blood;$b").Median) adresser. Olika svar: $(Format-Tal (Get-Matt "motor;olika_svar;Norr-Blood;$b").Median)."); $ut.Add('')
+}
+if ($tal.ContainsKey('bygg;byggtid;Norr;på')) {
+    Add-Tabell 'Bygge och storlek (lägre är bättre)' $norr $false @(
+        @{ t = 'Byggtid från tom mapp'; k = 'bygg;byggtid'; b = 'på' }, @{ t = 'Program och filterlistor på disk'; k = 'bygg;program'; b = 'på' })
 }
 $antal = $tal.GetEnumerator() | Where-Object { $_.Key -notmatch '^motor;(adresser|olika)' } | Group-Object { ($_.Key.Split(';'))[0] } | ForEach-Object { "$($_.Name) $(($_.Group | ForEach-Object { $_.Value.Count } | Measure-Object -Minimum).Minimum)" }
 $ut.Add('Chrome har ingen inbyggd annonsblockering. Dess siffror är därför utan blockering i alla tabeller.'); $ut.Add('')

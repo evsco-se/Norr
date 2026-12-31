@@ -18,8 +18,8 @@ Package {
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/x64"]
             c_flags: ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-missing-designated-field-initializers", "-fno-exceptions", "-fno-rtti", "-DUNICODE", "-D_UNICODE"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
-            libs: ["WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "advapi32", "shell32", "version", "d2d1", "dwrite", "windowscodecs", "dwmapi", "comctl32", "comdlg32", "shlwapi", "crypt32", "winhttp", "uuid"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:d2d1.dll", "-Wl,/DELAYLOAD:dwrite.dll", "-Wl,/DELAYLOAD:windowscodecs.dll", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:crypt32.dll", "-Wl,/DELAYLOAD:comctl32.dll", "-Wl,/DELAYLOAD:comdlg32.dll", "-Wl,/DELAYLOAD:shlwapi.dll", "-Wl,/DELAYLOAD:version.dll", "-Wl,/DELAYLOAD:dwmapi.dll", "-Wl,/DELAYLOAD:oleaut32.dll"]
+            libs: ["WebView2LoaderStatic", "delayimp", "user32", "gdi32", "ole32", "oleaut32", "advapi32", "shell32", "version", "d2d1", "dwrite", "windowscodecs", "dwmapi", "comctl32", "comdlg32", "shlwapi", "crypt32", "winhttp", "uuid"]
         }
     }
 }
