@@ -1,0 +1,16 @@
+/// Encryption of what the profile keeps about the user.
+namespace norr.user
+
+/// Only the same Windows user can open what has been sealed. The layer that does it calls Windows,
+/// see `../shell`; tests have one of their own.
+pub service Seal {
+    fn seal(plain: [u8]) -> Vec<u8> fails { SealFailed }
+    fn open(sealed: [u8]) -> Vec<u8> fails { SealFailed }
+}
+
+@derive(Show)
+pub struct SealFailed { code: i32 }
+
+fn seal_json<T: std.Json>(value: T) -> Vec<u8> needs { Seal } fails { SealFailed } { Seal.seal(std.json.encode<T>(value))? }
+
+fn open_json<T: std.Json>(sealed: [u8]) -> T needs { Seal } fails { SealFailed, std.json.Bad } { std.json.decode_bytes<T>(Seal.open(sealed)?)? }

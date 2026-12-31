@@ -1,0 +1,185 @@
+/// Bookmarks: a list in the user's order, where a bookmark may name a folder.
+namespace norr.user
+
+@derive(std.Json, Eq)
+pub struct Bookmark {
+    title: str = ""
+    url: str
+    /// Empty at the top level.
+    folder: str = ""
+}
+
+const MAX_URL: u64 = 16384
+const MAX_TITLE: u64 = 2048
+const MAX_FOLDER: u64 = 80
+
+/// Something the user asked for that cannot be done. `text` is shown to them.
+@derive(Eq, Show)
+pub struct Refused { text: str }
+
+/// `.None` when the address is not one that Norr opens.
+pub fn Bookmark.new(url: str, title: str, folder: str) -> Option<Bookmark> {
+    let url = web_url(url)?.text
+    let title = norr.text.trim(title)
+    .Some(Bookmark { title: if title.is_empty() { url.clone() } else { title }, url, folder: folder_name(folder) })
+}
+
+/// A long name is cut by characters but allowed by bytes, as in the Rust version.
+priv fn folder_name(text: str) -> str {
+    let name = norr.text.trim(text)
+    if name.len() <= MAX_FOLDER && !norr.text.has_control(name) { name } else { norr.text.printable(name, MAX_FOLDER) }
+}
+
+/// The user's bookmarks. No address is there twice.
+@derive(Eq)
+pub struct Bookmarks { items: Vec<Bookmark> }
+
+pub fn Bookmarks.new() -> Bookmarks { Bookmarks { items: [] } }
+
+/// Bookmarks from a file, where anything may be wrong. Unusable ones are left out.
+pub fn Bookmarks.from_items(items: [Bookmark]) -> Bookmarks {
+    let list: Vec<Bookmark> = []
+    for b in items {
+        if Bookmark.new(b.url, b.title, b.folder) is .Some(good) { list.push(good.clone()) }
+    }
+    Bookmarks { items: without_repeats(move list) }
+}
+
+/// Keeps the first bookmark of each address.
+priv fn without_repeats(move items: Vec<Bookmark>) -> Vec<Bookmark> {
+    let urls: Vec<str> = [b.url.clone() for b in items]
+    let first = first_places(urls)
+    let kept: Vec<Bookmark> = []
+    let i: u64 = 0
+    for b in move items {
+        if first[i] == i { kept.push(b) }
+        i += 1
+    }
+    kept
+}
+
+/// For each text, the place where the same text is first. Sorting instead of hashing keeps the time
+/// even when someone has picked the texts.
+fn first_places(texts: [str]) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..texts.len()]
+    order.sort_by { a, b => texts[a].cmp(texts[b]) }
+    let first: Vec<u64> = std.Vec.filled(texts.len(), 0)
+    let head: u64 = 0
+    for k in 0..order.len() {
+        if texts[order[k]] != texts[order[head]] { head = k }
+        first[order[k]] = order[head]
+    }
+    first
+}
+
+/// Where the bookmark for an address is.
+pub fn Bookmarks.find(b: Bookmarks, url: str) -> Option<u64> {
+    if b.items.is_empty() { return .None }
+    b.place_of(web_url(url)?.text)
+}
+
+priv fn Bookmarks.place_of(b: Bookmarks, url: str) -> Option<u64> {
+    for i in 0..b.items.len() {
+        if b.items[i].url == url { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds a bookmark at the top level, or removes it when it is there.
+pub fn Bookmarks.toggle(mut b: Bookmarks, url: str, title: str) {
+    let .Some(item) = Bookmark.new(url, title, "") else { return }
+    if b.place_of(item.url) is .Some(i) { let _ = try b.items.remove(i) } else { b.items.push(item) }
+}
+
+/// Changes the bookmark at `at`, or adds one when there is no place given.
+pub fn Bookmarks.put(mut b: Bookmarks, at: Option<u64>, url: str, title: str, folder: str) fails { Refused } {
+    let bad = "Kontrollera namnet och ange en webbadress med http eller https."
+    let .Some(item) = Bookmark.new(norr.text.trim(url), title, folder) else { fail Refused { text: bad } }
+    if item.url.len() > MAX_URL || item.title.char_count() > MAX_TITLE { fail Refused { text: bad } }
+    if b.place_of(item.url) is .Some(i) && at != .Some(i) { fail Refused { text: "Webbadressen finns redan bland dina bokmärken." } }
+    let .Some(i) = at else {
+        b.items.push(item)
+        return
+    }
+    if i >= b.items.len() { fail Refused { text: "Bokmärket finns inte kvar." } }
+    b.items[i] = item
+}
+
+/// Adds those that are new and answers how many they were.
+pub fn Bookmarks.import(mut b: Bookmarks, items: [Bookmark]) -> u64 {
+    let before = b.items.len()
+    let all = b.items.clone()
+    for item in items {
+        if Bookmark.new(item.url, item.title, item.folder) is .Some(good) {
+            if good.url.len() <= MAX_URL { all.push(good.clone()) }
+        }
+    }
+    b.items = without_repeats(move all)
+    b.items.len() - before
+}
+
+/// What the bookmark bar shows: bookmarks at the top level, and each folder where its first
+/// bookmark is.
+pub enum BarItem {
+    Page(u64)
+    Folder(str)
+}
+
+pub fn Bookmarks.bar(b: Bookmarks) -> Vec<BarItem> {
+    let folders: Vec<str> = [item.folder.clone() for item in b.items]
+    let first = first_places(folders)
+    let bar: Vec<BarItem> = []
+    for i in 0..folders.len() {
+        if folders[i].is_empty() {
+            bar.push(.Page(i))
+        } else if first[i] == i {
+            bar.push(.Folder(folders[i].clone()))
+        }
+    }
+    bar
+}
+
+/// The bookmarks in a file from Chrome, Edge or Brave. `.None` when it is not such a file.
+pub fn chromium_bookmarks(text: str) -> Option<Vec<Bookmark>> {
+    let bytes: [u8] = text
+    while bytes.starts_with(b"\xEF\xBB\xBF") { bytes = bytes[3..] }
+    let out: Vec<Bookmark> = []
+    let read = try {
+        let file = std.json.Cursor.new(bytes)
+        // The whole file is checked before anything in it is used.
+        let rest = file
+        rest.skip_value()?
+        if !rest.at_end() { fail std.json.Bad { at: rest.offset(), expected: "the end", found: .Other } }
+        let roots = file.field("roots")?
+        for top in [("bookmark_bar", ""), ("other", "Andra bokmärken"), ("synced", "Mobilen")] {
+            if roots.kind()? is .Object { read_folder(roots.opt_field(top.0)?, top.1, 0, mut out)? }
+        }
+    }
+    if read is .Err(_) { return .None }
+    .Some(out)
+}
+
+const MAX_DEPTH: u64 = 20
+
+priv fn read_folder(node: Option<std.json.Cursor>, folder: str, depth: u64, mut out: Vec<Bookmark>) fails { std.json.Bad } {
+    let .Some(at) = node else { return }
+    let .Some(children) = at.opt_field("children")? else { return }
+    if !(children.kind()? is .Array) { return }
+    while children.next_elem()? is .Some(child) {
+        if !(child.kind()? is .Object) { continue }
+        let name = norr.text.trim(text_in(child, "name")?)
+        let kind = text_in(child, "type")?
+        if kind == "url" {
+            out.push(Bookmark { title: name, url: text_in(child, "url")?, folder: folder.clone() })
+        } else if kind == "folder" && depth < MAX_DEPTH {
+            let path = if folder.is_empty() { name } else { "$folder / $name" }
+            read_folder(.Some(child), path, depth + 1, mut out)?
+        }
+    }
+}
+
+/// The text of a field. Empty when it is missing or something else.
+priv fn text_in(node: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
+    let .Some(field) = node.opt_field(name)? else { return "" }
+    if field.kind()? is .Str { field.as_str()? } else { "" }
+}

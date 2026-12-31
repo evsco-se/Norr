@@ -1,0 +1,229 @@
+/// Tests for what the profile keeps. `../facit/profil` compares the rules with the Rust version on
+/// random input; these tests hold on their own and cover the database, which that comparison does
+/// not.
+namespace norr.user
+
+/// Turns every byte around, so that a test notices when something was saved without being sealed.
+priv layer Turned: Seal {
+    fn seal(plain: [u8]) -> Vec<u8> { [~b for b in plain] }
+    fn open(sealed: [u8]) -> Vec<u8> { [~b for b in sealed] }
+}
+
+/// A Windows user who can open nothing.
+priv layer Locked: Seal {
+    fn seal(_plain: [u8]) -> Vec<u8> fails { SealFailed } { fail SealFailed { code: 13 } }
+    fn open(_sealed: [u8]) -> Vec<u8> fails { SealFailed } { fail SealFailed { code: 13 } }
+}
+
+/// Opens the profile in `dir`, uses it and closes it again.
+priv fn with_store(dir: str, use: (mut Store) -> () fails E) needs { std.sys.Fs, std.sys.Random } fails { StoreFailed, E } {
+    let s = Store.open(dir)?
+    defer Store.close(move s)
+    use(mut s)?
+}
+
+test "addresses, pages and searches are told apart" {
+    let search = "https://s.se/?q=%s"
+    assert resolve("svt.se", search) == .Some("https://svt.se/")
+    assert resolve("localhost:8080/a", search) == .Some("http://localhost:8080/a")
+    assert resolve("192.168.0.1", search) == .Some("http://192.168.0.1/")
+    assert resolve("två ord & mer", search) == .Some("https://s.se/?q=tv%C3%A5+ord+%26+mer")
+    assert resolve("norr://bokmarken#a", search) == .Some("https://norr.invalid/bokmarken#a")
+    assert resolve("javascript:alert(1)", search) == .None
+    assert resolve("https://svt.se@evil.example/", search) == .None
+    assert display("https://norr.invalid/skript") == "norr://skript"
+    assert display("https://svt.se/#a") == "https://svt.se/#a"
+}
+
+test "a file address needs a file on this computer" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "å 100%#1.html")
+        std.sys.Fs.write(path, [])?
+        let .Some(url) = local_file("\"$path\"") else {
+            assert false
+            return
+        }
+        assert url.starts_with("file:///") && url.ends_with("/%C3%A5%20100%25%231.html")
+        assert local_file(url) == .Some(url.clone())
+        assert local_file("$path.txt") == .None
+        assert local_file("file://server/share/a.html") == .None
+        assert local_file("..\\a.html") == .None
+    }
+}
+
+test "settings refuse what the page should not send" {
+    provide { std.sys.Host } {
+        let s = Settings.new()
+        s.set("ui_theme", std.json.Cursor.new("\"light\""))?
+        assert s.ui_theme == "light"
+        assert (try s.set("ui_theme", std.json.Cursor.new("\"pink\""))) is .Err(_)
+        assert (try s.set("blocked", std.json.Cursor.new("7"))) is .Err(_)
+        assert (try s.set("sleep_tabs", std.json.Cursor.new("{broken"))) is .Err(_)
+        assert s.ui_theme == "light" && s.blocked == 0
+    }
+}
+
+priv fn some_bookmarks() -> Bookmarks {
+    Bookmarks.from_items([
+        Bookmark { url: "https://a.se", title: "A" },
+        Bookmark { url: "https://b.se/å", title: "B", folder: "Jobb" },
+        Bookmark { url: "https://c.se/", title: "'; DROP TABLE bookmarks; --", folder: "Nyheter" },
+        Bookmark { url: "https://d.se/", title: "D 🦊", folder: "Jobb" },
+    ])
+}
+
+test "the database keeps settings and bookmarks" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let saved = Settings { language: "en", window: .Some([1, -2, 3, 4, 1]), exceptions: ["svt.se"] }
+        with_store(dir.path()) { mut s =>
+            let (settings, bookmarks) = s.load()?
+            assert settings == Settings.new() && bookmarks == Bookmarks.new()
+            s.save_settings(saved)?
+            s.save_bookmarks(some_bookmarks())?
+        }?
+        let marks = some_bookmarks()
+        with_store(dir.path()) { mut s =>
+            let (settings, bookmarks) = s.load()?
+            assert settings == saved
+            assert bookmarks == marks
+            // Only what has changed is written, and an older value never comes back.
+            saved.language = "sv"
+            s.save_settings(saved)?
+            marks.toggle("https://a.se/", "")
+            s.save_bookmarks(marks)?
+        }?
+        with_store(dir.path()) { mut s =>
+            let (settings, bookmarks) = s.load()?
+            assert settings == saved && bookmarks == marks && bookmarks.items.len() == 3
+        }?
+    }
+}
+
+test "two programs cannot use the same profile at once" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        with_store(dir.path()) { mut one =>
+            one.save_bookmarks(some_bookmarks())?
+            assert (try with_store(dir.path()) { mut _ => () }) is .Err(_)
+        }?
+        with_store(dir.path()) { mut s =>
+            let (_, kept) = s.load()?
+            assert kept == some_bookmarks()
+        }?
+    }
+}
+
+test "history and tabs are sealed and come back" {
+    provide { std.sys.Host, Turned } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let visits: Vec<Visit> = []
+        let session = Session { tabs: [SavedTab { url: "https://hemlig.se/", title: "x", pinned: true }], active: 0 }
+        with_store(dir.path()) { mut s =>
+            assert s.history()?.is_empty()
+            let now: u64 = 1000
+            for url in ["https://hemlig.se/", "https://b.se/", "https://hemlig.se/", "https://c.se/"] {
+                now += 1
+                if Visit.new(url, "Titel $now", now) is .Some(v) { add_visit(mut visits, v.clone()) }
+                s.save_history(visits)?
+            }
+            s.save_session(session)?
+            s.save_closed(["https://hemlig.se/stängd"])?
+        }?
+        assert visits.len() == 3 && visits[1].count == 2
+
+        for name in ["norr.sqlite3", "norr.sqlite3-wal"] {
+            let file = std.path.join(dir.path(), name)
+            if std.sys.Fs.exists(file)? {
+                let bytes = std.sys.Fs.read(file)?
+                assert std.bytes.find(bytes, 0, bytes.len(), b"hemlig") == bytes.len()
+            }
+        }
+
+        with_store(dir.path()) { mut s =>
+            assert s.history()? == visits
+            let (tabs, closed) = s.session()?
+            assert tabs == session && closed == ["https://hemlig.se/stängd"]
+            s.save_history([])?
+            s.save_session(Session {})?
+            s.save_closed([])?
+        }?
+        with_store(dir.path()) { mut s =>
+            assert s.history()?.is_empty()
+            let (tabs, closed) = s.session()?
+            assert tabs == Session {} && closed.is_empty()
+        }?
+    }
+}
+
+test "a profile from another Windows user is not read or overwritten" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        provide { Turned } {
+            with_store(dir.path()) { mut s => s.save_history([Visit { url: "https://a.se/", title: "a", visited: 1, count: 1 }])? }?
+        }
+        provide { Locked } {
+            with_store(dir.path()) { mut s =>
+                assert (try s.history()) is .Err(_)
+                assert (try s.save_history([Visit { url: "https://b.se/", title: "b", visited: 2, count: 1 }])) is .Err(_)
+            }?
+            assert PrivateDomains.load(dir.path()).names == .Some([])
+        }
+        provide { Turned } {
+            with_store(dir.path()) { mut s => assert s.history()?.len() == 1 }?
+        }
+    }
+}
+
+test "a file that is no database is refused" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.write(std.path.join(dir.path(), "norr.sqlite3"), std.bytes.of_str("det här är ingen databas, bara text som är tillräckligt lång för att se ut som en fil"))?
+        assert (try with_store(dir.path()) { mut _ => () }) is .Err(_)
+    }
+}
+
+test "private domains cover their parts and survive a restart" {
+    provide { std.sys.Host, Turned } {
+        let dir = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let p = PrivateDomains.load(dir.path())
+        p.add(dir.path(), "https://bank.se/start")?
+        assert (try p.add(dir.path(), "bank.se")) is .Err(_)
+        let again = PrivateDomains.load(dir.path())
+        assert again.covers("https://www.bank.se/a") && again.covers("http://bank.se:81/")
+        assert !again.covers("https://minbank.se/") && !again.covers("https://bank.se.evil.org/")
+    }
+    provide { std.sys.Host, Locked } {
+        let p = PrivateDomains { names: .None }
+        assert p.covers("https://a.se/")
+    }
+}
+
+test "random text never stops the address and suggestion code" {
+    verify.property(seed: 7, trials: 400) { mut t =>
+        let text = std.text.from_utf8_lossy(t.vec(40) { mut t => t.draw<u8>() })
+        let steady = true
+        if resolve(text, "https://s.se/?q=%s") is .Some(url) {
+            // What comes out is an address that is read the same way again.
+            steady = resolve(url, "") == .Some(url.clone())
+        }
+        let _ = display(text)
+        let _ = is_restorable(text)
+        let _ = domain_of(text)
+        let _ = chromium_bookmarks(text)
+        let visits: Vec<Visit> = [Visit { url: text.clone(), title: text.clone(), visited: t.draw<u64>(), count: t.draw<u32>() }]
+        for s in suggest(text, visits, [], t.draw<u64>()) {
+            steady = steady && s.url == text
+            let _ = complete(text, s.url)
+        }
+        steady
+    }
+}

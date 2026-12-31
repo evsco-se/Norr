@@ -1,0 +1,295 @@
+/// Settings: their values from the start, what each one may be set to, and how they are saved.
+namespace norr.user
+
+/// The names are the ones that the settings page and the database use.
+@derive(std.Json, Eq)
+pub struct Settings {
+    /// Hosts where nothing is blocked.
+    exceptions: Vec<str> = []
+    blocked: u64 = 0
+    sleep_tabs: bool = true
+    auto_accept_cookies: bool = false
+    search_engine: str = "duckduckgo"
+    search_custom: str = ""
+    home_url: str = ""
+    startup: str = "home"
+    startup_pages: Vec<str> = []
+    start_page: StartPage = StartPage {}
+    bookmark_bar: bool = true
+    suggestions: bool = true
+    browser_ai: bool = false
+    color_scheme: str = "auto"
+    ui_theme: str = "dark"
+    vertical_tabs: bool = false
+    sidebar: bool = true
+    accent: str = "#AD9AFF"
+    translucency: bool = true
+    language: str = "sv"
+    default_zoom: u32 = 100
+    download_dir: str = ""
+    download_ask: bool = false
+    sleep_after: u32 = 30
+    discard_after: u32 = 0
+    discard_pressure: bool = true
+    filter_updates: bool = true
+    filter_ublock: bool = true
+    filter_swedish: bool = true
+    blocked_permissions: Vec<str> = []
+    /// Left, top, width, height and whether the window filled the screen.
+    window: Option<Vec<i32>> = .None
+}
+
+pub fn Settings.new() -> Settings { Settings {} }
+
+const MAX_START_PAGES: u64 = 20
+const BAD_VALUE: str = "Ogiltigt värde."
+
+/// What the settings page calls the kinds of permission.
+pub fn permissions() -> Vec<str> { ["microphone", "camera", "location", "notifications", "sensors", "clipboard"] }
+
+/// The home page, the start page, the tabs from last time or some chosen pages.
+priv fn startup_choices() -> Vec<str> { ["home", "start", "restore", "pages"] }
+
+pub fn languages() -> Vec<str> { ["sv", "en", "de", "es", "fr"] }
+
+/// The address of a search with the engine that the user has picked.
+pub fn Settings.search_address(s: Settings) -> str {
+    if s.has_own_engine() { return s.search_custom.clone() }
+    engine_named(s.search_engine).template
+}
+
+pub fn Settings.search_name(s: Settings) -> str {
+    if s.has_own_engine() { return host_of(s.search_custom.replace("%s", "")) ?? "webben" }
+    engine_named(s.search_engine).name
+}
+
+priv fn Settings.has_own_engine(s: Settings) -> bool { s.search_engine == "custom" && !s.search_custom.is_empty() }
+
+/// The first engine takes the place of an unknown one.
+priv fn engine_named(id: str) -> SearchEngine {
+    let engines = search_engines()
+    for e in engines {
+        if e.id == id { return e.clone() }
+    }
+    engines[0].clone()
+}
+
+/// Sets what the settings page calls `name`. `value` is the JSON that the page sent.
+pub fn Settings.set(mut s: Settings, name: str, value: std.json.Cursor) needs { std.sys.Fs } fails { Refused } {
+    match name {
+        "sleep_tabs" => s.sleep_tabs = flag(value)?
+        "discard_pressure" => s.discard_pressure = flag(value)?
+        "auto_accept_cookies" => s.auto_accept_cookies = flag(value)?
+        "bookmark_bar" => s.bookmark_bar = flag(value)?
+        "suggestions" => s.suggestions = flag(value)?
+        "browser_ai" => s.browser_ai = flag(value)?
+        "download_ask" => s.download_ask = flag(value)?
+        "filter_updates" => s.filter_updates = flag(value)?
+        "filter_ublock" => s.filter_ublock = flag(value)?
+        "filter_swedish" => s.filter_swedish = flag(value)?
+        "vertical_tabs" => s.vertical_tabs = flag(value)?
+        "sidebar" => s.sidebar = flag(value)?
+        "translucency" => s.translucency = flag(value)?
+        "startup" => s.startup = one_of(value, startup_choices())?
+        "startup_pages" => s.set_start_pages(value)?
+        "color_scheme" => s.color_scheme = one_of(value, ["auto", "light", "dark"])?
+        "ui_theme" => s.ui_theme = one_of(value, ["dark", "light"])?
+        "accent" => {
+            let color = words(value)?
+            if !is_color(color) { fail Refused { text: BAD_VALUE } }
+            s.accent = std.text.ascii_upper_str(color)
+        }
+        "language" => s.language = one_of(value, languages())?
+        "default_zoom" => s.default_zoom = number_of(value, [75, 80, 90, 100, 110, 125, 150, 175, 200])?
+        "sleep_after" => s.sleep_after = number_of(value, [30, 60, 300, 900])?
+        "discard_after" => s.discard_after = number_of(value, [0, 15, 30, 60, 120, 240])?
+        "search_engine" => s.set_engine(words(value)?)?
+        "search_custom" => {
+            let .Some(template) = search_template(words(value)?) else {
+                fail Refused { text: "Skriv en webbadress där %s står i stället för sökorden, till exempel https://exempel.se/?q=%s" }
+            }
+            s.search_custom = template
+            s.search_engine = "custom"
+        }
+        "home_url" => s.home_url = home_address(words(value)?)?
+        "download_dir" => {
+            let dir = words(value)?
+            if !dir.is_empty() && !is_folder(dir) { fail Refused { text: "Mappen finns inte." } }
+            s.download_dir = dir
+        }
+        _ => s.set_permission(name, value)?
+    }
+}
+
+priv fn flag(value: std.json.Cursor) -> bool fails { Refused } {
+    let .Ok(on) = try value.as_bool() else { fail Refused { text: BAD_VALUE } }
+    on
+}
+
+priv fn words(value: std.json.Cursor) -> str fails { Refused } {
+    let .Ok(text) = try value.as_str() else { fail Refused { text: BAD_VALUE } }
+    norr.text.trim(text)
+}
+
+priv fn one_of(value: std.json.Cursor, choices: [str]) -> str fails { Refused } {
+    let text = words(value)?
+    for c in choices {
+        if text == c { return text }
+    }
+    fail Refused { text: BAD_VALUE }
+}
+
+priv fn number_of(value: std.json.Cursor, choices: [u32]) -> u32 fails { Refused } {
+    if (try value.as_u64()).ok() is .Some(n) {
+        for c in choices {
+            if n == c { return c }
+        }
+    }
+    fail Refused { text: BAD_VALUE }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return false }
+    info.kind is .Dir
+}
+
+priv fn home_address(text: str) -> str fails { Refused } {
+    if text.is_empty() { return "" }
+    if resolve(text, "") is .Some(url) {
+        if web_url(url) is .Some(_) { return url.clone() }
+    }
+    fail Refused { text: "Ange en webbadress, till exempel svt.se." }
+}
+
+priv fn Settings.set_engine(mut s: Settings, id: str) fails { Refused } {
+    if id == "custom" {
+        if s.search_custom.is_empty() { fail Refused { text: "Ange sökmotorns adress först." } }
+    } else if engine_named(id).id != id {
+        fail Refused { text: BAD_VALUE }
+    }
+    s.search_engine = id.clone()
+}
+
+/// Pages to start with also decide how Norr starts.
+priv fn Settings.set_start_pages(mut s: Settings, value: std.json.Cursor) fails { Refused } {
+    let .Ok(texts) = try texts_in(value) else { fail Refused { text: BAD_VALUE } }
+    if texts.len() > MAX_START_PAGES { fail Refused { text: "Du kan öppna högst 20 sidor vid start." } }
+    let urls: Vec<str> = []
+    for text in texts {
+        let url = start_address(text ?? fail Refused { text: BAD_VALUE })?
+        if urls.contains(url) { fail Refused { text: "Sidan finns redan i listan." } }
+        urls.push(url)
+    }
+    if !urls.is_empty() {
+        s.startup = "pages"
+    } else if s.startup == "pages" {
+        s.startup = "start"
+    }
+    s.startup_pages = urls
+}
+
+/// The texts in a list. `.None` where there is something else.
+priv fn texts_in(value: std.json.Cursor) -> Vec<Option<str>> fails { std.json.Bad } {
+    if !(value.kind()? is .Array) { fail std.json.Bad { at: value.offset(), expected: "a list", found: .Other } }
+    let texts: Vec<Option<str>> = []
+    let at = value
+    while at.next_elem()? is .Some(item) { texts.push((try item.as_str()).ok()) }
+    texts
+}
+
+/// `permission_camera` and so on: whether pages are always refused it.
+priv fn Settings.set_permission(mut s: Settings, name: str, value: std.json.Cursor) fails { Refused } {
+    if !name.starts_with("permission_") { fail Refused { text: "Okänd inställning." } }
+    let kind = name[11..].clone()
+    if !permissions().contains(kind) { fail Refused { text: BAD_VALUE } }
+    s.blocked_permissions = [k.clone() for k in s.blocked_permissions if k != kind]
+    if flag(value)? { s.blocked_permissions.push(kind) }
+}
+
+/// Everything back to what it was from the start, except what the user has collected.
+pub fn Settings.reset(mut s: Settings) {
+    s = Settings { exceptions: s.exceptions.clone(), blocked: s.blocked, window: s.window.clone() }
+}
+
+/// Mends values that this version does not know, for example after an update or a damaged file.
+pub fn Settings.normalize(mut s: Settings) {
+    if !languages().contains(s.language) { s.language = "sv" }
+    if s.ui_theme != "dark" && s.ui_theme != "light" { s.ui_theme = "dark" }
+    if !is_color(s.accent) { s.accent = "#AD9AFF" }
+    s.exceptions = good_hosts(s.exceptions)
+    s.default_zoom = std.num.clamp(s.default_zoom, 50, 300)
+    s.sleep_after = std.num.clamp(s.sleep_after, 30, 3600)
+    s.discard_after = std.num.min(s.discard_after, 1440)
+    if s.search_engine == "custom" && (search_template(s.search_custom) is .None) { s.search_engine = "duckduckgo" }
+    if !s.home_url.is_empty() && (web_url(s.home_url) is .None) { s.home_url = "" }
+    if !startup_choices().contains(s.startup) { s.startup = "home" }
+    s.startup_pages = good_start_pages(s.startup_pages)
+    if (try s.start_page.check()) is .Err(_) { s.start_page = StartPage {} }
+    if s.window is .Some(w) {
+        if w.len() != 5 { s.window = .None }
+    }
+}
+
+priv fn good_hosts(hosts: [str]) -> Vec<str> {
+    let good: Vec<str> = []
+    for name in hosts {
+        // Only a host may stand between the slashes.
+        if !name.starts_with("[") && norr.text.find_any(name, b":/\\?#@") < name.len() { continue }
+        if host_of("https://$name/") is .Some(key) { good.push(key.clone()) }
+    }
+    let first = first_places(good)
+    [good[i].clone() for i in 0..good.len() if first[i] == i]
+}
+
+priv fn good_start_pages(pages: [str]) -> Vec<str> {
+    let good: Vec<str> = []
+    for text in pages {
+        if (try start_address(text)).ok() is .Some(url) {
+            if good.len() < MAX_START_PAGES && !good.contains(url) { good.push(url.clone()) }
+        }
+    }
+    good
+}
+
+/// Whether ads and trackers are blocked on the page.
+pub fn Settings.protects(s: Settings, url: str) -> bool {
+    if s.exceptions.is_empty() { return true }
+    let .Some(host) = host_of(url) else { return true }
+    !s.exceptions.contains(host)
+}
+
+/// Turns blocking off, or on again, for the page's host.
+pub fn Settings.toggle_protection(mut s: Settings, url: str) {
+    let .Some(host) = host_of(url) else { return }
+    let without: Vec<str> = [h.clone() for h in s.exceptions if h != host]
+    if without.len() == s.exceptions.len() { without.push(host) }
+    s.exceptions = without
+}
+
+/// Each setting by itself, as the database keeps them: its name and its value in JSON.
+pub fn Settings.rows(s: Settings) -> Vec<(str, str)> {
+    let text = std.json.encode<Settings>(s)
+    let rows: Vec<(str, str)> = []
+    // What was just encoded can always be read again.
+    let _ = try {
+        let at = std.json.Cursor.new(text)
+        while at.next_field()? is .Some(f) { rows.push((f.key_str()?, std.text.from_utf8_lossy(f.value.raw()?))) }
+    }
+    rows
+}
+
+/// Settings from what the database keeps. Missing ones have their first value, and unknown ones
+/// are passed over.
+pub fn Settings.from_rows(rows: [(str, str)]) -> Settings fails { std.json.Bad } {
+    let text = "{"
+    for i in 0..rows.len() {
+        if i > 0 { text.push(",") }
+        text.push(std.json.encode<str>(rows[i].0))
+        text.push(":")
+        text.push(rows[i].1)
+    }
+    text.push("}")
+    let s = std.json.decode<Settings>(text)?
+    s.normalize()
+    s
+}
