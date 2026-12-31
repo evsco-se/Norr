@@ -111,4 +111,7 @@ pub fn without_end_dots(host: [u8]) -> [u8] {
 
 /// `text` in lowercase. The Turkish `İ` becomes two characters, as Unicode says, where `std.text`
 /// keeps to one.
-pub fn lower(text: str) -> str { std.text.lower(text.replace("İ", "i\u{307}")) }
+pub fn lower(text: str) -> str {
+    if std.bytes.find_non_ascii(text, 0, text.len()) == text.len() { return std.text.ascii_lower_str(text) }
+    std.text.lower(text.replace("İ", "i\u{307}"))
+}

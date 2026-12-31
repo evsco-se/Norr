@@ -190,9 +190,12 @@ fn App.suggest(mut a: App, complete: bool) needs { Desk } {
     let words = norr.text.trim(text)
     a.completed = .None
     if words.is_empty() || !a.settings.suggestions { return a.hide_menu() }
-    let visits: Vec<norr.user.Visit> = [v.clone() for v in a.history if !a.domains.covers(v.url)]
+    a.refresh_domains()
     let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
-    let hits = norr.user.suggest(words, visits, a.bookmarks.items, now)
+    let .Ok(hits) = try norr.user.suggest(words, a.history, a.bookmarks.items, now, { url => !a.domains.covers(url) }) else {
+        a.hide_menu()
+        return a.notice("Det gick inte att läsa adressförslagen.")
+    }
     let typed = words
     if complete && !hits.is_empty() {
         if norr.user.complete(text, norr.user.bare(hits[0].url)) is .Some(full) {

@@ -28,43 +28,67 @@ pub fn bare(url: str) -> str {
     url[from..to].clone()
 }
 
+@derive(Copy)
 priv struct Candidate {
     points: f32
-    url: str
-    title: str
+    index: u64
     is_bookmark: bool
 }
 
 /// The best matches for what has been typed so far.
-pub fn suggest(text: str, visits: [Visit], bookmarks: [Bookmark], now: u64) -> Vec<Suggestion> {
+/// Check privacy before admitting a matching visit, even when it would only boost a bookmark.
+pub fn suggest(text: str, visits: [Visit], bookmarks: [Bookmark], now: u64, visible: |str| -> bool) -> Vec<Suggestion> needs { std.sys.Random } fails { std.sys.IoError } {
     let query = bare(norr.text.lower(norr.text.trim(text)))
     let words = split_words(query)
     if words.is_empty() { return [] }
     let found: Vec<Candidate> = []
-    let place: Map<str, u64> = []
-    for b in bookmarks {
-        let address = bare(b.url)
+    let place: std.SecureMap<str, u64> = std.SecureMap.new()?
+    for i in 0..bookmarks.len() {
+        let b = bookmarks[i]
+        let (from, to) = bare_range(b.url)
+        let address = b.url[from..to]
         if points_for(query, words, address, b.title) is .Some(points) {
-            if !place.contains(address) { place.insert(address, found.len()) }
-            found.push(Candidate { points: points + 25.0, url: b.url.clone(), title: b.title.clone(), is_bookmark: true })
+            let _ = place.ensure_str(address, found.len())
+            found.push(Candidate { points: points + 25.0, index: i, is_bookmark: true })
         }
     }
-    for v in visits {
-        let address = bare(v.url)
+    for j in 0..visits.len() {
+        let v = visits[j]
+        let (from, to) = bare_range(v.url)
+        let address = v.url[from..to]
         let .Some(points) = points_for(query, words, address, v.title) else { continue }
+        if !visible(v.url) { continue }
         let days = now.saturating_sub(v.visited) / DAY_MS
         points += std.num.max(v.count, 1).to_f32().ln() * 9.0 + 15.0 / (1.0 + days.to_f32())
-        if place.get_cloned(address) is .Some(i) {
+        let slot = place.ensure_str(address, found.len())
+        let i = place.values_view()[slot]
+        if i < found.len() {
             if points + 25.0 > found[i].points { found[i].points = points + 25.0 }
         } else {
-            place.insert(address, found.len())
-            found.push(Candidate { points, url: v.url.clone(), title: v.title.clone(), is_bookmark: false })
+            found.push(Candidate { points, index: j, is_bookmark: false })
         }
     }
-    // Points are never NaN, and equal ones keep their order.
-    found.sort_by { a, b => if b.points < a.points { .Less } else if b.points > a.points { .Greater } else { .Equal } }
-    found.truncate(MAX_SUGGESTIONS)
-    [Suggestion { title: c.title.clone(), url: c.url.clone(), is_bookmark: c.is_bookmark } for c in found]
+    // A late duplicate can lift an early match. Choose only after all scores are final.
+    // Inserting after ties preserves the order of the bookmarks and history.
+    let best: Vec<Candidate> = []
+    for c in found {
+        if best.len() == MAX_SUGGESTIONS && c.points <= best[MAX_SUGGESTIONS - 1].points { continue }
+        let at = best.len()
+        while at > 0 && best[at - 1].points < c.points { at -= 1 }
+        let _ = try best.insert(at, c)
+        best.truncate(MAX_SUGGESTIONS)
+    }
+    let hits: Vec<Suggestion> = []
+    for c in best {
+        if c.is_bookmark {
+            let b = bookmarks[c.index]
+            hits.push(Suggestion { title: b.title.clone(), url: b.url.clone(), is_bookmark: true })
+        } else {
+            let v = visits[c.index]
+            hits.push(Suggestion { title: v.title.clone(), url: v.url.clone(), is_bookmark: false })
+        }
+    }
+    hits
 }
 
 priv fn split_words(text: [u8]) -> Vec<Vec<u8>> {
