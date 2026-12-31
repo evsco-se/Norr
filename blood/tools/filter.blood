@@ -6,7 +6,8 @@
 ///     sidsvar FILTER IN OUT              checksums of what is hidden on each page
 ///     sidcss FILTER PAGE                 the style sheet of one page
 ///     tolka FILTER IN OUT                how each address is taken apart
-///     matning IN ROUNDS SUFFIX LIST...   time and memory
+///     matning IN ROUNDS SUFFIX LIST...   time
+///     vila FILTER IN                     open it, try 2,000 addresses and wait, so that the memory can be measured
 namespace tools.filter
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
@@ -28,6 +29,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Std
                 say(norr.filter.PageStyle.open(data, args[2], mut work).css(data))?
             }
             "tolka" if n == 4 => parsed(args[1], args[2], args[3])?
+            "vila" if n == 3 => rest(args[1], args[2])?
             "matning" if n >= 5 => measure(args[1], args[2].parse_u64()?, args[3], args[4..])?
             _ => {
                 say("användning: se början av tools/filter.blood\n")?
@@ -221,4 +223,32 @@ priv fn measure(from: str, rounds: u64, suffixes: str, lists: [str]) needs { std
         let tenths = (std.perf.now_ns() - start) * 10 / cases.len()
         say("adress_ns;${tenths / 10}.${tenths % 10};varv=$round;stoppade=$hits\n")?
     }
+}
+
+/// A ready filter file that is only used now and then, as in the browser. Whoever started the
+/// program reads its memory when it has said "redo", and then closes its input.
+priv fn rest(filter: str, from: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(filter))?
+    let waited: Option<()> = try wait_with(map.view_of(), from)
+    map.close()?
+    if waited is .None { fail std.Malformed { at: 0 } }
+}
+
+priv fn wait_with(data: [u8], from: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    say("redo;${first_answers(data, from)?}\n")?
+    let _ = std.sys.Stdio.read_all_bytes(16)?
+}
+
+priv fn first_answers(data: [u8], from: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(from)?
+    let work = norr.filter.Work.new()
+    let (hits, count): (u64, u64) = (0, 0)
+    each_line(text) { line =>
+        count += 1
+        if count <= 2000 {
+            let c = read_case(line)
+            if norr.filter.should_block(data, norr.filter.Page.open(data, c.page), c.url, c.kind, mut work) { hits += 1 }
+        }
+    }
+    hits
 }

@@ -1,4 +1,4 @@
-//! Tid per adress, tid att läsa in listorna och minne. Samma upplägg som i Blood-versionen.
+//! Tid per adress och tid att läsa in listorna. Samma upplägg som i Blood-versionen.
 use crate::{blocks, cases, engine};
 use adblock::{Engine, url_parser};
 use std::{fs, hint::black_box, time::Instant};
@@ -6,7 +6,6 @@ use std::{fs, hint::black_box, time::Instant};
 pub fn run(path: &str, rounds: usize, lists: &[String]) {
     let text = fs::read_to_string(path).unwrap();
     let cases = cases(&text);
-    let before = memory();
     let start = Instant::now();
     let built = engine(lists);
     let build = start.elapsed();
@@ -30,26 +29,21 @@ pub fn run(path: &str, rounds: usize, lists: &[String]) {
         let ns = start.elapsed().as_nanos() as f64 / cases.len() as f64;
         println!("adress_ns;{ns:.1};varv={round};stoppade={hits}");
     }
-    println!("minne_fore_byte;{before}");
-    println!("minne_efter_byte;{}", memory());
 }
 
-/// Privat minne enligt Windows, samma mått som i Blood-versionen.
-fn memory() -> usize {
-    #[repr(C)]
-    #[derive(Default)]
-    struct Counters {
-        cb: u32,
-        faults: u32,
-        sizes: [usize; 9],
+/// En färdig motor som bara används då och då, som i webbläsaren. Den som startade programmet
+/// läser av minnet när det har skrivit "redo", och stänger sedan dess indata.
+pub fn rest(path: &str, addresses: &str) {
+    let mut loaded = Engine::default();
+    loaded.deserialize(&fs::read(path).unwrap()).unwrap();
+    let mut hits = 0u64;
+    {
+        let text = fs::read_to_string(addresses).unwrap();
+        for (url, page, kind) in cases(&text).into_iter().take(2000) {
+            hits += u64::from(blocks(&loaded, url, url_parser::parse_url(page).as_ref(), kind));
+        }
     }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
-    }
-    let mut c = Counters::default();
-    // SAFETY: strukturen följer PROCESS_MEMORY_COUNTERS_EX och storleken anges.
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size_of::<Counters>() as u32) };
-    c.sizes[8]
+    println!("redo;{hits}");
+    let _ = std::io::stdin().read_line(&mut String::new());
+    drop(loaded);
 }

@@ -6,7 +6,9 @@
 //! norr-facit sidsvar IN UT LISTA...         kontrollsumma för varje sidas CSS
 //! norr-facit sidcss SIDA LISTA...           visa CSS för en sida
 //! norr-facit tolka IN UT                    hur biblioteket delar upp varje adress
-//! norr-facit matning ADRESSER VARV LISTA... tid och minne
+//! norr-facit matning ADRESSER VARV LISTA... tid
+//! norr-facit bygg UT LISTA...               skriv en färdig motor till en fil
+//! norr-facit vila MOTOR ADRESSER            läs in den, pröva 2 000 adresser och vänta, så att minnet kan mätas
 mod corpus;
 mod measure;
 
@@ -177,6 +179,8 @@ fn main() -> ExitCode {
         (Some("sidcss"), 2..) => show_page(rest),
         (Some("tolka"), 2) => parsed(rest),
         (Some("matning"), 3..) => measure::run(&rest[0], rest[1].parse().unwrap(), &rest[2..]),
+        (Some("bygg"), 2..) => fs::write(&rest[0], engine(&rest[1..]).serialize()).unwrap(),
+        (Some("vila"), 2) => measure::rest(&rest[0], &rest[1]),
         _ => {
             eprintln!("användning: se början av src/main.rs");
             return ExitCode::from(2);

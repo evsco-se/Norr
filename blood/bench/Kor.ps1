@@ -3,7 +3,7 @@
 #   ... -Tester start,sidor -Varv 10 -Webblasare Chrome,Brave,Norr -Omgang fas2
 # Använder bara egna testprofiler i bench\arbete och avslutar bara processer som mätningen har startat.
 param(
-    [string[]]$Tester = @('fro', 'start', 'sidor', 'speedometer', 'minne'),
+    [string[]]$Tester = @('fro', 'start', 'sidor', 'speedometer', 'minne', 'motor'),
     [int]$Varv = 10,
     [string[]]$Webblasare = @('Chrome', 'Brave', 'Norr', 'Norr-Blood'),
     [string]$Omgang = (Get-Date -Format 'yyyyMMdd-HHmm'),
@@ -19,8 +19,8 @@ $norrMiljo = 'NORR_PROFILE={profil}\nWEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS={nat}
 $lista = @(
     @{ n = 'Chrome'; e = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"); a = $chromium; m = ''; f = '' }
     @{ n = 'Brave'; e = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"); a = $chromium; m = ''; f = "$arbete\fro\brave" }
-    @{ n = 'Norr'; e = @("$rot\target\release\norr.exe"); a = '"{url}"'; m = $norrMiljo; f = "$arbete\fro\norr" }
-    @{ n = 'Norr-Blood'; e = @("$arbete\norr-blood\norr-blood.exe"); a = '"{url}"'; m = $norrMiljo; f = "$arbete\fro\norr" }
+    @{ n = 'Norr'; e = @("$rot\target\release\norr.exe"); a = '"{url}"'; m = $norrMiljo; f = "$arbete\fro\norr-rust" }
+    @{ n = 'Norr-Blood'; e = @("$rot\blood\target\norr-blood\norr-blood.exe"); a = '"{url}"'; m = $norrMiljo; f = "$arbete\fro\norr-blood" }
 )
 $rader = @(); $versioner = [ordered]@{}
 foreach ($w in $lista) {
@@ -46,4 +46,6 @@ $exe = "$arbete\Matare.exe"; $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.
 if ($LASTEXITCODE) { throw 'Mätprogrammet gick inte att bygga.' }
 $extra = @(); if ($TillatLast) { $extra += '--tillat-last' }
 & $exe $har $ut ($Tester -join ',') $Varv ($Webblasare -join ',') @extra
-exit $LASTEXITCODE
+$kod = $LASTEXITCODE
+if (Test-Path "$ut\matningar.csv") { & "$har\Rapport.ps1" -Omgang $Omgang }
+exit $kod

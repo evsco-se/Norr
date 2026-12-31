@@ -76,6 +76,27 @@ sealed class Webblasare
 
 sealed class Minne { public double Privat, Dedikerat; public int Processer; }
 
+// Norrs inställningar ligger i en SQLite-databas i profilen, likadan i båda versionerna. Windows har SQLite inbyggt.
+static class Databas
+{
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)] static extern int sqlite3_open_v2(byte[] fil, out IntPtr db, int flaggor, IntPtr vfs);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)] static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr f, IntPtr a, IntPtr fel);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)] static extern int sqlite3_close(IntPtr db);
+
+    static byte[] Text(string s) { return Encoding.UTF8.GetBytes(s + "\0"); }
+
+    // Värdet är JSON, som i Norr.
+    public static void Satt(string profil, string nyckel, string varde)
+    {
+        IntPtr db;
+        string fil = Path.Combine(profil, "norr.sqlite3"), sql = "INSERT INTO preferences(key,value) VALUES('" + nyckel + "','" + varde.Replace("'", "''") + "') ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+        int svar = sqlite3_open_v2(Text(fil), out db, 2, IntPtr.Zero); // finns filen inte är det ett fel
+        if (svar == 0) svar = sqlite3_exec(db, Text(sql), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        sqlite3_close(db);
+        if (svar != 0) throw new Exception("SQLite " + svar + ": " + fil);
+    }
+}
+
 sealed class Instans
 {
     public IntPtr Jobb;
@@ -290,6 +311,7 @@ static class Program
                 Logg("Test: " + t);
                 if (t == "fro") Fro();
                 else if (t == "prov") Prov();
+                else if (t == "motor") Motor(varv);
                 else if (t == "start") Varv(varv, false, StartTest);
                 else if (t == "sidor") Varv(varv, true, SidTest);
                 else if (t == "speedometer") Varv(varv, false, Speedometer);
@@ -378,12 +400,7 @@ static class Program
             Directory.CreateDirectory(Path.Combine(p, "Default"));
             File.WriteAllText(Path.Combine(p, "Default", "Preferences"), "{\"profile\":{\"content_settings\":{\"exceptions\":{\"braveShields\":{\"http://" + Server.Vard + ":" + Server.Port + ",*\":{\"setting\":2}}}}}}");
         }
-        else if (w.Namn.StartsWith("Norr"))
-        {
-            string fil = Path.Combine(p, "settings.json");
-            string s = File.ReadAllText(fil).Trim();
-            File.WriteAllText(fil, s.Substring(0, s.Length - 1) + ",\"exceptions\":[\"" + Server.Vard + "\"]}");
-        }
+        else if (w.Namn.StartsWith("Norr")) Databas.Satt(p, "exceptions", "[\"" + Server.Vard + "\"]");
     }
 
     static void Kopiera(string fran, string till)
@@ -526,6 +543,75 @@ static class Program
         Rad("minne", varv, ordning, b.W, namn + "_processer", n[2], "st");
     }
 
+    // Filtermotorerna för sig, i var sitt litet program med samma listor och samma adresser.
+    static void Motor(int varv)
+    {
+        string m = Path.Combine(arbete, "motor"), adresser = Path.Combine(m, "adresser.txt"), suffix = Path.Combine(rot, "..", "norr", "data", "public_suffix_list.txt");
+        string rust = Path.Combine(rot, "..", "facit", "rust", "target", "release", "norr-facit.exe"), blood = Path.Combine(m, "facit-blood.exe");
+        if (!File.Exists(rust) || !File.Exists(blood)) throw new Exception("Bygg först norr-facit (cargo build --release i facit\\rust) och facit-blood.exe (se facit\\spara.py)");
+        string listor = "";
+        foreach (string l in new[] { "easylist", "easyprivacy", "swedish", "ublock-filters", "ublock-privacy", "ublock-unbreak" }) listor += " \"" + Path.Combine(arbete, "fro", "norr-listor", l + ".txt") + "\"";
+        string mr = Path.Combine(m, "motor-rust.dat"), mb = Path.Combine(m, "motor-blood.dat"), a = " \"" + adresser + "\" ";
+        if (!File.Exists(adresser)) Kor(rust, "adresser" + a + "120000" + listor);
+        Kor(rust, "bygg \"" + mr + "\"" + listor);
+        Kor(blood, "bygg \"" + suffix + "\" \"" + mb + "\"" + listor);
+        string sr = Path.Combine(m, "svar-rust.txt"), sb = Path.Combine(m, "svar-blood.txt");
+        Kor(rust, "svar" + a + "\"" + sr + "\"" + listor);
+        Kor(blood, "svar \"" + mb + "\"" + a + "\"" + sb + "\"");
+        string[] r = File.ReadAllLines(sr), b = File.ReadAllLines(sb);
+        int olika = Math.Abs(r.Length - b.Length);
+        for (int i = 0; i < Math.Min(r.Length, b.Length); i++) if (r[i] != b[i]) olika++;
+        Logg("  " + r.Length + " adresser, " + olika + " olika svar");
+        Webblasare wr = new Webblasare { Namn = "Norr" }, wb = new Webblasare { Namn = "Norr-Blood" };
+        Rad("motor", 1, 0, wb, "adresser", r.Length, "st");
+        Rad("motor", 1, 0, wb, "olika_svar", olika, "st");
+        Random slump = new Random(fro);
+        for (int v = 0; v <= varv; v++)
+        {
+            VantaPaLugn();
+            bool forst = slump.Next(2) == 0;
+            for (int i = 0; i < 2; i++)
+            {
+                bool arRust = (i == 0) == forst;
+                Webblasare w = arRust ? wr : wb;
+                List<double> tider = new List<double>();
+                foreach (string rad in Kor(arRust ? rust : blood, "matning" + a + "3 " + (arRust ? "" : "\"" + suffix + "\"") + listor))
+                {
+                    string[] f = rad.Split(';');
+                    if (f[0] == "adress_ns") tider.Add(double.Parse(f[1], C) / 1000);
+                    else if (f[0] == "inlasning_text_us") Rad("motor", v, i, w, "listor_fran_text", double.Parse(f[1], C) / 1000, "ms");
+                    else if (f[0] == "inlasning_fardig_us") Rad("motor", v, i, w, "fardigt_index", double.Parse(f[1], C) / 1000, "ms");
+                    else if (f[0] == "motor_byte") Rad("motor", v, i, w, "index_storlek", double.Parse(f[1], C) / 1048576, "MB");
+                }
+                Rad("motor", v, i, w, "forsta_genomgangen", tider[0], "µs per adress");
+                Rad("motor", v, i, w, "tid_per_adress", tider[tider.Count - 1], "µs per adress");
+                using (Process p = Process.Start(new ProcessStartInfo(arRust ? rust : blood, "vila \"" + (arRust ? mr : mb) + "\"" + a) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true }))
+                {
+                    string svar = p.StandardOutput.ReadLine();
+                    if (svar == null || !svar.StartsWith("redo")) throw new Exception("vila: " + svar);
+                    Thread.Sleep(300);
+                    p.Refresh();
+                    Rad("motor", v, i, w, "privat_minne", p.PrivateMemorySize64 / 1048576.0, "MB");
+                    Rad("motor", v, i, w, "arbetsmangd", p.WorkingSet64 / 1048576.0, "MB");
+                    p.StandardInput.Close();
+                    p.WaitForExit();
+                }
+            }
+        }
+    }
+
+    static List<string> Kor(string exe, string arg)
+    {
+        using (Process p = Process.Start(new ProcessStartInfo(exe, arg) { UseShellExecute = false, RedirectStandardOutput = true }))
+        {
+            List<string> ut = new List<string>();
+            for (string rad; (rad = p.StandardOutput.ReadLine()) != null; ) ut.Add(rad);
+            p.WaitForExit();
+            if (p.ExitCode != 0) throw new Exception(Path.GetFileName(exe) + " gav kod " + p.ExitCode + ": " + string.Join(" ", ut.ToArray()));
+            return ut;
+        }
+    }
+
     // Alla webbläsare är öppna samtidigt i varsin ruta, så att de delar på fem minuters vila.
     static void MinnesTest(int varv)
     {
@@ -582,6 +668,7 @@ static class Program
             if (w.Fro == "" || w.Namn == "Chrome") continue;
             string klar = Path.Combine(w.Fro, "klar.txt");
             if (File.Exists(klar)) { Logg(w.Namn + ": listor finns redan"); continue; }
+            if (w.Namn.StartsWith("Norr")) { NorrFro(w); File.WriteAllText(klar, DateTime.Now.ToString("s", C)); continue; }
             string p = Path.Combine(arbete, "profiler", w.Namn + "-fro-" + NyttId());
             Directory.CreateDirectory(p);
             string id = NyttId();
@@ -612,19 +699,48 @@ static class Program
                 Directory.CreateDirectory(Path.GetDirectoryName(till));
                 File.Copy(f, till, true);
             }
-            if (w.Namn.StartsWith("Norr")) File.WriteAllText(Path.Combine(w.Fro, "settings.json"), "{\"filter_updates\":false}");
             File.WriteAllText(klar, DateTime.Now.ToString("s", C));
             TaBort(p);
         }
     }
 
+    // Båda Norr-versionerna får samma sex listor, som Norr i Rust hämtade första gången. Var och en gör
+    // sitt eget index av dem. Profilen har dessutom en databas där hämtning av nya listor är avstängd.
+    // Allt annat, som webbmotorns filer, saknas och görs vid första starten.
+    static void NorrFro(Webblasare w)
+    {
+        string listor = Path.Combine(arbete, "fro", "norr-listor"), filter = Path.Combine(w.Fro, "filters");
+        if (!Directory.Exists(listor)) throw new Exception("Filterlistorna saknas i " + listor + ". Starta Norr i Rust en gång med en tom profil (NORR_PROFILE) och kopiera dess mapp filters dit.");
+        Directory.CreateDirectory(filter);
+        if (w.Namn == "Norr") Kopiera(listor, filter);
+        else
+        {
+            using (Process p = Process.Start(new ProcessStartInfo(w.Exe, "--build-filters \"" + listor + "\" \"" + Path.Combine(filter, "filter-1.dat") + "\"") { UseShellExecute = false }))
+            {
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new Exception("Filterlistorna gick inte att bygga");
+            }
+            long nu = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+            File.WriteAllText(Path.Combine(filter, "status.json"), "{\"updated\":" + nu.ToString(C) + ",\"names\":[],\"ids\":[\"easylist\",\"easyprivacy\",\"ublock-filters\",\"ublock-privacy\",\"ublock-unbreak\",\"swedish\"],\"error\":null,\"file\":\"filter-1.dat\"}");
+        }
+        string profil = Path.Combine(arbete, "profiler", w.Namn + "-fro-" + NyttId()), id = NyttId();
+        Kopiera(w.Fro, Directory.CreateDirectory(profil).FullName);
+        server.NyKorning(id, new string[0]);
+        Instans b = new Instans(w, profil, X, Y, B, H);
+        try
+        {
+            b.Oppna(Sida("start", id), false);
+            if (server.Vanta(id, "laddad", 1, 30000) == null) throw new Exception(w.Namn + " startade inte");
+        }
+        finally { b.Stang(); }
+        File.Copy(Path.Combine(profil, "norr.sqlite3"), Path.Combine(w.Fro, "norr.sqlite3"), true);
+        Databas.Satt(w.Fro, "filter_updates", "false");
+        TaBort(profil);
+        Logg(w.Namn + ": testprofilen är klar");
+    }
+
     static IEnumerable<string> Listor(Webblasare w, string p)
     {
-        if (w.Namn.StartsWith("Norr"))
-        {
-            string d = Path.Combine(p, "filters");
-            return Directory.Exists(d) ? Directory.GetFiles(d) : new string[0];
-        }
         List<string> ut = new List<string>();
         foreach (string d in Directory.GetDirectories(p))
         {
