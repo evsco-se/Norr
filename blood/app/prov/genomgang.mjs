@@ -1200,14 +1200,30 @@ $p = [Security.Cryptography.ProtectedData]::Protect($u.GetBytes('{"domains":["12
 
 test('en ny eller skadad domänlista märks utan omstart', async () => {
     await firstWindow('domanbyte');
+    const completion = async expected => {
+        await does('tangent', '4C', 1);
+        await does('skriv', '127.');
+        await until('förslagsmenyn', async () => await does('meny') === 'öppen');
+        same('det som adressfältet fyller i', await does('falt'), expected);
+        await does('falttangent', '1B', 0);
+        await until('stängd förslagsmeny', async () => await does('meny') === 'stängd');
+        // End tar bort markeringen. Nästa Ctrl+L måste markera hela adressen även med fokus kvar.
+        await does('falttangent', '23', 0);
+    };
+    vaultStep = 'historiken får föreslå den besökta värden';
+    await completion(new URL(SITE).host);
     vaultStep = 'ändra filen medan programmet körs';
     const file = join(profile, 'private-domains.dpapi');
     writeFileSync(file, Buffer.from([0x4e,0x6f,0x72,0x72]));
+    vaultStep = 'en oläsbar lista ska dölja historiken redan medan man skriver';
+    await completion('127.');
+    vaultStep = 'en oläsbar lista ska öppna sidan privat';
     await go(SITE + '/hemlig.html'); await title('Inkognito');
     await vaultReady('hemlig.html', "document.title === 'Hemlig sida'");
     await does('tangent', '57', 1);
     vaultStep = 'normal surfning när testfelet är åtgärdat';
     rmSync(file);
+    await completion(new URL(SITE).host);
     await go(SITE + '/tva.html'); await title('Sida två');
     await quit();
 });

@@ -415,6 +415,8 @@ fn App.set_address(mut a: App, text: str) needs { Win } {
 
 fn App.focus_address(mut a: App) needs { Win } {
     Win.field_focus()
+    // Ctrl+L can run while the field already has focus, for example after Esc.
+    Win.field_select(0, -1)
     a.redraw()
 }
 
