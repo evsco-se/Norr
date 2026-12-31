@@ -190,6 +190,7 @@ fn App.close_window(mut a: App) needs { Desk } {
     if a.closing { return }
     a.hide_menu()
     a.hide_panel()
+    a.stop_install()
     if a.tabs.any({ t => !t.private }) { a.remember_window() }
     a.save_session()
     a.save()

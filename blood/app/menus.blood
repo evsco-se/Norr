@@ -17,6 +17,7 @@ fn App.main_menu(mut a: App) needs { Desk } {
     rows.push(row(0xe896, w.tr("Hämtade filer"), w.tr("Ctrl+J"), .Do(.Downloads)))
     rows.push(row(0xe8d7, w.tr("Lösenord"), w.tr("Ctrl+Skift+P"), .Do(.Vault)))
     rows.push(row(0xe943, w.tr("Webbskript"), w.tr("Ctrl+Skift+K"), .Do(.Scripts)))
+    if a.settings.browser_ai { rows.push(row(0xe8bd, w.tr("AI-assistent"), w.tr("Ctrl+Skift+A"), .Do(.Assistant))) }
     rows.push(.Line)
     rows.push(.Zoom(a.zoom_percent()))
     rows.push(.Line)

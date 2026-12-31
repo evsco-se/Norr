@@ -4,6 +4,7 @@ namespace app
 
 struct Panel {
     logins: VaultList = VaultList {}
+    editor: Editor = Editor {}
     fill: Option<Fill> = .None
     /// Its number in the engine. 0 when there is no panel.
     page: u32 = 0
@@ -21,8 +22,8 @@ struct Panel {
 const BAD: str = "Ogiltig åtgärd."
 const NOT_READY: str = "Vänta tills webbplatsen har laddats."
 priv const NO_PANEL: str = "Det gick inte att öppna menyn. Försök igen."
-priv const TOO_LARGE: str = "Meddelandet från panelen är för stort."
-priv const MAX_TEXT: u64 = 1 << 20
+const TOO_LARGE: str = "Meddelandet från panelen är för stort."
+const MAX_TEXT: u64 = 1 << 20
 
 /// The button that the panel belongs to.
 fn Panel.button(p: Panel) -> Act {
@@ -33,6 +34,7 @@ fn Panel.button(p: Panel) -> Act {
         "star" => .Star
         "scripts" => .Scripts
         "vault" => .Vault
+        "assistant" => .Assistant
         _ => .None
     }
 }
@@ -43,7 +45,7 @@ fn App.show_panel(mut a: App, what: str) needs { Desk } {
     a.hide_panel()
     if was_open || !a.ready { return }
     let page = a.new_id()
-    a.panel = Panel { page, what: what.clone() }
+    a.panel = Panel { page, what: what.clone(), editor: Editor { private: a.tabs[a.active].private } }
     if Web.open(page, 2) < 0 {
         a.hide_panel()
         a.notice(NO_PANEL)
@@ -53,6 +55,8 @@ fn App.show_panel(mut a: App, what: str) needs { Desk } {
 fn App.hide_panel(mut a: App) needs { Desk } {
     a.lock_vault()
     if a.panel.page == 0 { return }
+    a.cancel_capture()
+    a.cancel_ai()
     a.end_code(true)
     a.cancel_job()
     let (page, docked) = (a.panel.page, a.panel.docked)
@@ -80,7 +84,7 @@ fn App.panel_event(mut a: App, e: Event) needs { Desk } {
         }
         MESSAGE => {
             if e.b != 0 || e.more_words() != "about:blank" || !live_source(a.panel.page, "about:blank") { return }
-            if e.a == 2 || e.text > MAX_TEXT { return a.say_error(a.panel.page, TOO_LARGE) }
+            if e.a == 2 || e.text > 5 << 20 { return a.say_error(a.panel.page, TOO_LARGE) }
             a.receive_own(a.panel.page, 0, e)
         }
         _ => {}
@@ -125,6 +129,9 @@ fn App.panel_leaves_page(mut a: App) needs { Desk } {
         if a.panel.what != "shield" { a.post(.HidePanel) }
         return
     }
+    a.cancel_capture()
+    a.cancel_ai()
+    if a.panel.editor.private != a.tabs[a.active].private { a.panel.editor = Editor { private: a.tabs[a.active].private } }
     a.end_code(false)
     a.stop_job("Sidan ändrades.")
     a.tell_panel(std.json.encode<PageChanged>(PageChanged { private: a.tabs[a.active].private }))
@@ -192,7 +199,7 @@ fn App.say_state(a: App, to: u32, screen: str) needs { Desk } {
     let own = t.is_home() || t.is_own() || t.source.is_shown()
     let _ = Web.post(to, std.json.encode<StateNews>(StateNews {
         screen: screen.clone(), url: if own { "" } else { t.url.clone() }, source: t.source.is_shown(), pip: t.is_floating()
-        secure: t.login_site()
+        secure: t.login_site(), browserAi: a.settings.browser_ai
         origin: norr.script.origin(t.actual_url() ?? ""), title: t.title.clone()
         tabs: [TabView { title: v.title.clone(), url: v.url.clone(), icon: a.icons.text_of_tab(v.id), private: v.private, audio: v.audio, sleeping: v.asleep } for v in a.tabs]
         active: a.active, bookmarks: a.bookmarks.items.clone(), blocked: t.blocked, total: a.settings.blocked
@@ -280,6 +287,10 @@ fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor, envelope: [u8]) ne
             if to != a.panel.page { fail norr.user.Refused { text: BAD } }
             a.script_command(cmd, m)?
         }
+        "aiPage" | "aiLoad" | "aiSave" | "aiKey" | "aiLocal" | "aiAsk" | "aiCancel" => {
+            if to != a.panel.page { fail norr.user.Refused { text: BAD } }
+            a.ai_command(m, cmd, envelope)
+        }
         "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultFill" | "vaultReveal" | "vaultCancel" => {
             a.vault_command(to, cmd, m, envelope)?
         }
@@ -289,6 +300,7 @@ fn App.panel_command(mut a: App, to: u32, m: std.json.Cursor, envelope: [u8]) ne
 
 priv fn App.panel_action(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
     let what: Act = match text_in(m, "action")? {
+        "assistant" if a.settings.browser_ai => .Assistant
         "new" => .Add
         "private" => .AddPrivate
         "restore" => .Restore

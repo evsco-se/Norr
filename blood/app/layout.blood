@@ -46,6 +46,7 @@ enum Act {
     PictureInPicture
     Menu
     Vault
+    Assistant
     Scripts
     Next
     Previous

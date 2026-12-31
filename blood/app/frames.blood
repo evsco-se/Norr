@@ -7,6 +7,7 @@ struct Parked {
     private_exceptions: Vec<str> = []
     panel: Panel = Panel {}
     vault: VaultAccess = VaultAccess {}
+    install: Option<Install> = .None
     scripts: Scripts = Scripts {}
     tabs: Vec<Tab> = []
     active: u64 = 0
@@ -34,6 +35,7 @@ fn App.switch_to(mut a: App, id: u32) -> bool needs { Win } {
     if !Win.use_frame(id) { return false }
     std.mem.swap(mut a.frame, mut a.others[i].frame)
     std.mem.swap(mut a.private_exceptions, mut a.others[i].private_exceptions)
+    std.mem.swap(mut a.install, mut a.others[i].install)
     std.mem.swap(mut a.vault, mut a.others[i].vault)
     std.mem.swap(mut a.panel, mut a.others[i].panel)
     std.mem.swap(mut a.scripts, mut a.others[i].scripts)
@@ -91,6 +93,7 @@ fn App.empty_frame(mut a: App, x: i32, y: i32, w: i32, h: i32) -> bool needs { D
 fn App.discard_empty(mut a: App) needs { Desk } {
     if !a.tabs.is_empty() || a.others.is_empty() { return }
     a.lock_vault()
+    a.disable_ai()
     a.cancel_pickers()
     for task in a.tasks {
         if task is .Adopt { window, .. } { let _ = Web.adopt(window, 0) }

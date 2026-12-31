@@ -145,8 +145,8 @@ static bool global_event(uint32_t kind) {
 static int64_t dispatch(Event event, std::string &&text, std::string &&more, int64_t otherwise, std::unique_ptr<PrivateText> message) {
     if (over || frames.empty()) return otherwise;
     if (!global_event(event.kind)) {
-        // The worker has already named the window that owned the Hello prompt.
-        if (event.kind != ON_HELLO) event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
+        // Worker completions identify their original window.
+        if (event.kind != ON_HELLO && event.kind != ON_HTTP) event.frame = page_event(event) ? owner_of_view(event.view) : frame_id();
         if (!event.frame || !frame_for(event.frame)) return otherwise;
     }
     event.text = message ? message->bytes.size() : text.size();
@@ -1096,6 +1096,7 @@ extern "C" bool nw_hand_over(uint64_t profile, const uint8_t *text, size_t len) 
 }
 
 void end_windows() {
+    nw_http_cancel(0);
     nw_hello_cancel(0);
     current.message.reset();
     queue.clear();

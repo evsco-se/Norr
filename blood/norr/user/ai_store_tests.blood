@@ -1,0 +1,75 @@
+/// Mirrors scripts/store.rs. Test secrets are synthetic and sealed separately from the chat.
+namespace norr.user
+
+test "AI history and independent key edits survive conflicts and stay encrypted" {
+    provide { std.sys.Host, Turned } {
+        let temp = std.test.TempDir.with_prefix("norr-ai")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let first = ai_load(dir)?
+        let second = ai_load(dir)?
+        assert first.revision == 0 && first.keys.is_empty()
+        let connection = "custom|https://example.test/v1/chat/completions"
+        let secret = "synthetic-test-secret-123"
+        let cipher = Seal.seal(secret)?
+        let changed = ai_save_key(dir, connection, cipher)?
+        assert changed.revision == 0 && changed.keys.len() == 1
+        let workspace = std.json.Value.parse(r#"{"chats":[{"text":"Förklara den här funktionen"}],"providers":[{"model":"demo-model"}]}"#)?
+        let rev = ai_save_chat(dir, first.revision, workspace)?
+        assert rev == 1
+        assert ai_save_chat(dir, second.revision, workspace)? == rev
+        assert (try ai_save_chat(dir, second.revision, std.json.Value.parse("{}")?)) is .Err(_)
+        let data = std.sys.Fs.read(std.path.join(dir, "ai.dpapi"))?
+        for text in [connection.clone(), secret, "Förklara den här funktionen", "demo-model"] {
+            assert std.bytes.find(data, 0, data.len(), text) == data.len()
+        }
+        let stored = ai_load(dir)?
+        assert stored.revision == rev && stored.workspace == workspace
+        assert stored.keys[0].sealed == cipher
+        let cleared = ai_save_key(dir, connection, [])?
+        assert cleared.keys.is_empty() && cleared.workspace == workspace
+    }
+}
+
+test "AI updates do not overwrite a damaged, unavailable, oversized or locked store" {
+    provide { std.sys.Host, Turned } {
+        let temp = std.test.TempDir.with_prefix("norr-chat")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let path = std.path.join(dir, "ai.dpapi")
+        let empty = std.json.Value.parse("{}")?
+        assert (try ai_save_chat(dir, 0, .Null)) is .Err(_)
+        std.sys.Fs.with_lock(std.path.join(dir, "ai.lock"), .ExclusiveNonBlocking) {
+            assert (try ai_save_chat(dir, 0, empty)) is .Err(_)
+        }?
+        let key = Seal.seal("demo")?
+        for n in 0..24 { let _ = ai_save_key(dir, "test$n", key)? }
+        assert (try ai_save_key(dir, "test24", key)) is .Err(_)
+        for broken in [Seal.seal(r#"{"workspace":{},"keys":[],"future":1}"#)?, std.slice.to_vec(b"broken"), [], Vec.filled(4_259_841, 0)] {
+            std.sys.Fs.write(path, broken)?
+            assert (try ai_load(dir)) is .Err(_)
+            assert (try ai_save_key(dir, "test", key)) is .Err(_)
+            assert (try ai_save_chat(dir, 0, empty)) is .Err(_)
+            assert std.sys.Fs.read(path)? == broken
+        }
+    }
+}
+
+test "AI state decoder rejects unrecognized, duplicated and malformed entries" {
+    let source: [u8] = r#"{"workspace":{"chats":[]},"keys":[{"connection":"a","sealed":[128]}],"revision":1}"#
+    assert decode_ai(source) is .Some(_)
+    for i in 0..source.len() {
+        let _ = decode_ai(source[..i])
+        for n in 0..32 {
+            let bytes = std.slice.to_vec(source)
+            bytes[i] = ((i + n * 37) & 255).to_u8()
+            let _ = decode_ai(bytes)
+        }
+    }
+    for bad in [
+        r#"{"workspace":null,"keys":[]}"#,
+        r#"{"workspace":{},"keys":[{"connection":"a","sealed":[]}]}"#,
+        r#"{"workspace":{},"keys":[{"connection":"a","sealed":[0]},{"connection":"a","sealed":[1]}]}"#,
+        r#"{"workspace":{},"keys":[{"connection":"a","sealed":[256]}]}"#,
+    ] { assert decode_ai(bad) is .None }
+}

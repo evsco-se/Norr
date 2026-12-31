@@ -6,13 +6,14 @@
 #   powershell -ExecutionPolicy Bypass -File blood\app\prov\Genomgang.ps1
 #
 # Bygg först med blood\bygg.ps1. Kräver Node 22 eller senare. Bilderna hamnar i arbetsmappen.
-#   -Del 2     bara en av delarna 1-4, 6, 7 och 8. Del 5 kräver särskilt bygge.
+#   -Del 2     bara en av delarna 1-4, 6, 7, 8 och 10. Del 5 kräver särskilt bygge.
+# Del 10 startar egna låtsasservrar på 127.0.0.1. Inga modellfiler behövs eller hämtas.
 # Del 7 kräver att datorn är upplåst och att fönstren inte skyms av andra program.
 #   -Del 9 -WindowsHello    enbart det manuella provet med två verifieringar.
 param(
     [string]$Program = (Join-Path $PSScriptRoot '..\..\target\norr-blood\norr-blood.exe'),
     [string]$Arbete = (Join-Path $PSScriptRoot '..\..\target\genomgang'),
-    [int[]]$Del = @(1, 2, 3, 4, 6, 7, 8),
+    [int[]]$Del = @(1, 2, 3, 4, 6, 7, 8, 10),
     [switch]$WindowsHello
 )
 $ErrorActionPreference = 'Stop'

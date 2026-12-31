@@ -48,6 +48,18 @@ static const uint8_t file13[] = {
 static const uint8_t file14[] = {
 #embed "../../../assets/scripts.js"
 };
+static const uint8_t assistant_page[] = {
+#embed "../../../assets/assistant-page.js"
+};
+static const uint8_t instruction_common[] = {
+#embed "../../../skills/norr-webbskript/SKILL.md"
+};
+static const uint8_t instruction_steps[] = {
+#embed "../../../skills/norr-webbskript/references/steg.md"
+};
+static const uint8_t instruction_code[] = {
+#embed "../../../skills/norr-webbskript/references/javascript.md"
+};
 static const uint8_t fill_js[] = {
 #embed "../../../assets/fill.js"
 };
@@ -186,6 +198,10 @@ static const struct {
     {"errors-i18n.json", file12, sizeof file12},
     {"panel.html", file13, sizeof file13},
     {"scripts.js", file14, sizeof file14},
+    {"assistant-page.js", assistant_page, sizeof assistant_page},
+    {"SKILL.md", instruction_common, sizeof instruction_common},
+    {"steg.md", instruction_steps, sizeof instruction_steps},
+    {"javascript.md", instruction_code, sizeof instruction_code},
     {"fill.js", fill_js, sizeof fill_js},
     {"vault.js", file15, sizeof file15},
     {"code.js", file16, sizeof file16},

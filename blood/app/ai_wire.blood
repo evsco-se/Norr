@@ -1,0 +1,403 @@
+/// AI requests and replies. The browser chooses the provider and validates the address before
+/// handing separate host, port and path values to WinHTTP. Never echo remote error text.
+namespace app
+
+priv const AI_BAD_URL: str = "Ange en fullständig HTTPS-adress utan inloggning, frågesträng eller fragment. HTTP fungerar bara lokalt."
+priv const AI_WRONG_PROVIDER: str = "Adressen stämmer inte med den valda AI-tjänsten."
+priv const AI_LOCAL_PATH: str = "/v1/chat/completions"
+priv const AI_BAD_REPLY: str = "AI-tjänsten gav inget giltigt textsvar. Kontrollera modellen och adressen."
+priv const AI_NO_LIST: str = "AI-tjänsten gav ingen modellista. Ange modellnamnet manuellt."
+priv const AI_BAD_STATUS: str = "Ogiltig status från modelltjänsten. Kontrollera dina installerade modeller."
+priv const AI_INSTALL_FAILED: str = "Hämtningen misslyckades. Kontrollera modellnamn, internetanslutning och ledigt diskutrymme."
+priv const AI_TEXT_BYTES: u64 = 65_536
+priv const AI_MAX_REPLY: u64 = 1_048_576
+
+struct AiEndpoint {
+    host: str
+    port: u32
+    secure: bool
+    path: str
+}
+
+/// Check the literal host too. A normalized URL alone cannot tell 127.1, an integer, or an
+/// escaped host from 127.0.0.1. Never leave resolution of localhost to DNS or a proxy.
+priv fn ai_loopback(host: str, authority: [u8]) -> str fails { norr.user.Refused } {
+    let n = host.len()
+    let literal = authority.len() >= n && norr.text.is_word(authority[..n], host) &&
+        (authority.len() == n || authority[n] == ':')
+    if !literal { fail norr.user.Refused { text: AI_BAD_URL } }
+    if host == "localhost" { return "127.0.0.1" }
+    if host == "[::1]" { return host.clone() }
+    // A numeric IPv4 host has already been checked and put into dotted decimal form by web_url.
+    if host.starts_with("127.") && host.split(".").len() == 4 {
+        let raw: [u8] = host
+        for c in raw {
+            if c != '.' && !std.text.is_ascii_digit(c) { fail norr.user.Refused { text: AI_BAD_URL } }
+        }
+        return host.clone()
+    }
+    fail norr.user.Refused { text: AI_BAD_URL }
+}
+
+fn ai_endpoint(provider: str, endpoint: str) -> AiEndpoint fails { norr.user.Refused } {
+    let s: [u8] = endpoint
+    if s.len() > 2048 || norr.text.has_space(s) || norr.text.has_control(s) || norr.text.find_any(s, b"\\?#") < s.len() {
+        fail norr.user.Refused { text: AI_BAD_URL }
+    }
+    let colon = s.find(0, s.len(), b"://")
+    if colon == s.len() { fail norr.user.Refused { text: AI_BAD_URL } }
+    let rest = s[colon + 3..]
+    let authority = rest[..rest.find_byte(0, rest.len(), '/')]
+    if authority.is_empty() || authority.find_byte(0, authority.len(), '@') < authority.len() {
+        fail norr.user.Refused { text: AI_BAD_URL }
+    }
+    let .Some(url) = norr.user.web_url(endpoint) else { fail norr.user.Refused { text: AI_BAD_URL } }
+    let secure = url.scheme == "https"
+    let port: u32 = if url.port is .Some(p) { p.to_u32() } else if secure { 443 } else { 80 }
+    if !norr.text.is_word(s[..colon], url.scheme) || port == 0 || url.path.starts_with("//") {
+        fail norr.user.Refused { text: AI_BAD_URL }
+    }
+    let host = match provider {
+        "openai" if endpoint == "https://api.openai.com/v1/chat/completions" => url.host.clone()
+        "openrouter" if endpoint == "https://openrouter.ai/api/v1/chat/completions" => url.host.clone()
+        "gemini" if endpoint == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" => url.host.clone()
+        "anthropic" if endpoint == "https://api.anthropic.com/v1/messages" => url.host.clone()
+        "custom" if secure => url.host.clone()
+        "ollama" | "lmstudio" => ai_loopback(url.host, authority)?
+        _ => fail norr.user.Refused { text: AI_WRONG_PROVIDER }
+    }
+    AiEndpoint { host, port, secure, path: url.path }
+}
+
+/// Installing or inspecting local models is restricted to one exact connection. In particular
+/// /a/../v1/... and /%2e/v1/... may normalize to the right path, but must be rejected.
+priv fn ai_local_endpoint(provider: str, endpoint: str) -> AiEndpoint fails { norr.user.Refused } {
+    if provider != "ollama" && provider != "lmstudio" {
+        fail norr.user.Refused { text: "Välj Ollama eller LM Studio för att installera modeller." }
+    }
+    let url = ai_endpoint(provider, endpoint)?
+    let s: [u8] = endpoint
+    let rest = s[s.find(0, s.len(), b"://") + 3..]
+    if url.path != AI_LOCAL_PATH || !rest[rest.find_byte(0, rest.len(), '/')..].eq(AI_LOCAL_PATH) {
+        fail norr.user.Refused { text: "Ange en lokal server med sökvägen /v1/chat/completions." }
+    }
+    url
+}
+
+fn ai_models_endpoint(provider: str, endpoint: str, local: bool) -> AiEndpoint fails { norr.user.Refused } {
+    if local {
+        let url = ai_local_endpoint(provider, endpoint)?
+        url.path = if provider == "ollama" { "/api/tags" } else { "/v1/models" }
+        return url
+    }
+    let url = ai_endpoint(provider, endpoint)?
+    let suffix = if provider == "anthropic" { "/messages" } else { "/chat/completions" }
+    if !url.path.ends_with(suffix) {
+        fail norr.user.Refused { text: "Modellistan kräver en adress som slutar med /chat/completions." }
+    }
+    let base = url.path[..url.path.len() - suffix.len()].clone()
+    url.path = "$base/models"
+    url
+}
+
+fn ai_valid_key(key: [u8]) -> bool {
+    if key.len() > 4096 { return false }
+    for c in key {
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+/// Reserve once. Do not materialize the key as a string or leave an old copy behind when growing.
+/// The caller wipes the entire returned buffer when WinHTTP has taken the request.
+fn ai_headers(provider: str, key: [u8]) -> Vec<u8> fails { norr.user.Refused } {
+    if !ai_valid_key(key) {
+        fail norr.user.Refused { text: "API-nyckeln får innehålla högst 4 096 synliga ASCII-tecken utan blanksteg." }
+    }
+    if key.is_empty() && (provider == "openai" || provider == "openrouter" || provider == "gemini" || provider == "anthropic") {
+        fail norr.user.Refused { text: "Lägg till en API-nyckel under Anslutningar." }
+    }
+    let out: Vec<u8> = Vec.with_capacity(key.len() + 160)
+    for c in b"Content-Type: application/json\r\nAccept: application/json\r\n" { out.push(c) }
+    if provider == "anthropic" {
+        for c in b"anthropic-version: 2023-06-01\r\n" { out.push(c) }
+    }
+    if !key.is_empty() {
+        let name: [u8] = if provider == "anthropic" { "x-api-key: " } else { "Authorization: Bearer " }
+        for c in name { out.push(c) }
+        for c in key { out.push(c) }
+        out.push('\r')
+        out.push('\n')
+    }
+    out
+}
+
+fn ai_http(status: u32) fails { norr.user.Refused } {
+    if status >= 200 && status <= 299 { return }
+    if status >= 300 && status <= 399 {
+        fail norr.user.Refused { text: "AI-tjänsten svarade med HTTP $status. Omdirigeringar tillåts inte." }
+    }
+    fail norr.user.Refused { text: "AI-tjänsten svarade med HTTP $status." }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct AiMessage {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+priv struct AiPayload {
+    model: str
+    messages: Vec<AiMessage>
+    stream: bool = false
+    @std.Json(omit_empty)
+    system: str = ""
+    @std.Json(omit_empty)
+    max_tokens: Option<u32> = .None
+}
+
+priv fn ai_model(name: str) -> bool { name.len() <= 256 && !norr.text.trim(name).is_empty() && !norr.text.has_control(name) }
+
+priv fn ai_zero(text: [u8]) -> bool { text.find_byte(0, text.len(), 0) < text.len() }
+
+fn ai_payload(provider: str, model: str, system: str, messages: [AiMessage]) -> str fails { norr.user.Refused } {
+    if !ai_model(model) { fail norr.user.Refused { text: "Ange en modell på högst 256 byte." } }
+    if system.len() > 8192 || ai_zero(system) { fail norr.user.Refused { text: "Systeminstruktionen får vara högst 8 KiB." } }
+    if messages.is_empty() || messages.len() > 60 { fail norr.user.Refused { text: "Välj mellan 1 och 60 meddelanden." } }
+    let total = system.len()
+    for message in messages {
+        if message.role != "user" && message.role != "assistant" { fail norr.user.Refused { text: "Okänd roll i chatten." } }
+        let text = message.content
+        if text.len() > AI_TEXT_BYTES || ai_zero(text) || norr.text.trim(text).is_empty() {
+            fail norr.user.Refused { text: "Varje meddelande måste innehålla text och får vara högst 64 KiB." }
+        }
+        total += text.len()
+    }
+    if total > 131_072 { fail norr.user.Refused { text: "Chatten är större än 128 KiB. Börja en ny chatt." } }
+    let body = AiPayload { model: model.clone(), messages: [] }
+    if provider == "anthropic" {
+        body.max_tokens = .Some(4096)
+        body.system = system.clone()
+    } else if !system.is_empty() {
+        body.messages.push(AiMessage { role: "system", content: system.clone() })
+    }
+    for m in messages { body.messages.push(m.clone()) }
+    std.json.encode(body)
+}
+
+priv fn ai_doc(bytes: [u8], error: str) -> std.json.Doc fails { norr.user.Refused } {
+    if bytes.len() > AI_MAX_REPLY { fail norr.user.Refused { text: "AI-svaret är större än 1 MiB." } }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(bytes, .{ surrogates: .Reject }) else {
+        fail norr.user.Refused { text: error.clone() }
+    }
+    doc
+}
+
+priv fn ai_field(node: std.json.DocNode, key: str) -> Option<str> { node.get(key)?.as_str() }
+
+priv fn ai_first_text(node: std.json.DocNode) -> Option<str> {
+    node.get("choices")?.at(0)?.get("message")?.get("content")?.as_str()
+}
+
+fn ai_answer(provider: str, bytes: [u8]) -> str fails { norr.user.Refused } {
+    let doc = ai_doc(bytes, AI_BAD_REPLY)?
+    let text = ""
+    if provider == "anthropic" {
+        let .Some(items) = doc.root().get("content") else { fail norr.user.Refused { text: AI_BAD_REPLY } }
+        let blocks: Vec<str> = []
+        let parts = items.elems()
+        while parts.next(items) is .Some(item) {
+            if ai_field(item, "type") == .Some("text") && ai_field(item, "text") is .Some(line) { blocks.push(line) }
+        }
+        text = std.text.join(blocks, "\n")
+    } else {
+        let .Some(answer) = ai_first_text(doc.root()) else { fail norr.user.Refused { text: AI_BAD_REPLY } }
+        text = answer
+    }
+    if norr.text.trim(text).is_empty() { fail norr.user.Refused { text: AI_BAD_REPLY } }
+    if text.len() > AI_TEXT_BYTES { fail norr.user.Refused { text: "AI-texten är längre än 64 KiB." } }
+    text
+}
+
+/// Local installation accepts catalog identifiers only. Local inventory still allows arbitrary
+/// display names from the runtime, except embeddings and cloud aliases.
+priv fn ai_component(part: [u8]) -> bool {
+    if part.is_empty() || !std.text.is_ascii_alnum(part[0]) || part.find(0, part.len(), b"..") < part.len() { return false }
+    for c in part {
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn ai_cloud(id: [u8]) -> bool {
+    let from: u64 = 0
+    while from < id.len() {
+        let end = id.find_byte(from, id.len(), ':')
+        let part = id[from..end]
+        if norr.text.is_word(part, b"cloud") || (part.len() >= 6 && norr.text.is_word(part[part.len() - 6..], b"-cloud")) { return true }
+        from = end + 1
+    }
+    false
+}
+
+fn ai_local_model(provider: str, model: str) -> bool {
+    let id: [u8] = model
+    if id.is_empty() || id.len() > 128 { return false }
+    if provider == "ollama" {
+        let at = id.find_byte(0, id.len(), ':')
+        return ai_component(id[..at]) && (at == id.len() || ai_component(id[at + 1..])) && !ai_cloud(id)
+    }
+    if provider != "lmstudio" { return false }
+    let slash = id.find_byte(0, id.len(), '/')
+    slash < id.len() && id.find_byte(0, slash, '.') == slash && ai_component(id[..slash]) && ai_component(id[slash + 1..])
+}
+
+priv fn ai_installed_name(item: std.json.DocNode, ollama: bool) -> Option<str> {
+    let kind = ai_field(item, "type") ?? ""
+    if kind == "embedding" || kind == "embeddings" { return .None }
+    if !ollama { return ai_field(item, "id") }
+    for key in ["remote_host", "remote_model"] {
+        if ai_field(item, key) is .Some(remote) && !remote.is_empty() { return .None }
+    }
+    let name = ai_field(item, "name")
+    let model = ai_field(item, "model")
+    if name is .Some(n) && ai_cloud(n) { return .None }
+    if model is .Some(m) && ai_cloud(m) { return .None }
+    if name is .Some(_) { name } else { model }
+}
+
+fn ai_models(provider: str, bytes: [u8], local: bool) -> Vec<str> needs { std.sys.Random } fails { norr.user.Refused } {
+    let error = if local { "Tjänsten gav ingen giltig lista över installerade modeller." } else { AI_NO_LIST }
+    let doc = ai_doc(bytes, error)?
+    let ollama = local && provider == "ollama"
+    let .Some(items) = doc.root().get(if ollama { "models" } else { "data" }) else { fail norr.user.Refused { text: error } }
+    if !items.is_array() { fail norr.user.Refused { text: error } }
+    let .Ok(key) = try std.crypto.SipKey.random() else { fail norr.user.Refused { text: error } }
+    let seen: std.SecureMap<str, ()> = std.SecureMap.with_key(key)
+    let names: Vec<str> = []
+    let rows = items.elems()
+    while rows.next(items) is .Some(row) {
+        let name = if local { ai_installed_name(row, ollama) } else { ai_field(row, "id") }
+        if name is .Some(id) && ai_model(id) && !seen.contains_str(id) {
+            seen.insert(id.clone(), ())
+            names.push(id)
+            if names.len() == 1024 { break }
+        }
+    }
+    if !local && names.is_empty() { fail norr.user.Refused { text: AI_NO_LIST } }
+    names
+}
+
+fn ai_install(provider: str, endpoint: str, model: str) -> (AiEndpoint, str) fails { norr.user.Refused } {
+    let url = ai_local_endpoint(provider, endpoint)?
+    if !ai_local_model(provider, model) { fail norr.user.Refused { text: "Ogiltigt modellnamn för den valda tjänsten." } }
+    let name = std.json.encode(model)
+    if provider == "ollama" {
+        url.path = "/api/pull"
+        return (url, "{\"model\":$name,\"stream\":true}")
+    }
+    url.path = "/api/v1/models/download"
+    (url, "{\"model\":$name}")
+}
+
+@derive(Eq)
+struct AiProgress {
+    label: str
+    done: u64
+    total: u64
+}
+
+priv fn ai_count(item: std.json.DocNode, name: str, fallback: u64) -> u64 {
+    if item.get(name) is .Some(n) { n.as_u64() ?? fallback } else { fallback }
+}
+
+/// Both runtimes can return diagnostics containing sensitive data. Reject ambiguous results,
+/// and use only fixed labels for status events and errors.
+priv fn ai_status(item: std.json.DocNode) -> str fails { norr.user.Refused } {
+    if repeated_field(item, "status") || repeated_field(item, "error") { fail norr.user.Refused { text: AI_BAD_STATUS } }
+    if item.get("error") is .Some(error) && !error.is_null() { fail norr.user.Refused { text: AI_INSTALL_FAILED } }
+    let .Some(status) = ai_field(item, "status") else { fail norr.user.Refused { text: AI_BAD_STATUS } }
+    status
+}
+
+/// No whole-response buffer. At most one unfinished record survives between calls. A report's
+/// counts describe its layer only and reaching 100% is not confirmation from Ollama.
+struct AiPull {
+    line: Vec<u8> = []
+    success: bool = false
+}
+
+priv fn AiPull.record(mut pull: AiPull) -> Option<AiProgress> fails { norr.user.Refused } {
+    if !pull.line.any({ c => c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 12 }) { return .None }
+    let doc = ai_doc(pull.line, AI_BAD_STATUS)?
+    let item = doc.root()
+    let status = ai_status(item)?
+    if pull.success { fail norr.user.Refused { text: AI_BAD_STATUS } }
+    let label = match status {
+        "success" => {
+            pull.success = true
+            return .None
+        }
+        "pulling manifest" => "Läser modellinformation…"
+        "verifying sha256 digest" => "Kontrollerar filerna…"
+        "writing manifest" | "removing any unused layers" => "Sparar modellen…"
+        _ => "Hämtar modelldel…"
+    }
+    .Some(AiProgress { label, done: ai_count(item, "completed", 0), total: ai_count(item, "total", 0) })
+}
+
+fn AiPull.feed(mut pull: AiPull, chunk: [u8]) -> Vec<AiProgress> fails { norr.user.Refused } {
+    if chunk.len() > AI_TEXT_BYTES { fail norr.user.Refused { text: AI_BAD_STATUS } }
+    let out: Vec<AiProgress> = []
+    for c in chunk {
+        if pull.line.len() == AI_TEXT_BYTES { fail norr.user.Refused { text: AI_BAD_STATUS } }
+        pull.line.push(c)
+        if c == '\n' {
+            if pull.record()? is .Some(progress) { out.push(progress) }
+            pull.line.clear()
+        }
+    }
+    out
+}
+
+fn AiPull.finish(mut pull: AiPull) -> Vec<AiProgress> fails { norr.user.Refused } {
+    let last = pull.feed(b"\n")?
+    if !pull.success { fail norr.user.Refused { text: "Hämtningen avslutades utan bekräftelse från Ollama. Försök igen." } }
+    last
+}
+
+/// Only the first LM Studio response may select the polling path. Keep the last supplied total
+/// when subsequent replies report only bytes downloaded.
+struct AiLm {
+    path: str = ""
+    total: u64 = 0
+}
+
+priv fn ai_job(id: [u8]) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for c in id {
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+fn AiLm.status(mut lm: AiLm, bytes: [u8]) -> Option<AiProgress> fails { norr.user.Refused } {
+    let doc = ai_doc(bytes, AI_BAD_STATUS)?
+    let item = doc.root()
+    match ai_status(item)? {
+        "already_downloaded" | "completed" => return .None
+        "failed" => fail norr.user.Refused { text: AI_INSTALL_FAILED }
+        "paused" => fail norr.user.Refused { text: "Hämtningen är pausad. Återuppta den i LM Studio." }
+        "downloading" => {}
+        _ => fail norr.user.Refused { text: AI_BAD_STATUS }
+    }
+    if lm.path.is_empty() {
+        let .Some(id) = ai_field(item, "job_id") else { fail norr.user.Refused { text: AI_BAD_STATUS } }
+        if repeated_field(item, "job_id") || !ai_job(id) { fail norr.user.Refused { text: AI_BAD_STATUS } }
+        lm.path = "/api/v1/models/download/status/$id"
+    }
+    lm.total = ai_count(item, "total_size_bytes", lm.total)
+    .Some(AiProgress { label: "Hämtar modellen…", done: ai_count(item, "downloaded_bytes", 0), total: lm.total })
+}

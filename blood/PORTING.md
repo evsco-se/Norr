@@ -13,6 +13,7 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
 | Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Ctrl+N, privat fönster, flytt till nytt fönster, Esc, stängning och återställning efter avbrott är provade. Återdockning behöver en synlig flikrad. |
 | Lösenord och Alltid inkognito | Infört | Fem programprov med och utan minneskontroll och 5 000 slumpfall för Hello-gränssnittet. Riktig verifiering återstår. |
+| AI-assistent och lokala modeller | Infört | Lokala provservrar för Ollama och LM Studio. Inga hämtade modeller, externa AI-tjänster eller riktiga nycklar. |
 | Snabblista i aktivitetsfältet | Portad | De fem kommandona vid start och vid överlämning, fönstrets omstartskommando och en tillfällig lista via Windows COM. Den vanliga Start-menyn har lämnats orörd. |
 | Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
 | Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
@@ -39,7 +40,7 @@ Alla fönster för samma profil delar process, databas, filter och webbmiljö. V
 
 När du drar ut en flik flyttar Norr dess WebView2-kontroll. `Esc` ångrar flytten. Sessionen omfattar de vanliga flikarna i alla fönster i den ordning fönstren öppnades. En flytt som pågår lämnar den senast sparade sessionen orörd.
 
-I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6,8` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
+I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6,8,10` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
 
 ### Snabblista
 
@@ -66,6 +67,14 @@ blood\target\norr-blood\norr-blood.exe
 
 Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. Med miljövariabeln `NORR_PROFILE` väljer du en annan mapp.
 
+### AI-assistent och lokala modeller
+
+AI är avstängd från början. `Ctrl+Skift+A` öppnar assistenten när funktionen är på. Inspelning av handlingar, granskning av steg och bifogad sidtext stannar i panelen tills användaren skickar en fråga. Webbskript använder den befintliga bekräftelsen för `ai.ask`.
+
+Blood kontrollerar leverantör, protokoll, server, sökväg, svarsstorlek och svarsformat. Lokala tjänster får endast använda uttryckliga adresser till den egna datorn. WinHTTP följer inte omdirigeringar och skickar inga kakor. Nycklar krypteras med DPAPI. Ett privat fönster får inte skriva historik eller spara en ny nyckel.
+
+Del 10 startar egna servrar på `127.0.0.1`. Installation och förlopp simuleras av servern. På provdatorn gick det att lyssna på `::1`, men inte att ansluta där. Det separata TCP-provet gav Windows-fel 10060. IPv6-transporten är därför oprövad.
+
 ### Så körs kontrollerna
 
 Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\blood\miljo.ps1`. Kontrollera att `blood --version` visar 0.0.28. Med `$env:BLOOD_OFFLINE='1'` och `$env:CARGO_NET_OFFLINE='true'` använder byggverktygen bara lokala beroenden.
@@ -73,11 +82,12 @@ Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\bloo
 | Vad | Kommando |
 |---|---|
 | Bloods egna tester | `blood test`, `blood test --guard` och `blood test --release` i `blood\norr`, efter `. ..\miljo.ps1`. Kör även `blood test --all-errors` i `blood\app`. |
-| Hela webbläsaren, 44 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Hela webbläsaren, 47 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
 | Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
 | Snabblista med minneskontroll, tillfälligt id och egna genvägar | `blood\app\prov\Tasks.ps1` |
+| WinHTTP med lokal provserver och minneskontroll | `blood\app\prov\Http.ps1` |
 | Avbrutna och felaktiga Hello-svar med minneskontroll | `blood\app\prov\Hello.ps1` |
 | Riktig verifiering med Windows Hello i en tillfällig profil | `blood\app\prov\Genomgang.ps1 -Del 9 -WindowsHello` |
 | Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
@@ -108,7 +118,6 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 
 ### Inte portat
 
-- AI-assistenten och de lokala modellerna
 - Skicka till tv (Chromecast)
 
 Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.

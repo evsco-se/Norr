@@ -1,0 +1,158 @@
+/// Local model servers own the files. Norr sends a validated catalog id after confirmation,
+/// reads progress and retains a single snapshot for the current window.
+namespace app
+
+const MODEL_TIMER: u32 = 3
+
+@derive(std.Json)
+struct ModelNews {
+    id: u32
+    provider: str
+    endpoint: str
+    model: str
+    phase: str = "running"
+    message: str = ""
+    done: u64 = 0
+    total: u64 = 0
+}
+
+struct Install {
+    private: bool
+    http: u32
+    news: ModelNews
+    url: AiEndpoint
+    key: Vec<u8>
+    started: u64
+    pull: AiPull = AiPull {}
+    lm: AiLm = AiLm {}
+    data: Vec<u8> = []
+}
+
+fn setup_address(provider: str) -> Option<str> {
+    match provider {
+        "ollama" => .Some("https://ollama.com/download/windows")
+        "lmstudio" => .Some("https://lmstudio.ai/download")
+        _ => .None
+    }
+}
+
+fn install_allowed(confirmed: bool, provider: str, model: str) -> bool {
+    confirmed && ai_local_model(provider, model)
+}
+
+fn App.local_models(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    if !a.ai_allowed(.None) || !((try m.opt_field("run")) is .Ok(.None)) { fail norr.user.Refused { text: CHANGED } }
+    let private = a.panel.editor.private
+    let cmd = text_in(m, "op")?
+    match cmd {
+        "setup" => {
+            let .Some(url) = setup_address(text_in(m, "provider")?) else { fail norr.user.Refused { text: BAD } }
+            return a.open_beside(url, false)
+        }
+        "install" => {
+            let provider = text_in(m, "provider")?
+            let model = text_in(m, "model")?
+            let endpoint = text_in(m, "endpoint")?
+            if !install_allowed(is_set(m, "confirmed"), provider, model) {
+                fail norr.user.Refused { text: "Kontrollera modell-ID och bekräfta hämtningen." }
+            }
+            if a.install is .Some(job) && job.news.phase == "running" {
+                fail norr.user.Refused { text: "Det pågår redan en hämtning i det här fönstret." }
+            }
+            let (url, body) = ai_install(provider, endpoint, model)?
+            let key = a.ai_credential(provider, endpoint)?
+            let http = a.begin_http(url, provider, key, body, if provider == "ollama" { 86400000 } else { 120000 })?
+            let news = ModelNews { id: http, provider, endpoint, model }
+            a.install = .Some(Install { private, http, news, url, key, started: std.sys.Clock.now() })
+        }
+        "status" => {}
+        "stop" | "dismiss" => {
+            let id = number_in(m, "id")?
+            if a.install is .Some(job) && job.private == private && job.news.id.to_u64() == id {
+                if cmd == "stop" { a.stop_install() } else if job.news.phase != "running" { a.install = .None }
+            }
+        }
+        _ => fail norr.user.Refused { text: BAD }
+    }
+    let data = if a.install is .Some(job) && job.private == private { std.json.encode<ModelNews>(job.news) } else { "null" }
+    a.tell_panel("{\"event\":\"aiDownload\",\"private\":$private,\"job\":$data}")
+}
+
+priv fn Install.progress(mut job: Install, status: AiProgress) {
+    job.news.message = status.label.clone()
+    job.news.done = status.done
+    job.news.total = status.total
+}
+
+priv fn Install.finish(mut job: Install, phase: str, text: str) needs { Win } {
+    if job.http != 0 { Win.http_cancel(job.http) }
+    Win.timer(MODEL_TIMER, 0)
+    Win.wipe(mut job.data)
+    job.http = 0
+    job.key = []
+    job.news.phase = phase.clone()
+    job.news.message = text.clone()
+}
+
+fn App.stop_install(mut a: App) needs { Win } {
+    if std.mem.take(mut a.install) is .Some(job) {
+        if job.news.phase == "running" { job.finish("stopped", "") }
+        a.install = .Some(job)
+    }
+}
+
+/// A timer can request only the next status of an existing local LM Studio job.
+/// It cannot start a download or supply a path or a connection.
+fn App.install_tick(mut a: App) needs { Desk } {
+    Win.timer(MODEL_TIMER, 0)
+    let .Some(job) = std.mem.take(mut a.install) else { return }
+    if job.http == 0 && job.news.phase == "running" && job.news.provider == "lmstudio" && !job.lm.path.is_empty() {
+        let now = std.sys.Clock.now()
+        if !a.settings.browser_ai {
+            job.finish("stopped", "")
+        } else if now < job.started || now - job.started >= 86400 * SECOND {
+            job.finish("error", "Tidsgränsen nåddes. Kontrollera hämtningen i LM Studio.")
+        } else {
+            job.url.path = job.lm.path.clone()
+            match try a.begin_http(job.url, "lmstudio", job.key, "", 120000) {
+                .Ok(id) => job.http = id
+                .Err(e) => job.finish("error", e.text)
+            }
+        }
+    }
+    a.install = .Some(job)
+}
+
+priv fn Install.read(mut job: Install, e: Event) needs { Win } fails { norr.user.Refused } {
+    check_http(e.b)?
+    if e.c == 1 {
+        if e.text > 8192 { fail norr.user.Refused { text: BAD } }
+        if job.news.provider == "ollama" {
+            let updates = job.pull.feed(e.bytes())?
+            for status in updates { job.progress(status) }
+        } else {
+            accept_chunk(mut job.data, e)?
+        }
+        return Win.http_more(job.http)
+    }
+    job.http = 0
+    if job.news.provider == "ollama" {
+        let updates = job.pull.finish()?
+        for status in updates { job.progress(status) }
+    } else if job.lm.status(job.data)? is .Some(progress) {
+        job.progress(progress)
+        Win.wipe(mut job.data)
+        job.data = []
+        Win.timer(MODEL_TIMER, 1000)
+        return
+    }
+    job.finish("complete", "Modellen är hämtad.")
+}
+
+fn App.install_event(mut a: App, e: Event) needs { Desk } {
+    let .Some(job) = std.mem.take(mut a.install) else { return }
+    if !a.settings.browser_ai {
+        job.finish("stopped", "")
+    } else if (try job.read(e)) is .Err(err) { job.finish("error", err.text) }
+    a.install = .Some(job)
+}

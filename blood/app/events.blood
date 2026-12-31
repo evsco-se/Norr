@@ -16,7 +16,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
         KEY => Win.answer(if a.key(e.a, e.b, e.c) { 1 } else { 0 })
         TYPED => a.typed()
         FIELD_FOCUS => a.field_focus(e.a != 0)
-        TICK => { if e.a == TICK_TIMER.to_i64() { a.tick() } else { a.redraw() } }
+        TICK => { if e.a == TICK_TIMER.to_i64() { a.tick() } else if e.a == MODEL_TIMER.to_i64() { a.install_tick() } else { a.redraw() } }
         LATER => a.run_task()
         ASK_CLOSE => a.ask_close()
         ACTIVE => {
@@ -49,6 +49,7 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
             }
         }
         ENGINE => a.engine_ready(e.a)
+        HTTP => a.http_event(e)
         HELLO => { if e.a > 0 { a.hello_result(e.a.to_u64(), e.b == 1) } }
         HELPER => a.filters_built(e.a == 0)
         // A download goes on after its tab has been closed.
@@ -121,6 +122,7 @@ priv fn App.script_done(mut a: App, i: u64, tag: u32, well: bool, e: Event) need
         TAG_FORGET => a.forgotten(well)
         TAG_RIGHTS => a.rights_known(well, e.words())
         TAG_RIGHT_RESET => a.right_was_reset(well)
+        TAG_ASSIST_TREE | TAG_ASSIST_WORLD | TAG_ASSIST_DONE => a.capture_done(i, tag & 0xFF, number, well, e.words())
         TAG_FILL_TREE | TAG_FILL_WORLD | TAG_FILL_DONE => a.fill_done(i, tag & 0xFF, number, well, e.words())
         TAG_STEPS_RUN => a.job_done(i, number, well, e.words())
         _ => {}
@@ -244,6 +246,7 @@ priv fn App.key(mut a: App, key: i64, mods: i64, place: i64) -> bool needs { Des
     if key == KEY_ESCAPE && (a.flight is .Some(_) || !(a.drag is .None)) {
         return a.cancel_drag()
     }
+    if key == 'A' && mods == 3 && !a.settings.browser_ai { return false }
     if place == 2 {
         let what = shortcut(key, mods, a.tabs.len(), a.active, a.layout.vertical)
         if what == .None { return false }

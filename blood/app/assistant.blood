@@ -1,0 +1,170 @@
+/// Explicit, local reads. Every reply is bound to the same panel and the same top-level
+/// document in an isolated JS world. A read cannot initiate a model request.
+namespace app
+
+const TAG_ASSIST_TREE: u32 = 17
+const TAG_ASSIST_WORLD: u32 = 18
+const TAG_ASSIST_DONE: u32 = 19
+priv const READ_FAILED: str = "Kunde inte läsa sidan. Försök igen."
+
+struct Capture {
+    tab: u32
+    trip: i64
+    origin: str
+    token: str
+    recording: bool
+    context: u64 = 0
+    number: u32 = 0
+    stage: u32 = 0
+    id: u64 = 0
+    op: str = ""
+}
+
+fn instruction_text(common: str, steps: str, code: str) -> str {
+    let encoded = "{\"common\":${json_text(common)},\"steps\":${json_text(steps)},\"code\":${json_text(code)}}"
+    encoded.replace("<", r"\u003c")
+}
+
+fn assistant_instructions() -> str needs { Win } {
+    instruction_text(asset("SKILL.md"), asset("steg.md"), asset("javascript.md"))
+}
+
+priv fn assistant_label(text: str) -> str {
+    let i: u64 = 0
+    for _ in 0..100 {
+        if i >= text.len() { break }
+        i += std.text.scalar_len(std.bytes.of_str(text)[i])
+    }
+    text[..i].clone()
+}
+
+/// Construct fresh JSON from approved fields only. Neither a recorded value nor a
+/// command or reply id supplied by the page ever reaches the trusted editor.
+fn assistant_data(op: str, raw: str) -> Option<(str, bool)> {
+    if raw.len() > 256 * 1024 { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_with(raw, .{ surrogates: .Reject }) else { return .None }
+    let root = doc.root()
+    if fill_error(root, "exceptionDetails") || fill_error(root, "error") || repeated_field(root, "result") { return .None }
+    let result = root.get("result")?
+    if repeated_field(result, "value") { return .None }
+    let item = result.get("value")?
+    if op == "summary" {
+        let text = item.get("text")?.as_str()?
+        if text.char_count() > 12000 || text.contains("\u{0000}") { return .None }
+        let truncated = item.get("truncated") is .Some(f) && f.as_bool() == .Some(true)
+        return .Some(("{\"text\":${json_text(text)},\"truncated\":$truncated}", false))
+    }
+    let targets = op == "targets"
+    let items = item.get(if targets { "targets" } else { "steps" })?
+    if !items.is_array() || items.len() > (if targets { 50 } else { 30 }) { return .None }
+    let list: Vec<str> = []
+    for i in 0..items.len() {
+        let entry = items.at(i)?
+        let kind = entry.get("kind")?.as_str()?
+        let by = entry.get("by")?.as_str()?
+        let selector = entry.get("selector")?.as_str()?
+        if kind != "click" && kind != "fill" && kind != "select" && !(targets && kind == "highlight") { return .None }
+        if !norr.script.is_pick(by, selector) { return .None }
+        let label = if targets { ",\"label\":${json_text(assistant_label(entry.get("label")?.as_str()?))}" } else { "" }
+        list.push("{\"kind\":${json_text(kind)},\"by\":${json_text(by)},\"selector\":${json_text(selector)}$label}")
+    }
+    let rows = std.text.join(list, ",")
+    if targets { return .Some(("{\"targets\":[$rows]}", false)) }
+    let active = item.get("active")?.as_bool()? && op != "stop"
+    .Some(("{\"steps\":[$rows],\"active\":$active}", active))
+}
+
+priv fn Capture.valid(c: Capture, a: App) -> bool needs { Web } {
+    if !a.ai_allowed(.None) { return false }
+    let t = a.tabs[a.active]
+    let .Ok(url) = try a.target() else { return false }
+    t.id == c.tab && c.trip == t.trip && !t.is_own() && !t.source.is_shown() &&
+        live_source(c.tab, url) && norr.script.origin(url) == .Some(c.origin.clone())
+}
+
+priv fn Capture.call(c: Capture, tag: u32, op: str) -> bool needs { Win, Web } {
+    if c.context == 0 { return false }
+    let declaration = asset("assistant-page.js").replace("/*ELEMENTS*/", asset("script-elements.js"))
+    let args = std.text.join(["{\"value\":${json_text(v)}}" for v in [c.origin.clone(), op.clone(), c.token.clone()]], ",")
+    let params = "{\"executionContextId\":${c.context},\"returnByValue\":true,\"silent\":true,\"functionDeclaration\":${json_text(declaration)},\"arguments\":[$args]}"
+    Web.call(c.tab, tag, "Runtime.callFunctionOn", params)
+}
+
+fn App.cancel_capture(mut a: App) needs { Win, Web } {
+    if std.mem.take(mut a.panel.editor.capture) is .Some(old) && old.recording && old.context != 0 {
+        let _ = old.call(0, "cancel")
+    }
+}
+
+fn App.assistant_page(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let op = text_in(m, "op")?
+    if op == "cancel" { return a.cancel_capture() }
+    let id = number_in(m, "id")?
+    if !a.ai_allowed(.None) || a.scripts.running || a.scripts.code is .Some(_) { fail norr.user.Refused { text: BAD } }
+    let url = a.target()?
+    let .Some(origin) = norr.script.origin(url) else { fail norr.user.Refused { text: NOT_READY } }
+    let t = a.tabs[a.active]
+    let (tab, trip) = (t.id, t.trip)
+    if t.is_own() || t.source.is_shown() || text_in(m, "origin")? != origin || text_in(m, "document")? != "$trip" {
+        fail norr.user.Refused { text: NOT_READY }
+    }
+    if a.last_capture >= 0xFFFFFF { fail norr.user.Refused { text: READ_FAILED } }
+    a.last_capture += 1
+    let number = a.last_capture
+    if op == "poll" || op == "stop" {
+        let .Some(old) = a.panel.editor.capture else { fail norr.user.Refused { text: NOT_READY } }
+        if !old.recording || !old.valid(a) || old.stage != 0 { fail norr.user.Refused { text: NOT_READY } }
+        if !old.call(TAG_ASSIST_DONE | number << 8, op) { fail norr.user.Refused { text: READ_FAILED } }
+        if std.mem.take(mut a.panel.editor.capture) is .Some(next) {
+            next.number = number
+            next.stage = TAG_ASSIST_DONE
+            next.id = id
+            next.op = op
+            a.panel.editor.capture = .Some(next)
+        }
+        return
+    }
+    if op != "targets" && op != "summary" && op != "start" { fail norr.user.Refused { text: BAD } }
+    a.cancel_capture()
+    let record = Capture { tab, trip, origin, token: new_token()?, recording: op == "start", number, stage: TAG_ASSIST_TREE, id, op }
+    if !Web.call(tab, TAG_ASSIST_TREE | number << 8, "Page.getFrameTree", "{}") { fail norr.user.Refused { text: READ_FAILED } }
+    a.panel.editor.capture = .Some(record)
+}
+
+priv fn Capture.advance(mut c: Capture, a: App, raw: str) -> bool needs { Win, Web } {
+    if raw.len() > 256 * 1024 || !c.valid(a) { return false }
+    if c.stage == TAG_ASSIST_DONE {
+        let .Some((value, active)) = assistant_data(c.op, raw) else { return false }
+        a.tell_panel("{\"event\":\"aiPageResult\",\"id\":${c.id},\"value\":$value}")
+        c.stage = 0
+        c.recording = c.recording && active
+        return true
+    }
+    if c.stage == TAG_ASSIST_TREE {
+        let .Ok(doc) = try std.json.Doc.parse_with(raw, .{ surrogates: .Reject }) else { return false }
+        let root = doc.root()
+        if fill_error(root, "exceptionDetails") || fill_error(root, "error") { return false }
+        let .Some((id, url)) = root_frame(root, c.origin, false) else { return false }
+        if !live_source(c.tab, url) { return false }
+        let params = "{\"frameId\":${json_text(id)},\"worldName\":\"Norr.Assistant\"}"
+        c.stage = TAG_ASSIST_WORLD
+        return Web.call(c.tab, TAG_ASSIST_WORLD | c.number << 8, "Page.createIsolatedWorld", params)
+    }
+    let .Some(.World(context)) = fill_reply(TAG_FILL_WORLD, raw, c.origin) else { return false }
+    c.context = context
+    c.stage = TAG_ASSIST_DONE
+    c.call(TAG_ASSIST_DONE | c.number << 8, c.op)
+}
+
+fn App.capture_done(mut a: App, i: u64, tag: u32, number: u32, well: bool, raw: str) needs { Desk } {
+    let .Some(pending) = a.panel.editor.capture else { return }
+    if pending.number != number || pending.stage != tag { return }
+    let .Some(c) = std.mem.take(mut a.panel.editor.capture) else { return }
+    if i != a.active || !well || !c.advance(a, raw) {
+        a.ai_error("aiPageResult", c.id, READ_FAILED)
+        a.panel.editor.capture = .Some(c)
+        a.cancel_capture()
+    } else if c.stage != 0 || c.recording {
+        a.panel.editor.capture = .Some(c)
+    }
+}

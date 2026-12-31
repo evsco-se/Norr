@@ -39,10 +39,6 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor, env
         }
         "settingsSet" => {
             let key = text_in(m, "key")?
-            if key == "browser_ai" {
-                a.say_settings(to)
-                fail norr.user.Refused { text: "AI-assistenten finns inte i Norr-Blood." }
-            }
             a.settings.set(key, value_in(m, "value")?)?
             a.settings_changed(key)
             a.say_settings(to)
@@ -115,6 +111,10 @@ fn App.settings_changed(mut a: App, key: str) needs { Desk } {
 
 priv fn App.apply_setting(mut a: App, key: str) needs { Desk } {
     let all = key.is_empty()
+    if all || key == "browser_ai" {
+        if !a.settings.browser_ai { a.disable_ai() }
+        if a.panel.page != 0 { a.say_state(a.panel.page, "update") }
+    }
     if all || key == "sidebar" { a.window.keep_wide = !all && a.settings.sidebar }
     if all || key == "vertical_tabs" || key == "sidebar" || key == "bookmark_bar" { a.resize() }
     if all || key == "search_engine" || key == "search_custom" { a.apply_theme() }

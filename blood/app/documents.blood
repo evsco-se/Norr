@@ -60,8 +60,7 @@ fn App.panel_page(a: App) -> str needs { Win } {
         ("/*LOCAL-CSS*/", "local-models.css"), ("<!--CODE-WORKER-->", "code-worker.js"), ("<!--CODE-->", "code.js"),
         ("/*CODE-CSS*/", "code.css"), ("<!--SCRIPTS-->", "scripts.js"),
     ] { html = html.replace(mark, asset(file)) }
-    // Only the assistant uses this, and that is not part of the port.
-    a.dress(html.replace("/*SCRIPT_SKILL*/", ""), .Panel)
+    a.dress(html.replace("/*SCRIPT_SKILL*/", assistant_instructions()), .Panel)
 }
 
 priv fn replace_first(text: str, from: str, to: str) -> str {

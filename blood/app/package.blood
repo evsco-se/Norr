@@ -14,7 +14,7 @@ Package {
     ffi: Ffi {
         symbols: ["nw_*"]
         windows: Link {
-            c_sources: ["win/window.cpp", "win/draw.cpp", "win/web.cpp", "win/system.cpp", "win/assets.cpp", "win/tasks.cpp", "win/hello.cpp"]
+            c_sources: ["win/window.cpp", "win/draw.cpp", "win/web.cpp", "win/system.cpp", "win/assets.cpp", "win/tasks.cpp", "win/hello.cpp", "win/http.cpp"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/x64"]
             c_flags: ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-missing-designated-field-initializers", "-fno-exceptions", "-fno-rtti", "-DUNICODE", "-D_UNICODE"]

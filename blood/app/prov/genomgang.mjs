@@ -1,6 +1,6 @@
 // Startar Norr-Blood med en egen testprofil, använder det som en människa skulle göra och
 // kontrollerar resultatet. Allt sker mot en server på den här datorn. Körs av Genomgang.ps1:
-//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-8, eller en del av ett provs namn]
+//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-8, 10 eller en del av ett provs namn]
 // Delarna har var sin profil och var sin port. Fönsterproven körs sist för att få fri sikt.
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 
 const [, , program, helper, folder, only = '', permission] = process.argv;
-const chosen = /^[1-9]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const chosen = /^(?:[1-9]|10)$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
 const manualHello = chosen === 9 && permission === '-WindowsHello' && process.argv.length === 7;
 if ((chosen === 9 || permission !== undefined) && !manualHello) {
     console.error('Manuellt prov av Windows Hello kräver både -Del 9 och -WindowsHello.');
@@ -29,6 +29,10 @@ const PAGES = {
         `<link rel=icon type=image/png href=/ikon.png>`),
     '/tva.html': page('Sida två', '<h1>Sida två</h1>'),
     '/tre.html': page('Sida tre', '<h1>Sida tre</h1>'),
+    '/ai.html': page('Provartikel', `<main><p>Synlig testartikel</p><p hidden>Osynlig testtext</p>
+        <form id=private>Hemlig testtext <button type=button id=private-button>Info</button><input type=password></form></main>
+        <label for=city>Din ort</label> <input id=city> <button type=button id=more>Visa fler</button>
+        <button type=button id=delete>Ta bort</button>`),
     '/hemlig.html': page('Hemlig sida', '<h1>Hemlig</h1>'),
     '/flytt.html': page('Anteckningar', '<main style="position:fixed;left:40px;top:15px"><h1>Reseanteckningar</h1><label for="ort">Resmål</label></main><input id="ort" style="position:fixed;left:40px;top:130px;width:300px;height:36px;font:20px sans-serif"><div style="height:3000px"></div>'),
     '/annonser.html': page('Annonssida', `<script src="http://acdn.adnxs.com/ast/ast.js"></script><script src="${SITE}/legitim.js"></script><img src="http://ib.adnxs.com/ttj?id=1&size=300x250">
@@ -440,7 +444,11 @@ test('behörigheter, rensning och import', async () => {
     holds('tomt valv i provprofilen', logins.event === 'vault' && logins.entries?.length === 0);
     const denial = await ask('error', {cmd:'privacyAdd', domain:'nekad.test'});
     same('redigering kräver verifiering', denial.text, 'Lås upp domänlistan med Windows Hello först.');
-    holds('AI saknas ännu', (await ask('error', {cmd:'settingsSet', key:'browser_ai', value:true})).text.includes('Norr-Blood'));
+    same('AI är avstängd från början', (await ask('settings', {cmd:'settingsGet'})).values.browser_ai, false);
+    for (const value of [true,false]) {
+        const updated = await ask('settings', {cmd:'settingsSet', key:'browser_ai', value});
+        same('inställningen för AI', updated.values.browser_ai, value);
+    }
     await does('tangent', '48', 1); await title('Historik'); await pause(400); same('historiken är tom', await run('historik', `document.body.innerText.includes('Kontroll')`), false);
     await does('tangent', '57', 1); await does('tangent', '57', 1);
 });
@@ -1314,6 +1322,294 @@ test('Windows Hello, visa och dölj en inloggning och redigera Alltid inkognito'
     await quit();
     vaultStep = 'historik och nyligen stängda efter omstart';
     await open('--history'); await checkHistory(); await quit();
+});
+
+// ── AI-assistenten och lokala modeller ──
+part = 10;
+
+// Varje prov får en egen server på en ledig loopbackport. Servern skickar
+// bara JSON. Det finns ingen modellfil, vidarekoppling eller åtkomstnyckel.
+async function withModel(name, reply, body, enabled = true) {
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    const calls = [];
+    let invalid = false;
+    const mock = createServer(async (req, res) => {
+        const call = { path: req.method + ' ' + req.url };
+        calls.push(call);
+        try {
+            const h = req.headers;
+            if (h.host !== mock.address().address + ':' + mock.address().port ||
+                h.cookie || h.authorization || h['x-api-key'] || h['proxy-authorization']) throw Error();
+            let size = 0;
+            const chunks = [];
+            for await (const chunk of req) {
+                if ((size += chunk.length) > 1024 * 1024) throw Error();
+                chunks.push(chunk);
+            }
+            if (req.method === 'POST') {
+                const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+                if (!value || Array.isArray(value) || typeof value !== 'object') throw Error();
+                call.data = value;
+            } else if (size || req.method !== 'GET') throw Error();
+            const value = reply(call, calls.length);
+            if (!value) throw Error();
+            const lines = Array.isArray(value);
+            const bytes = lines ? value.map(x => JSON.stringify(x) + '\n').join('') : JSON.stringify(value);
+            res.writeHead(200, { 'Content-Type': lines ? 'application/x-ndjson' : 'application/json',
+                'Content-Length': Buffer.byteLength(bytes), Connection: 'close' }).end(bytes);
+        } catch {
+            invalid = true;
+            res.writeHead(400).end();
+        }
+    });
+    await new Promise((ok, no) => mock.once('error', no).listen(0, '127.0.0.1', ok));
+    try {
+        await fresh('ai-' + name, enabled ? { browser_ai: true } : {});
+        await open(SITE + '/ai.html'); await title('Provartikel');
+        const endpoint = `http://127.0.0.1:${mock.address().port}/v1/chat/completions`;
+        await body(endpoint, calls);
+        await quit();
+        holds('otillåtet anrop till låtsasservern', !invalid);
+    } finally {
+        mock.close(); mock.closeAllConnections();
+    }
+}
+
+const aiPanel = js => run('panel', js);
+const aiWait = (label, js) => until(label, () => aiPanel(js));
+async function aiClick(name) {
+    const selector = `[data-ai=${name}]:enabled:not([hidden])`;
+    await aiWait(name, `document.querySelector('${selector}')?.getClientRects().length`);
+    await aiPanel(`document.querySelector('${selector}').click()`);
+}
+const aiField = (name, value, event = 'input') => aiPanel(`(() => {
+    const field = document.querySelector('[data-ai=${name}]');
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('${event}', {bubbles:true}));
+    if (field.value !== ${JSON.stringify(value)}) throw Error('Kunde inte ställa in ${name}');
+})()`);
+
+async function aiSetting(on) {
+    await does('tangent', 'BC', 1); await title('Inställningar');
+    const toggle = 'button[data-key=browser_ai]';
+    const state = value => until('AI-reglage ' + value, () =>
+        run('installningar', `!!document.querySelector('${toggle}[aria-checked=${value}]')`));
+    await state(!on);
+    await run('installningar', `document.querySelector('${toggle}').click()`);
+    await state(on);
+    await does('tangent', '57', 1); await title('Provartikel');
+}
+
+const listPath = 'GET /v1/models', askPath = 'POST /v1/chat/completions';
+function chatReplies(...answers) {
+    return ({ path, data }) => {
+        if (path === listPath) return { data: [{ id: 'norr-small' }, { id: 'norr-test' }] };
+        if (path !== askPath || data.model !== 'norr-test' || data.stream !== false || !answers.length) return;
+        return { choices: [{ message: { role: 'assistant', content: answers.shift() } }] };
+    };
+}
+
+async function aiProvider(endpoint, provider) {
+    await aiClick('settings');
+    await aiField('provider', provider, 'change');
+    await aiField('endpoint', endpoint);
+    await aiField('model', '');
+    holds('fel leverantör eller adress', await aiPanel(`
+        document.querySelector('[data-ai=provider]').value === '${provider}' &&
+        document.querySelector('[data-ai=endpoint]').value === '${endpoint}' &&
+        !document.querySelector('[data-ai=key]').value`));
+}
+
+async function aiChoose(endpoint, calls) {
+    await aiProvider(endpoint, 'ollama');
+    await aiField('endpoint', endpoint + '?x');
+    await aiClick('models');
+    await aiWait('frågeparametrar nekas', `!!document.querySelector('.chat-warning[role=alert]:not([hidden])')`);
+    // URL i sidans JavaScript normaliserar 127.1 till 127.0.0.1. Värden ska
+    // ändå neka kortformen, även om man går direkt via panelens meddelande.
+    const alias = endpoint.replace('127.0.0.1', '127.1');
+    await aiPanel(`window.chrome.webview.addEventListener('message', ({data}) => {
+        if (data.event === 'aiReply' && data.id === 49002) window.aliasBlocked = data.ok === false;
+    }); window.chrome.webview.postMessage({cmd:'aiAsk', id:49002, provider:'ollama',
+        endpoint:'${alias}', model:'', list:true})`);
+    await aiWait('värden nekar kortformen', 'window.aliasBlocked === true');
+    same('ingen sökning vid ogiltig adress', calls.length, 0);
+    await aiField('endpoint', endpoint);
+    await aiPanel("document.querySelector('.chat-credentials summary').click()");
+    await aiField('key', 'two words');
+    await aiClick('models');
+    await aiWait('ogiltig nyckel avvisas och formuläret öppnas för nytt försök', `
+        document.querySelector('.chat-settings .chat-warning:not([hidden])')?.textContent.includes('ogiltiga tecken') &&
+        document.querySelector('[data-ai=key]:enabled')?.value === '' &&
+        !!document.querySelector('[data-ai=models]:enabled')`);
+    same('inget anrop vid ogiltig nyckel', calls.length, 0);
+    await aiClick('models');
+    await aiWait('båda modellerna', `!!document.querySelector('[data-ai=model-list]:not([hidden]):enabled option[value=norr-small]')`);
+    same('bara modellistan', calls.map(x => x.path), [listPath]);
+    await aiField('model-list', 'norr-test', 'change');
+    same('vald modell', await aiPanel("document.querySelector('[data-ai=model]').value"), 'norr-test');
+    await aiClick('apply');
+    await aiWait('testservern', `document.querySelector('.chat-model')?.title === '${endpoint} · norr-test'`);
+}
+
+async function aiSend(endpoint, calls, before, text) {
+    await aiField('prompt', text);
+    same('inget anrop medan man skriver', calls.length, before);
+    holds('fel chattmål', await aiPanel(`document.querySelector('.chat-model')?.title === '${endpoint} · norr-test'`));
+    await aiClick('send');
+}
+
+test('AI är av tills jag slår på den, inspelning och sidtext stannar här, stegen måste granskas', async () => {
+    const plan = { name: 'Markera ort', steps: [{ target: 1, kind: 'highlight' }] };
+    await withModel('sida', chatReplies(JSON.stringify(plan)), async (endpoint, calls) => {
+        await aiSetting(true);
+        await does('tangent', '41', 3);
+        await aiChoose(endpoint, calls);
+        await aiClick('summary');
+        const preview = "document.querySelector('.chat-attachment pre')?.textContent";
+        await aiWait('enbart synlig artikeltext', preview + " === 'Synlig testartikel'");
+        await aiClick('new'); await aiClick('start');
+        await aiWait('inspelningen startar', "document.querySelector('[data-ai=stop-recording]:enabled')?.getClientRects().length");
+
+        // En sidgenererad händelse får inte registreras. Riktiga inmatningar
+        // ger ett steg med fältets namn, aldrig det inskrivna värdet.
+        const clickPage = async id => mouse('ai.html', ...await run('ai.html', `(() => {
+            const b = document.querySelector('#${id}').getBoundingClientRect();
+            return [b.x + b.width / 2, b.y + b.height / 2];
+        })()`));
+        await run('ai.html', "document.querySelector('#more').click()");
+        await clickPage('city');
+        const c = await connect('ai.html');
+        try { await c.ask('Input.insertText', { text: 'Skrivprov' }); } finally { c.close(); }
+        await clickPage('more');
+        same('inmatningen lyckades', await run('ai.html', "document.querySelector('#city').value"), 'Skrivprov');
+        await aiWait('två steg vid statusavläsning', "document.querySelector('.ai-tools [role=status]')?.textContent.includes('2 steg')");
+        await aiClick('stop-recording');
+        const recorded = await aiWait('inspelning', preview);
+        holds('kontrollerad storlek på stegen', typeof recorded === 'string' && recorded.length < 4096);
+        const steps = JSON.parse(recorded);
+        same('endast fält och knapp', steps.map(({ kind, selector }) => [kind, selector]), [['fill','city'],['click','more']]);
+        holds('inget inmatat värde', !recorded.includes('Skrivprov'));
+        await aiClick('new'); await aiClick('targets');
+        await aiWait('synliga mål', preview + "?.includes('Din ort')");
+        await aiSend(endpoint, calls, 1, 'Markera fältet Din ort.');
+        await aiWait('granskningsknapp', "!!document.querySelector('[data-ai=review-steps]')");
+        same('endast en fråga', calls.map(x => x.path), [listPath, askPath]);
+        const messages = calls[1].data.messages;
+        same('instruktion och fråga', messages.map(m => m.role), ['system', 'user']);
+        holds('stegformat', messages[0].content.includes('Stegskript från numrerade mål'));
+        const text = messages[1].content;
+        holds('rätt fråga och mål', text.includes('Markera fältet Din ort.') && text.includes('Din ort') && text.includes('Visa fler'));
+        holds('inga privata fält', !/Skrivprov|Hemlig testtext|Osynlig testtext|Ta bort|private-button/.test(text));
+        await picture('ai-assistent');
+        await aiClick('review-steps');
+        await aiWait('stegredigeraren', "document.querySelector('[data-target=selector]')?.value === 'city'");
+        same('fältet ännu orört', await run('ai.html', "document.querySelector('#city').value"), 'Skrivprov');
+        await aiSetting(false);
+        await does('tangent', '4B', 3);
+        await aiWait('skriptpanel', "!!document.querySelector('.open-library,[data-new-code],#code-editor,[data-target=selector]')");
+        await aiPanel(`window.chrome.webview.addEventListener('message', ({data}) => {
+            if (data.event === 'aiStorageError' && data.id === 49001) window.aiBlocked = true;
+        }); window.chrome.webview.postMessage({cmd:'aiLoad', id:49001})`);
+        await aiWait('även ett direkt anrop nekas efter avstängning', 'window.aiBlocked === true');
+        same('inga följdanrop', calls.length, 2);
+    }, false);
+});
+
+test('ai.ask frågar först, chatten minns följdfrågan och en raderad chatt förblir borta', async () => {
+    await withModel('skript', chatReplies('Hej Ada!', 'Två fjäll.', 'Två dalar.'), async (endpoint, calls) => {
+        await does('tangent', '4B', 3);
+        await aiWait('skriptbibliotek', "!!document.querySelector('.open-library,[data-new-code]')");
+        await aiPanel("(document.querySelector('[data-new-code]') ?? document.querySelector('.open-library')).click()");
+        await aiWait('nytt skript', "!!document.querySelector('#code-editor,[data-new-code]')");
+        await aiPanel("if (!document.querySelector('#code-editor')) document.querySelector('[data-new-code]').click()");
+        await aiWait('kodredigeraren', "!!document.querySelector('#code-editor')");
+        await aiPanel("document.querySelector('[data-tool=ai]').click()");
+        await aiChoose(endpoint, calls);
+        await code('const answer = await ai.ask("Hälsa på Ada"); await page.wait("#city"); await page.fill("#city", answer); log(answer);');
+        await aiWait('godkännandet', "!!document.querySelector('[data-ai=approve]:enabled')");
+        same('inget skickat före godkännandet', calls.length, 1);
+        holds('skriptets fråga och mottagare', await aiPanel(`
+            document.querySelector('.chat-review .hint').textContent === '${endpoint}' &&
+            document.querySelector('.chat-review pre').textContent === 'Hälsa på Ada'`));
+        await aiClick('approve'); await status('Klart');
+        same('skriptet fick svaret', (await output()).trim(), 'Hej Ada!');
+        same('svaret på sidan', await run('ai.html', "document.querySelector('#city').value"), 'Hej Ada!');
+        same('bara frågan', calls[1].data.messages.map(m => [m.role, m.content]), [['user', 'Hälsa på Ada']]);
+
+        const question = 'Hur många fjäll?', extra = 'Och dalar?';
+        await aiSend(endpoint, calls, 2, question);
+        await aiWait('första svaret', "document.querySelector('.chat-log')?.textContent.includes('Två fjäll.')");
+        await aiSend(endpoint, calls, 3, extra);
+        const answered = "document.querySelector('.chat-log')?.textContent.includes('Två dalar.')";
+        await aiWait('andra svaret', answered);
+        same('modellistan och tre frågor', calls.map(x => x.path), [listPath, askPath, askPath, askPath]);
+        const first = calls[2].data.messages, next = calls[3].data.messages;
+        same('ny tråd utan skriptets fråga', first.map(m => m.role), ['system', 'user']);
+        same('första frågan', first[1].content, question);
+        same('samma inledning', next.slice(0, 2), first);
+        same('hela följden', next.slice(2).map(m => [m.role, m.content]), [['assistant', 'Två fjäll.'], ['user', extra]]);
+
+        await quit(); await open(SITE + '/ai.html'); await title('Provartikel');
+        await does('tangent', '41', 3); await aiWait('chatten efter omstart', answered);
+        await aiClick('history');
+        await aiWait('aktiv tråd', "document.querySelector('.chat-thread.current')?.textContent.includes('Hur många fjäll?')");
+        await aiPanel("document.querySelector('.chat-thread.current button:last-child').click()");
+        await aiPanel("document.querySelector('.chat-thread.current button.danger').click()");
+        await aiWait('borta ur listan', "!document.querySelector('.chat-threads').textContent.includes('Hur många fjäll?')");
+        await quit(); await open(SITE + '/ai.html'); await title('Provartikel');
+        await does('tangent', '41', 3); await aiClick('history');
+        holds('raderingen sparades', await aiPanel("!document.querySelector('.chat-threads').textContent.includes('Hur många fjäll?')"));
+        same('inga automatiska frågor vid omstart', calls.length, 4);
+    });
+});
+
+test('byte av leverantör, Ollama-flöde och statusfrågor till LM Studio utan riktiga modeller', async () => {
+    const ollama = 'qwen2.5-coder:1.5b', lm = 'qwen/qwen3-0.6b';
+    const tags = 'GET /api/tags', pull = 'POST /api/pull';
+    const download = 'POST /api/v1/models/download', poll = 'GET /api/v1/models/download/status/job_01';
+    const order = [tags, pull, tags, listPath, download, poll, poll, listPath];
+    function simulate({ path, data }, n) {
+        if (order[n - 1] !== path) return;
+        if (path === tags) return { models: n === 1 ? [] : [{ name: ollama, model: ollama, size: 4096 }] };
+        if (path === pull && data.model === ollama && data.stream === true) return [
+            { status: 'pulling manifest' },
+            { status: 'pulling aabbcc', digest: 'sha256:aabbcc', total: 4096, completed: 2048 },
+            { status: 'success' }
+        ];
+        if (path === listPath) return { data: n === 4 ? [] : [{ id: lm }] };
+        if (path === download && data.model === lm && Object.keys(data).length === 1)
+            return { job_id: 'job_01', status: 'downloading', downloaded_bytes: 0, total_size_bytes: 4096 };
+        if (path === poll) return n === 6
+            ? { job_id: 'job_01', status: 'downloading', downloaded_bytes: 2048, total_size_bytes: 4096 }
+            : { job_id: 'job_01', status: 'completed' };
+    }
+    await withModel('lokalt', simulate, async (endpoint, calls) => {
+        await does('tangent', '41', 3);
+        for (const [provider, model, scan, end] of [['ollama', ollama, 1, 3], ['lmstudio', lm, 4, 8]]) {
+            await aiProvider(endpoint, provider);
+            same('ingen sökning vid byte', calls.length, scan - 1);
+            await aiClick('local');
+            const install = `[data-install="${model}"]:enabled`, use = `[data-use="${model}"]:enabled`;
+            await aiWait('provsökning ' + provider, `document.querySelector('${install}')?.getClientRects().length`);
+            same('låtsasservern har sett enbart sökningen', calls.map(x => x.path), order.slice(0, scan));
+            await aiPanel(`document.querySelector('${install}').click()`);
+            await aiWait('bekräfta ' + provider, "document.querySelector('[data-ai=confirm-install]:enabled')?.getClientRects().length");
+            same('inga anrop innan man bekräftar', calls.length, scan);
+            // Precis som i Rust-provet får knappen aldrig tryckas om sökningen
+            // gick till en annan server eller om en annan modell valdes.
+            await aiPanel(`(() => {
+                if (document.querySelector('.local-status [title]')?.title !== '${endpoint}' ||
+                    document.querySelector('.local-confirm code')?.textContent !== '${model}') throw Error('Fel mål');
+                document.querySelector('[data-ai=confirm-install]:enabled').click();
+            })()`);
+            await aiWait('modellen dyker upp i listan', `document.querySelector('${use}')?.getClientRects().length`);
+            same('status och ny sökning ' + provider, calls.map(x => x.path), order.slice(0, end));
+            await aiPanel(`document.querySelector('${use}').click()`);
+            await aiWait('modellen vald utan chatt', `document.querySelector('.chat-model')?.title === '${endpoint} · ${model}'
+                && !document.querySelector('.chat-markdown')`);
+        }
+    });
 });
 
 // ── Kör ──

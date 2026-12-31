@@ -1,0 +1,95 @@
+/// One encrypted editor workspace per profile. Keys are already sealed by the Windows
+/// boundary, so loading history or comparing revisions never opens a credential.
+namespace norr.user
+
+priv const AI_FILE: str = "ai.dpapi"
+priv const AI_LOCK: str = "ai.lock"
+priv const AI_PLAIN: u64 = 4 << 20
+priv const AI_ENCRYPTED: u64 = AI_PLAIN + 65536
+priv const AI_UNREADABLE: str = "Det gick inte att läsa AI-historiken med det här Windows-kontot. Filen lämnas oförändrad."
+priv const AI_FULL: str = "AI-historiken och inställningarna får tillsammans vara högst 4 MiB."
+priv const AI_CONFLICT: str = "AI-historiken ändrades i ett annat fönster. Din ändring har inte sparats. Kopiera det du behöver och öppna skriptpanelen igen."
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AiKey {
+    connection: str
+    sealed: Vec<u8>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AiState {
+    workspace: std.json.Value
+    /// Bounded to 24 entries. Use a short list rather than hashing untrusted names.
+    keys: Vec<AiKey> = []
+    revision: u64 = 0
+}
+
+priv fn AiState.validate(s: AiState) fails { Refused } {
+    if !s.workspace.is_object() { fail Refused { text: "AI-inställningarna har fel format." } }
+    if s.keys.len() > 24 { fail Refused { text: "Du kan spara högst 24 API-nycklar." } }
+    let names: Vec<str> = []
+    for key in s.keys {
+        if norr.text.trim(key.connection).is_empty() || key.connection.len() > 2080 || names.contains(key.connection) ||
+            key.sealed.is_empty() || key.sealed.len() > 8192 { fail Refused { text: AI_UNREADABLE } }
+        names.push(key.connection.clone())
+    }
+}
+
+fn decode_ai(bytes: [u8]) -> Option<AiState> {
+    if bytes.is_empty() || bytes.len() > AI_PLAIN { return .None }
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let .Ok(state) = try parser.decode<AiState>() else { return .None }
+    if !parser.at_end() || (try state.validate()) is .Err(_) { return .None }
+    .Some(state)
+}
+
+pub fn ai_load(dir: str) -> AiState needs { std.sys.Fs, Seal } fails { Refused } {
+    let sealed = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, AI_FILE), AI_ENCRYPTED)
+    if sealed is .Err(e) && e.kind is .NotFound {
+        return AiState { workspace: std.json.Value.parse("{}") ?? .Null }
+    }
+    if sealed is .Ok(bytes) && !bytes.is_empty() && (try Seal.open(bytes)) is .Ok(plain) &&
+        decode_ai(plain) is .Some(state) { return state }
+    fail Refused { text: AI_UNREADABLE }
+}
+
+priv fn AiState.write(s: AiState, dir: str) needs { std.sys.Fs, Seal } fails { Refused } {
+    s.validate()?
+    let text = std.json.encode<AiState>(s)
+    if text.len() > AI_PLAIN { fail Refused { text: AI_FULL } }
+    if (try Seal.seal(text)) is .Ok(bytes) && !bytes.is_empty() && bytes.len() <= AI_ENCRYPTED &&
+        (try std.sys.Fs.write_durable(std.path.join(dir, AI_FILE), bytes, .Stable)) is .Ok(_) { return }
+    fail Refused { text: "Det gick inte att spara AI-historiken." }
+}
+
+pub fn ai_save_chat(dir: str, expected: u64, workspace: std.json.Value) -> u64 needs { std.sys.Fs, Seal } fails { Refused } {
+    let revision: u64 = 0
+    profile_edit(dir, AI_LOCK) {
+        let state = ai_load(dir)?
+        if state.workspace != workspace {
+            if state.revision != expected || expected == std.u64.MAX { fail Refused { text: AI_CONFLICT } }
+            state.revision += 1
+            state.workspace = workspace.clone()
+            state.write(dir)?
+        }
+        revision = state.revision
+    }?
+    revision
+}
+
+pub fn ai_save_key(dir: str, connection: str, envelope: [u8]) -> AiState needs { std.sys.Fs, Seal } fails { Refused } {
+    let updated: Option<AiState> = .None
+    profile_edit(dir, AI_LOCK) {
+        let state = ai_load(dir)?
+        let count = state.keys.len()
+        state.keys.retain { key => key.connection != connection }
+        let removed = count != state.keys.len()
+        if !envelope.is_empty() { state.keys.push(AiKey { connection: connection.clone(), sealed: std.slice.to_vec(envelope) }) }
+        if removed || !envelope.is_empty() { state.write(dir)? }
+        updated = .Some(state)
+    }?
+    let .Some(state) = updated else { fail Refused { text: AI_UNREADABLE } }
+    state
+}

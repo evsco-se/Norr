@@ -62,7 +62,7 @@ enum FillAnswer {
 }
 
 /// Refuse duplicate keys where two different answers could change the decision.
-priv fn repeated_field(node: std.json.DocNode, key: str) -> bool {
+fn repeated_field(node: std.json.DocNode, key: str) -> bool {
     let fields = node.fields()
     let found = false
     while fields.next(node) is .Some(field) {
@@ -73,7 +73,7 @@ priv fn repeated_field(node: std.json.DocNode, key: str) -> bool {
     false
 }
 
-priv fn fill_error(node: std.json.DocNode, key: str) -> bool {
+fn fill_error(node: std.json.DocNode, key: str) -> bool {
     repeated_field(node, key) || (node.get(key) is .Some(value) && !value.is_null())
 }
 
@@ -86,19 +86,8 @@ fn fill_reply(tag: u32, text: str, site: str) -> Option<FillAnswer> {
     if fill_error(root, "exceptionDetails") || fill_error(root, "error") { return .None }
     match tag {
         TAG_FILL_TREE => {
-            if repeated_field(root, "frameTree") { return .None }
-            let tree = root.get("frameTree")?
-            if repeated_field(tree, "frame") { return .None }
-            let frame = tree.get("frame")?
-            if repeated_field(frame, "url") || repeated_field(frame, "id") || fill_error(frame, "unreachableUrl") { return .None }
-            if repeated_field(frame, "urlFragment") { return .None }
-            let url = frame.get("url")?.as_str()?
-            if norr.user.vault_origin(url)? != site { return .None }
-            let fragment = if frame.get("urlFragment") is .Some(value) { value.as_str()? } else { "" }
-            if url.len() + fragment.len() > 16384 || (!fragment.is_empty() && !fragment.starts_with("#")) { return .None }
-            let id = frame.get("id")?.as_str()?
-            if id.is_empty() || id.len() > 1024 || norr.text.has_control(id) { return .None }
-            .Some(.Frame(id, "$url$fragment"))
+            let (id, url) = root_frame(root, site, true)?
+            .Some(.Frame(id, url))
         }
         TAG_FILL_WORLD => {
             if repeated_field(root, "executionContextId") { return .None }
@@ -180,4 +169,21 @@ fn App.fill_done(mut a: App, i: u64, tag: u32, number: u32, well: bool, text: st
         }
     }
     a.panel.fill = .Some(f)
+}
+
+/// Both helpers require the actual root frame. Login additionally requires secure HTTPS.
+fn root_frame(root: std.json.DocNode, site: str, login: bool) -> Option<(str, str)> {
+    if repeated_field(root, "frameTree") { return .None }
+    let tree = root.get("frameTree")?
+    if repeated_field(tree, "frame") { return .None }
+    let frame = tree.get("frame")?
+    if repeated_field(frame, "url") || repeated_field(frame, "id") || fill_error(frame, "unreachableUrl") { return .None }
+    let url = frame.get("url")?.as_str()?
+    let origin = if login { norr.user.vault_origin(url) } else { norr.script.origin(url) }
+    if origin? != site || repeated_field(frame, "urlFragment") { return .None }
+    let fragment = if frame.get("urlFragment") is .Some(value) { value.as_str()? } else { "" }
+    if url.len() + fragment.len() > 16384 || (!fragment.is_empty() && !fragment.starts_with("#")) { return .None }
+    let id = frame.get("id")?.as_str()?
+    if id.is_empty() || id.len() > 1024 || norr.text.has_control(id) { return .None }
+    .Some((id, "$url$fragment"))
 }

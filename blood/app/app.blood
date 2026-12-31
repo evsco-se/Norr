@@ -38,6 +38,10 @@ linear struct App {
     /// Shared by every window. A write invalidates every earlier selection.
     vault_revision: u64 = 1
     last_fill: u32 = 0
+    last_capture: u32 = 0
+    last_http: u32 = 0
+    ai_workers: Vec<u32> = []
+    install: Option<Install> = .None
     scripts: Scripts = Scripts {}
 
     tabs: Vec<Tab> = []
@@ -582,6 +586,7 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
             if a.tabs[a.active].login_site() is .Some(_) { a.show_panel("vault") } else { a.open_page("losenord") }
         }
         .Scripts => a.show_panel("scripts")
+        .Assistant => { if a.settings.browser_ai { a.show_panel("assistant") } }
         .Back | .Forward | .Reload | .Refresh => {
             if Win.field_focused() { a.sync(true) }
             if !a.panel.docked { a.hide_panel() }
@@ -722,6 +727,7 @@ fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act 
             'B' => .ToggleBar
             'K' => .Scripts
             'P' => .Vault
+            'A' => .Assistant
             'I' => .DevTools
             'S' => .Shield
             0x09 => .Previous
