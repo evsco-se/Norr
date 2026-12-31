@@ -270,6 +270,10 @@ function renderSettings() {
         else set('search_engine', value);
       }), customRow(),
       flag(tr('Förslag i adressfältet'), tr('Från din historik och dina bokmärken på den här datorn. Inget skickas medan du skriver.'), 'suggestions')),
+    ...group('ai', tr('AI i Norr'),
+      flag(tr('Aktivera AI-assistenten'),
+        tr('Öppna chatten med {keys} och välj en lokal modell eller ett API för att sammanfatta sidor och skapa skript. När du stänger av AI spärras även AI-anrop från skript. Sparade chattar och nycklar finns kvar.')
+          .replace('{keys}', shortcutText('Ctrl+Skift+A')), 'browser_ai')),
     ...group('utseende', tr('Utseende'),
       choice(tr('Tema i Norr'), tr('Ändrar färgerna i menyer, verktygsfält och på Norrs egna sidor.'), 'ui_theme',
         [['dark', tr('Mörkt')], ['light', tr('Ljust')]]),
@@ -313,6 +317,7 @@ function renderSettings() {
       [tr('Sök på sidan'), 'Ctrl+F'], [tr('Skriv ut'), 'Ctrl+P'], [tr('Helskärm'), 'F11'], [tr('Zooma'), 'Ctrl+plus / minus / 0'],
       [tr('Spara bokmärke'), 'Ctrl+D'], [tr('Bokmärkesfältet'), 'Ctrl+Skift+B'], [tr('Bokmärken'), 'Ctrl+Skift+O'], [tr('Historik'), 'Ctrl+H'],
       [tr('Hämtade filer'), 'Ctrl+J'], [tr('Lösenord'), 'Ctrl+Skift+P'], [tr('Webbskript'), 'Ctrl+Skift+K'], [tr('Bild-i-bild'), 'Alt+P'],
+      [tr('AI-assistent (om aktiverad)'), 'Ctrl+Skift+A'],
       [tr('Källkod'), 'Ctrl+U'], [tr('Granska'), 'F12'], [tr('Inställningar'), 'Ctrl+,'], [tr('Rensa data'), 'Ctrl+Skift+Delete']
     ].map(([name, keys]) => h('div', {}, h('span', {}, name), h('kbd', {}, shortcutText(keys)))))),
     ...group('om', tr('Om Norr'),
@@ -641,6 +646,12 @@ function receivePage(event) {
   }
   if (data?.event === 'error' && currentScreen === 'settings') {
     return receivePanelMessage({data: {...data, text: tr(data.text)}});
+  }
+  if (data?.event === 'browserAiChanged' && config) {
+    // Keep an open settings tab in sync without losing edits in other fields.
+    config.values.browser_ai = data.browserAi;
+    root.querySelector('[data-key=browser_ai]')?.setAttribute('aria-checked', String(data.browserAi));
+    return;
   }
   if (data?.event === 'settings') {
     config = data;

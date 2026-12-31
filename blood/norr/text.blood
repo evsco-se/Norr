@@ -1,0 +1,114 @@
+/// Text rules that several parts share. White space and control characters are what Unicode says,
+/// as in the Rust version, where `std.text` only looks at ASCII.
+namespace norr.text
+
+/// How many bytes the white space at `at` takes. 0 when something else is there.
+pub fn space_len(text: [u8], at: u64) -> u64 {
+    let c = text[at]
+    if c <= ' ' { return if c == ' ' || (c >= '\t' && c <= '\r') { 1 } else { 0 } }
+    if c < 0xC2 || at + 1 >= text.len() { return 0 }
+    let second = text[at + 1]
+    if c == 0xC2 { return if second == 0x85 || second == 0xA0 { 2 } else { 0 } }
+    if at + 2 >= text.len() { return 0 }
+    let tail = (second.to_u32() << 8) | text[at + 2].to_u32()
+    let space = match c {
+        0xE1 => tail == 0x9A80
+        0xE2 => (tail >= 0x8080 && tail <= 0x808A) || tail == 0x80A8 || tail == 0x80A9 || tail == 0x80AF || tail == 0x819F
+        0xE3 => tail == 0x8080
+        _ => false
+    }
+    if space { 3 } else { 0 }
+}
+
+/// Where `text[from..to]` starts and ends without the white space around it.
+pub fn trim_range(text: [u8], from: u64, to: u64) -> (u64, u64) {
+    let start = from
+    let end = to
+    while start < end {
+        let n = space_len(text[..end], start)
+        if n == 0 { break }
+        start += n
+    }
+    while end > start {
+        let last = end - 1
+        while last > start && text[last] & 0xC0 == 0x80 { last -= 1 }
+        if last + space_len(text[..end], last) != end { break }
+        end = last
+    }
+    (start, end)
+}
+
+pub fn trim(text: str) -> str {
+    let (from, to) = trim_range(text, 0, text.len())
+    text[from..to].clone()
+}
+
+/// Whether there is white space anywhere in `text`.
+pub fn has_space(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        if space_len(text, i) > 0 { return true }
+    }
+    false
+}
+
+/// Whether the character at `at` is a control character: U+0000 to U+001F and U+007F to U+009F.
+@inline
+priv fn is_control(text: [u8], at: u64) -> bool {
+    let c = text[at]
+    c < ' ' || c == 0x7F || (c == 0xC2 && at + 1 < text.len() && text[at + 1] < 0xA0)
+}
+
+pub fn has_control(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        if is_control(text, i) { return true }
+    }
+    false
+}
+
+/// The first `most` characters of `text`, not counting control characters, which are left out.
+pub fn printable(text: str, most: u64) -> str {
+    let t: [u8] = text
+    let kept: Vec<u8> = []
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < t.len() && count < most {
+        let next = i + 1
+        while next < t.len() && t[next] & 0xC0 == 0x80 { next += 1 }
+        if !is_control(t, i) {
+            kept.push_bytes(t[i..next])
+            count += 1
+        }
+        i = next
+    }
+    kept.into_str_lossy()
+}
+
+/// Where the first of `stops` is in `text`, or its length.
+pub fn find_any(text: [u8], stops: [u8]) -> u64 {
+    for i in 0..text.len() {
+        for s in stops {
+            if text[i] == s { return i }
+        }
+    }
+    text.len()
+}
+
+/// Whether `text` is `lower`, which is in lowercase, apart from the case of ASCII letters.
+pub fn is_word(text: [u8], lower: [u8]) -> bool {
+    if text.len() != lower.len() { return false }
+    for i in 0..text.len() {
+        if std.text.ascii_lower(text[i]) != lower[i] { return false }
+    }
+    true
+}
+
+/// `host` without the dots at its end, which DNS allows but does not need.
+pub fn without_end_dots(host: [u8]) -> [u8] {
+    let n = host.len()
+    while n > 0 && host[n - 1] == '.' { n -= 1 }
+    host[..n]
+}
+
+/// `text` in lowercase. The Turkish `İ` becomes two characters, as Unicode says, where `std.text`
+/// keeps to one.
+pub fn lower(text: str) -> str { std.text.lower(text.replace("İ", "i\u{307}")) }

@@ -1,0 +1,342 @@
+/// The bookmark bar, and what can be dropped in the window.
+namespace app
+
+struct BarPlace {
+    /// From the left edge of the window.
+    x: f32
+    w: f32
+    what: BarThing
+    text: str = ""
+    icon: u32 = 0
+}
+
+enum BarThing {
+    Page(u64)
+    Folder(str)
+    /// A button for those that there was no room for, from this one on.
+    More(u64)
+    /// What is said when there are no bookmarks.
+    Hint
+}
+
+/// Finds the places for the bookmarks.
+fn App.lay_bar(mut a: App) needs { Win } {
+    a.bar = []
+    let area = a.layout.bar
+    if area.h == 0.0 { return }
+    let end = area.x + area.w - 46.0
+    let x = area.x + 10.0
+    let n: u64 = 0
+    for thing in a.bookmarks.bar() {
+        let (text, icon, what): (str, u32, BarThing) = match thing {
+            .Page(i) => {
+                let b = a.bookmarks.items[i]
+                (shorten(if b.title.is_empty() { b.url } else { b.title }, 60), a.icons.image_of(b.url), BarThing.Page(i))
+            }
+            .Folder(name) => (shorten(name, 60), 0, BarThing.Folder(name.clone()))
+        }
+        let w = std.f32.clamp(Win.measure(text, PLAIN) + 42.0, 44.0, 178.0)
+        if x + w > end {
+            a.bar.push(BarPlace { x: end + 6.0, w: 32.0, what: .More(n) })
+            break
+        }
+        a.bar.push(BarPlace { x, w, what, text, icon })
+        x += w + 3.0
+        n += 1
+    }
+    if a.bookmarks.items.is_empty() {
+        a.bar.push(BarPlace { x: area.x + 16.0, w: 640.0, what: .Hint, text: a.tr("Dra länkar hit eller tryck på stjärnan för att spara bokmärken.") })
+    }
+}
+
+fn App.bookmarks_changed(mut a: App) needs { Desk } {
+    a.unsaved.bookmarks = true
+    a.keep_bookmarked()
+    a.lay_bar()
+    a.redraw()
+}
+
+/// What is in the bar at a place, or `.None` outside it.
+fn App.bar_hit(a: App, x: f32, y: f32) -> Option<Act> {
+    if !a.layout.bar.holds(x, y) { return .None }
+    for i in 0..a.bar.len() {
+        if !(a.bar[i].what is .Hint) && x >= a.bar[i].x && x < a.bar[i].x + a.bar[i].w { return .Some(.Bar(i)) }
+    }
+    .Some(.None)
+}
+
+fn App.in_folder(a: App, name: str) -> Vec<u64> { [i for i in 0..a.bookmarks.items.len() if a.bookmarks.items[i].folder == name] }
+
+/// Menu rows for bookmarks.
+fn App.bookmark_rows(a: App, places: [u64]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in places {
+        if rows.len() == 200 { break }
+        let b = a.bookmarks.items[i]
+        rows.push(icon_row(a.icons.image_of(b.url), 0xe774, shorten(if b.title.is_empty() { b.url } else { b.title }, 90), "", .Open(b.url.clone())))
+    }
+    rows
+}
+
+fn App.bar_click(mut a: App, at: u64, front: bool) needs { Desk } {
+    if at >= a.bar.len() { return }
+    let x = a.bar[at].x
+    let y = a.layout.top - 2.0
+    match a.bar[at].what.clone() {
+        .Page(i) => {
+            let url = a.bookmarks.items[i].url.clone()
+            if front { a.navigate(url) } else { a.open_beside(url, false) }
+        }
+        .Folder(name) => {
+            if !front { return a.open_folder(name) }
+            let rows = a.bookmark_rows(a.in_folder(name))
+            a.show_menu(.Menu, .Bar(at), rows, MenuPlace { x, y, w: 300.0 })
+        }
+        .More(from) => {
+            let rows: Vec<Row> = []
+            let n: u64 = 0
+            for thing in a.bookmarks.bar() {
+                if n >= from {
+                    match thing {
+                        .Page(i) => rows.append_move(a.bookmark_rows([i]))
+                        .Folder(name) => rows.push(row(0xe8b7, shorten(name, 90), "", .Folder(name.clone())))
+                    }
+                }
+                n += 1
+            }
+            a.show_menu(.Menu, .Bar(at), rows, MenuPlace { x: x + 32.0, y, w: 300.0, from_right: true })
+        }
+        .Hint => {}
+    }
+}
+
+/// Opens the bookmarks in a folder in tabs of their own, at most 30 of them.
+fn App.open_folder(mut a: App, name: str) needs { Desk } {
+    let places = a.in_folder(name)
+    places.reverse()
+    places.truncate(30)
+    let urls: Vec<str> = [a.bookmarks.items[i].url.clone() for i in places]
+    for url in urls { a.open_beside(url, false) }
+}
+
+/// What is being dragged in the window.
+enum Drag {
+    None
+    /// A tab, by its number.
+    Tab(u32)
+    /// A bookmark in the bar, by its address.
+    Bookmark(str)
+    /// The page's address, from the symbol beside it.
+    Link { url: str, title: str }
+}
+
+/// Where something is dropped.
+@derive(Copy, Eq)
+enum Target {
+    Tabs(u64)
+    /// Before this bookmark.
+    Bar(u64)
+    /// In the folder at this place in the bar.
+    Folder(u64)
+    Address
+}
+
+fn App.target_at(a: App, x: f32, y: f32) -> Option<Target> {
+    let l = a.layout
+    if a.window.full_screen || x < 0.0 || y < 0.0 || x > l.w { return .None }
+    if l.vertical && x < l.side { return .Some(.Tabs(l.slot(x, y)?)) }
+    if !l.vertical && y < TAB_ROW { return .Some(.Tabs(l.slot(x, y)?)) }
+    if y < l.top - l.bar.h { return .Some(.Address) }
+    if !l.bar.holds(x, y) { return .None }
+    for i in 0..a.bar.len() {
+        let b = a.bar[i]
+        match b.what {
+            .Folder(_) => { if x >= b.x && x < b.x + b.w { return .Some(.Folder(i)) } }
+            .Page(n) => { if x < b.x + b.w / 2.0 { return .Some(.Bar(n)) } }
+            _ => {}
+        }
+    }
+    .Some(.Bar(a.bookmarks.items.len()))
+}
+
+/// Shows where something would be dropped.
+fn App.mark_target(mut a: App, at: Option<Target>) needs { Win } {
+    let mark: Option<(bool, f32)> = .None
+    let hover: Act = .None
+    match at {
+        .Some(.Tabs(slot)) => mark = .Some((false, a.layout.slot_at(slot)))
+        .Some(.Bar(n)) => {
+            let x = a.layout.bar.x + 12.0
+            for b in a.bar {
+                match b.what {
+                    .Page(i) => {
+                        if i == n {
+                            x = b.x - 1.0
+                            break
+                        }
+                        x = b.x + b.w + 1.0
+                    }
+                    .Folder(_) => x = b.x + b.w + 1.0
+                    _ => {}
+                }
+            }
+            mark = .Some((true, x))
+        }
+        .Some(.Folder(i)) => hover = .Bar(i)
+        _ => {}
+    }
+    if a.mark == mark && a.window.hover == hover { return }
+    a.mark = mark
+    a.window.hover = hover
+    a.redraw()
+}
+
+/// What was dropped from outside the window: files, a link with its title, or a text.
+fn App.dropped(mut a: App, x: f32, y: f32, kind: i64, text: str) needs { Desk } {
+    a.mark_target(.None)
+    let .Some(target) = a.target_at(x, y) else { return }
+    let n: u64 = 0
+    for (url, title) in a.dropped_links(kind, text) {
+        match target {
+            .Address if n == 0 => a.navigate(url)
+            .Address | .Tabs(_) => {
+                a.open_beside(url, true)
+                if target is .Tabs(slot) && a.tabs[a.active].url == url {
+                    let id = a.tabs[a.active].id
+                    a.move_tab(id, slot + n)
+                }
+            }
+            _ => a.save_dropped(target, url, title)
+        }
+        n += 1
+    }
+}
+
+/// The addresses in what was dropped, with their titles.
+priv fn App.dropped_links(a: App, kind: i64, text: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let lines: Vec<str> = [norr.text.trim(line) for line in text.split("\n") if !norr.text.trim(line).is_empty()]
+    if lines.is_empty() { return out }
+    match kind {
+        // Files, one on each line.
+        0 => {
+            for line in lines {
+                if out.len() == 20 { break }
+                let url = shortcut_url(line) ?? norr.user.local_file(line) ?? ""
+                if !url.is_empty() { out.push((url, "")) }
+            }
+        }
+        // A link, with its title on the second line.
+        1 => { if norr.user.web_url(lines[0]) is .Some(url) { out.push((url.text, if lines.len() > 1 { norr.text.printable(lines[1], 200) } else { "" })) } }
+        // Any text. It is looked up like something that the user writes.
+        _ => {
+            let words = std.text.join(lines, " ")
+            if norr.user.resolve(norr.text.printable(words, 2000), a.settings.search_address()) is .Some(url) { out.push((url, "")) }
+        }
+    }
+    out
+}
+
+/// The address in a Windows internet shortcut.
+priv fn shortcut_url(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !std.text.ascii_lower_str(path).ends_with(".url") { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, 65_536) else { return .None }
+    for line in bytes.into_str_lossy().split("\n") {
+        let clean = norr.text.trim(line)
+        if clean.starts_with("URL=") { return .Some(norr.user.web_url(clean[4..])?.text) }
+    }
+    .None
+}
+
+/// Saves a link where it was dropped in the bar. A bookmark that exists is moved there.
+fn App.save_dropped(mut a: App, target: Target, url: str, title: str) needs { Desk } {
+    let folder = if target is .Folder(i) && a.bar[i].what is .Folder(name) { name.clone() } else { "" }
+    let known = a.bookmarks.find(url)
+    let name = if title.is_empty() { norr.user.host_of(url) ?? url.clone() } else { title.clone() }
+    if known is .None && (try a.bookmarks.put(.None, url, name, "")) is .Err(_) { return }
+    let from = known ?? a.bookmarks.items.len() - 1
+    let .Some(item) = a.bookmarks.items.try_remove(from) else { return }
+    item.folder = folder
+    let to = if target is .Bar(n) { n } else { a.bookmarks.items.len() }
+    if known is .Some(_) && from < to { to -= 1 }
+    let _ = a.bookmarks.items.insert(std.num.min(to, a.bookmarks.items.len()), item) ?? ()
+    a.bookmarks_changed()
+}
+
+fn App.move_tab(mut a: App, id: u32, slot: u64) needs { Win } {
+    let .Some(from) = a.place_of(id) else { return }
+    let current = a.tabs[a.active].id
+    let .Some(t) = a.tabs.try_remove(from) else { return }
+    let to = allowed_slot(if slot > from { slot - 1 } else { slot }, t.pinned, a.pins(), a.tabs.len())
+    let _ = a.tabs.insert(to, t) ?? ()
+    a.active = a.place_of(current) ?? 0
+    a.window.follow = true
+    a.relayout()
+}
+
+/// The mouse moves with a button down. Answers whether something is being dragged.
+fn App.drag_to(mut a: App, at: Spot) -> bool needs { Desk } {
+    if a.drag is .None {
+        let .Some((0, what)) = a.window.pressed else { return false }
+        let from = a.window.pressed_at
+        if std.f32.abs(at.x - from.x) < 6.0 && std.f32.abs(at.y - from.y) < 6.0 { return false }
+        a.drag = a.dragged_by(what)
+        if a.drag is .None { return false }
+        a.hide_menu()
+    }
+    let target = a.target_at(at.x, at.y)
+    if target == .Some(.Address) { target = .None }
+    a.mark_target(target)
+    Win.cursor(if target is .Some(_) { 1 } else { 2 })
+    true
+}
+
+/// What moves when the mouse is dragged from here.
+priv fn App.dragged_by(a: App, what: Act) -> Drag {
+    match what {
+        .Tab(i) => if i < a.tabs.len() { .Tab(a.tabs[i].id) } else { .None }
+        .Bar(i) => if a.bar[i].what is .Page(n) { .Bookmark(a.bookmarks.items[n].url.clone()) } else { .None }
+        .SiteIcon => {
+            let t = a.tabs[a.active]
+            if t.is_web() && !t.private { .Link { url: t.url.clone(), title: t.title.clone() } } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// The button was let go, or the drag was broken off when `at` is `.None`. Answers whether
+/// something was dragged.
+fn App.end_drag(mut a: App, at: Option<Spot>) -> bool needs { Desk } {
+    let drag = std.mem.replace(mut a.drag, Drag.None)
+    if drag is .None { return false }
+    a.mark_target(.None)
+    Win.cursor(0)
+    let .Some(end) = at else { return true }
+    let .Some(target) = a.target_at(end.x, end.y) else { return true }
+    if target == .Address { return true }
+    match drag {
+        .None => {}
+        .Tab(id) => {
+            if target is .Tabs(slot) {
+                a.move_tab(id, slot)
+            } else if a.place_of(id) is .Some(i) {
+                let t = a.tabs[i].clone()
+                if !t.private && t.is_web() && !t.source.is_shown() { a.save_dropped(target, t.url, t.title) }
+            }
+        }
+        .Link { url, title } => if target is .Tabs(_) { a.open_beside(url, false) } else { a.save_dropped(target, url, title) }
+        .Bookmark(url) => {
+            if target is .Tabs(_) { return a.open_dragged(url) }
+            if a.bookmarks.find(url) is .Some(n) {
+                let title = a.bookmarks.items[n].title.clone()
+                a.save_dropped(target, url, title)
+            }
+        }
+    }
+    true
+}
+
+priv fn App.open_dragged(mut a: App, url: str) -> bool needs { Desk } {
+    a.open_beside(url, false)
+    true
+}

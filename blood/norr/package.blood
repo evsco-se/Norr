@@ -1,0 +1,10 @@
+/// Norr in Blood. `filter/` is the ad blocker, `user/` keeps settings, bookmarks and history,
+/// and `script/` holds the rules for the user's scripts. `../tools` compares it all with the Rust
+/// version. See ../PORTING.md for what is ported and how it is checked.
+Package {
+    name: "norr"
+    version: "0.8.1"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }, Dep { name: "regex", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

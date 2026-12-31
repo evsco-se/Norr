@@ -10,7 +10,7 @@ function codeDrawer(tools, clear, prefs, ai) {
   for (const [id, label, content] of tools) {
     const tool = h('div', {class: 'tool-panel', role: 'tabpanel', id: 'tool-' + id}, content);
     if (content.tagName === 'DETAILS') content.open = true;
-    const tab = h('button', {role: 'tab', 'data-tool': id, 'aria-controls': tool.id,
+    const tab = h('button', {role: 'tab', 'data-tool': id, 'aria-controls': tool.id, hidden: id === 'ai' && !state.browserAi,
       onClick: () => show(id)}, id === 'ai' && icon('sparkles', 14), label);
     entries.push({id, tool, tab});
     tabs.append(tab);
@@ -18,6 +18,7 @@ function codeDrawer(tools, clear, prefs, ai) {
   }
   tabs.append(h('span', {class: 'grow'}), clear);
   function show(id) {
+    if (id === 'ai' && !state.browserAi) return;
     for (const entry of entries) {
       entry.tool.hidden = entry.id !== id;
       entry.tab.setAttribute('aria-selected', String(entry.id === id));
@@ -44,7 +45,12 @@ function codeDrawer(tools, clear, prefs, ai) {
     node.style.height = height + 'px';
   };
   show('blocks');
-  return {node, show};
+  function enableAi(enabled) {
+    const entry = entries.find(e => e.id === 'ai');
+    entry.tab.hidden = !enabled;
+    if (!enabled && !entry.tool.hidden) show('console');
+  }
+  return {node, show, enableAi};
 }
 
 // The only script commands accepted from a worker are these page operations,
@@ -314,6 +320,7 @@ function codeStudio(draft, prefs, back, save, pick, newFile, unsaved) {
       return send({cmd: 'fileSave', run: task.run, id, name, text: content});
     }
     if (op === 'ai' && !askingFile) {
+      if (!state.browserAi) return reply(task, id, false, tr('AI är avstängt i Inställningar.'));
       drawer.show('ai');
       ai.ask(args[0], task.run).then(value => reply(task, id, true, value),
         error => reply(task, id, false, error.message));
@@ -362,6 +369,7 @@ function codeStudio(draft, prefs, back, save, pick, newFile, unsaved) {
     send({cmd: 'codeStart', run, recipe: {...draft, name: draft.name.trim() || 'JavaScript'}});
   }
   function receive(data) {
+    if (data.event === 'state') drawer.enableAi(data.browserAi);
     if (['aiReply','aiState','aiStorageError','aiDownload','state','pageChanged'].includes(data.event)) ai.receive(data);
     if (data.event === 'pageChanged') { stop(tr('Sidan ändrades.')); return; }
     if (!session || data.run !== session.run) return;

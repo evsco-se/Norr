@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="sv" data-sida="bilder">
+<head><meta charset="utf-8"><title>Testsida: bilder</title><link rel="stylesheet" href="stil.css"><script src="matning.js"></script></head>
+<body>
+<h1>Många bilder</h1>
+<div class="galleri"><!--BILDER--></div>
+<script>
+// Klar betyder att alla bilder är hämtade och avkodade, inte bara att filerna har kommit fram.
+window.matarbete = new Promise(function (klar) {
+  addEventListener("load", function () {
+    Promise.all(Array.from(document.images, function (b) { return b.decode(); })).then(klar, klar);
+  });
+});
+</script>
+</body></html>

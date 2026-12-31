@@ -1,5 +1,14 @@
 {
   "Accentfärg": ["Accent color","Akzentfarbe","Color de acento","Couleur d’accentuation"],
+  "AI i Norr": ["AI in Norr","KI in Norr","IA en Norr","IA dans Norr"],
+  "Aktivera AI-assistenten": ["Enable the AI assistant","KI-Assistenten aktivieren","Activar el asistente de IA","Activer l’assistant IA"],
+  "Öppna chatten med {keys} och välj en lokal modell eller ett API för att sammanfatta sidor och skapa skript. När du stänger av AI spärras även AI-anrop från skript. Sparade chattar och nycklar finns kvar.": [
+    "Open the chat with {keys} and choose a local model or an API to summarize pages and create scripts. Turning off AI also blocks AI requests from scripts. Saved chats and keys are kept.",
+    "Öffnen Sie den Chat mit {keys} und wählen Sie ein lokales Modell oder eine API, um Seiten zusammenzufassen und Skripte zu erstellen. Wenn Sie die KI ausschalten, werden auch KI-Anfragen aus Skripten blockiert. Gespeicherte Chats und Schlüssel bleiben erhalten.",
+    "Abre el chat con {keys} y elige un modelo local o una API para resumir páginas y crear scripts. Al desactivar la IA también se bloquean las solicitudes de los scripts a la IA. Se conservan los chats y las claves guardados.",
+    "Ouvrez le chat avec {keys} et choisissez un modèle local ou une API pour résumer des pages et créer des scripts. La désactivation de l’IA bloque aussi les requêtes des scripts à l’IA. Les conversations et les clés enregistrées sont conservées."
+  ],
+  "AI-assistent (om aktiverad)": ["AI assistant (if enabled)","KI-Assistent (falls aktiviert)","Asistente de IA (si está activo)","Assistant IA (si activé)"],
   "Anpassas för kontrast i ljust och mörkt läge.": ["Adjusted for contrast in light and dark modes.","Angepasst an den Kontrast im hellen und dunklen Modus.","Se ajusta al contraste en los modos claro y oscuro.","Ajustée pour assurer le contraste en mode clair et sombre."],
   "Lodräta flikar": ["Vertical tabs","Vertikale Tabs","Pestañas verticales","Onglets verticaux"],
   "Visa fliknamn i sidofältet": ["Show tab names in the sidebar","Tab-Namen in der Seitenleiste anzeigen","Mostrar nombres de pestañas en la barra lateral","Afficher les noms des onglets dans la barre latérale"],

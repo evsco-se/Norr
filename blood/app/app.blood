@@ -1,0 +1,707 @@
+/// The window with its tabs, and what the user can do with them.
+namespace app
+
+linear struct App {
+    profile: str
+    store: norr.user.Store
+    settings: norr.user.Settings
+    bookmarks: norr.user.Bookmarks
+    domains: norr.user.PrivateDomains
+    /// Newest first.
+    history: Vec<norr.user.Visit>
+    /// Addresses of closed tabs, the last one first.
+    closed: Vec<str>
+    /// The tabs from last time, until the user has them back.
+    previous: Vec<norr.user.SavedTab>
+    /// Where the private tabs do not block. Forgotten with the last of them.
+    private_exceptions: Vec<str> = []
+    unsaved: Unsaved = Unsaved {}
+    saved_session: norr.user.Session = norr.user.Session {}
+
+    words: Words = Words {}
+    theme: Theme
+    filter: Filter
+    icons: Icons = Icons {}
+    downloads: Downloads = Downloads {}
+    documents: Documents = Documents {}
+    updating: Updating = Updating {}
+    panel: Panel = Panel {}
+    scripts: Scripts = Scripts {}
+
+    tabs: Vec<Tab> = []
+    active: u64 = 0
+    last_id: u32 = 0
+    /// Whether WebView2 has started.
+    ready: bool = false
+    /// What waits for the engine to finish what it is doing.
+    tasks: Vec<Task> = []
+    closing: bool = false
+
+    window: Window = Window {}
+    layout: Layout
+    bar: Vec<BarPlace> = []
+    menu: Menu = Menu {}
+    drag: Drag = .None
+    /// A mark where something will be dropped: in the bookmark bar, and how far in.
+    mark: Option<(bool, f32)> = .None
+    /// The text that was completed in the address field, and its address.
+    completed: Option<(str, str)> = .None
+    /// Whether the last key took something away, so that nothing is completed.
+    erased: bool = false
+    /// The address field is being changed by Norr and not by the user.
+    filling: bool = false
+    video_search: VideoSearch = VideoSearch {}
+    ticks: u64 = 0
+    /// The pages that wait for an answer from Windows or the engine: a folder, that data has been
+    /// cleared, and the list of permissions.
+    asks_folder: u32 = 0
+    asks_clear: u32 = 0
+    asks_rights: u32 = 0
+}
+
+/// What the window looks like now. The size is in pixels.
+struct Window {
+    w: i32 = 0
+    h: i32 = 0
+    scale: f32 = 1.0
+    maximized: bool = false
+    minimized: bool = false
+    full_screen: bool = false
+    /// Tabs at the side: the first one shown, and whether the active one must be seen.
+    first: u64 = 0
+    follow: bool = true
+    wheel: i64 = 0
+    /// The user opened the side although the window is narrow.
+    keep_wide: bool = false
+    hover: Act = .None
+    /// The user is in the address field.
+    writes: bool = false
+    /// Where the pointer was last.
+    mouse: Spot = Spot {}
+    /// The button that is down, and where that was.
+    pressed: Option<(i64, Act)> = .None
+    pressed_at: Spot = Spot {}
+    title: str = ""
+    /// Asked to be drawn again shortly.
+    waits: bool = false
+}
+
+/// A place in the window.
+@derive(Copy)
+struct Spot {
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+/// What has changed since the profile was saved.
+@derive(Copy)
+struct Unsaved {
+    settings: bool = false
+    bookmarks: bool = false
+    history: bool = false
+    closed: bool = false
+    /// The user has been told that saving failed.
+    told: bool = false
+}
+
+/// Something to do when the engine is not in the middle of something else.
+enum Task {
+    Do(Act)
+    Open { url: str, front: bool, private: bool }
+    /// Opens the window that a page asked for.
+    Adopt { url: str, window: u32, front: bool, private: bool }
+    /// Goes to an address in this tab, if it is still the one that the user sees.
+    Go(u32, str)
+    Close(u32)
+    /// A private page could not be made.
+    PrivateFailed(u32)
+    FullScreen(bool)
+    Notice(str)
+    /// Cannot go on. Tells why and ends Norr.
+    Fatal(str)
+    SaveAs(u32)
+    /// A message from one of Norr's own pages: the tab, its document and the text.
+    Message(u32, i64, str)
+    PanelMessage(str)
+    HidePanel
+}
+
+/// The timers.
+const TICK_TIMER: u32 = 1
+const PAINT_TIMER: u32 = 2
+
+fn App.post(mut a: App, move task: Task) needs { Win } {
+    a.tasks.push(task)
+    Win.later()
+}
+
+fn App.tr(a: App, text: str) -> str { a.words.tr(text) }
+
+/// Tells the user something in a dialog.
+fn App.notice(mut a: App, text: str) needs { Win } { a.post(.Notice(text.clone())) }
+
+fn App.place_of(a: App, id: u32) -> Option<u64> { a.tabs.find_index { t => t.id == id } }
+
+fn App.is_active(a: App, i: u64) -> bool { i == a.active }
+
+fn App.pins(a: App) -> u64 { a.tabs.count { t => t.pinned } }
+
+fn App.new_id(mut a: App) -> u32 {
+    a.last_id += 1
+    a.last_id
+}
+
+/// What a tab is called before its page has said its name.
+fn App.label(a: App, url: str) -> str {
+    if norr.user.page_name(url) is .Some(name) {
+        return a.tr(match name {
+            "installningar" => "Inställningar"
+            "bokmarken" => "Bokmärken"
+            "historik" => "Historik"
+            "hamtat" => "Hämtade filer"
+            "losenord" => "Lösenord"
+            "skydd" => "Annonsblockering"
+            "inkognito" => "Alltid inkognito"
+            "om" => "Om Norr"
+            _ => "Skript"
+        })
+    }
+    if url == HOME { return a.tr("Ny flik") }
+    if url.starts_with("file:///") {
+        let at = url.rfind("/") ?? 0
+        return url[at + 1..].clone()
+    }
+    if source_target(url) is .Some(page) { return "Källkod – ${norr.user.host_of(page) ?? page}" }
+    norr.user.host_of(url) ?? a.tr("Läser in …")
+}
+
+/// Whether the user wants this address in a private tab.
+fn App.needs_private(a: App, url: str) -> bool { !url.starts_with(HOME) && a.domains.covers(url) }
+
+/// Whether requests are stopped on the page that a tab shows.
+fn App.protects(a: App, private: bool, url: str) -> bool {
+    if !private { return a.settings.protects(url) }
+    let s = norr.user.Settings.new()
+    s.exceptions = a.private_exceptions.clone()
+    s.protects(url)
+}
+
+fn App.home(a: App) -> str { if a.settings.home_url.is_empty() { HOME } else { a.settings.home_url.clone() } }
+
+/// Opens an address in a new tab. `front` shows it at once.
+fn App.open(mut a: App, url: str, front: bool, private: bool) needs { Desk } { a.open_window(url, 0, front, private) }
+
+fn App.open_window(mut a: App, url: str, window: u32, front: bool, private: bool) needs { Desk } {
+    let private = norr.user.page_name(url) is .None && (private || a.needs_private(url))
+    a.start_private(private)
+    let id = a.new_id()
+    let label = a.label(url)
+    let t = Tab.new(id, url, private, label)
+    t.window = window
+    if !front && !a.tabs.is_empty() {
+        let at = std.num.max(a.active + 1, a.pins())
+        let _ = a.tabs.insert(at, t) ?? ()
+        a.connect(at)
+        a.relayout()
+        return
+    }
+    a.tabs.push(t)
+    let at = a.tabs.len() - 1
+    a.connect(at)
+    a.select(at)
+    if a.tabs[at].is_home() { a.focus_address() }
+}
+
+/// Private tabs begin with the same exceptions as the others, and keep their own from there.
+fn App.start_private(mut a: App, private: bool) {
+    if private && !a.tabs.any({ t => t.private }) { a.private_exceptions = a.settings.exceptions.clone() }
+}
+
+/// Opens an address beside the current tab, private if that one is.
+fn App.open_beside(mut a: App, url: str, front: bool) needs { Desk } {
+    let private = a.active < a.tabs.len() && a.tabs[a.active].private
+    a.open(url, front, private)
+}
+
+/// Asks the engine for the page of a tab, unless it waits to be chosen.
+fn App.connect(mut a: App, i: u64) needs { Win, Web } {
+    let t = a.tabs[i]
+    if !a.ready || t.waiting || t.ready { return }
+    if Web.open(t.id, if t.private { 1 } else { 0 }) < 0 { a.page_failed(i) }
+}
+
+fn App.page_failed(mut a: App, i: u64) needs { Win } {
+    if a.tabs[i].private {
+        a.post(.PrivateFailed(a.tabs[i].id))
+    } else {
+        a.post(.Fatal("Kunde inte öppna fliken. Uppdatera Microsoft Edge WebView2 Runtime och starta om Norr."))
+    }
+}
+
+/// Shows a tab.
+fn App.select(mut a: App, i: u64) needs { Desk } {
+    if i >= a.tabs.len() { return }
+    a.hide_menu()
+    a.hide_panel()
+    a.set_full_screen(false)
+    if a.active != i && a.active < a.tabs.len() { a.show_page(a.active, false) }
+    a.active = i
+    a.window.follow = true
+    if a.tabs[i].waiting {
+        a.tabs[i].waiting = false
+        a.tabs[i].asleep = false
+        a.tabs[i].loading = true
+        let url = a.tabs[i].url.clone()
+        a.tabs[i].page = url
+        a.connect(i)
+    }
+    a.relayout()
+    a.show_page(i, !a.window.minimized)
+    Win.act(FOCUS_WINDOW)
+    a.sync(true)
+    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
+}
+
+/// What `Win.act` can do.
+const MINIMIZE: u32 = 0
+const TOGGLE_MAXIMIZE: u32 = 1
+const ASK_TO_CLOSE: u32 = 2
+const DESTROY: u32 = 3
+const TO_FRONT: u32 = 4
+const FOCUS_WINDOW: u32 = 5
+
+/// What `Web.act` can do.
+const GO_BACK: u32 = 0
+const GO_FORWARD: u32 = 1
+const RELOAD: u32 = 2
+const STOP: u32 = 3
+const FIND: u32 = 4
+const PRINT: u32 = 5
+const FOCUS_PAGE: u32 = 6
+const DEV_TOOLS: u32 = 7
+
+/// The place of the page in the window, in pixels.
+fn App.page_area(a: App) -> (i32, i32, i32, i32) {
+    let x = pixels(a.layout.side, a.window.scale)
+    let y = pixels(a.layout.top, a.window.scale)
+    (x, y, std.num.max(a.window.w - x - a.panel_width(), 0), std.num.max(a.window.h - y, 0))
+}
+
+fn App.place_page(a: App, i: u64) needs { Web } {
+    let (x, y, w, h) = a.page_area()
+    let _ = Web.place(a.tabs[i].id, x, y, w, h, 0)
+}
+
+fn App.show_page(mut a: App, i: u64, visible: bool) needs { Desk } {
+    if visible {
+        a.tabs[i].rest.hidden_at = .None
+        a.tabs[i].rest.refused = false
+        a.tabs[i].wake()
+        a.place_page(i)
+    } else if a.tabs[i].rest.hidden_at is .None {
+        a.tabs[i].rest.hidden_at = .Some(std.sys.Clock.now())
+    }
+    let _ = Web.visible(a.tabs[i].id, visible)
+    if !visible { a.save_memory_of(i) }
+    if a.settings.auto_accept_cookies { a.answer_cookies(i, visible) }
+}
+
+/// Closes a tab. Closing the last one closes Norr.
+fn App.close_tab(mut a: App, i: u64) needs { Desk } {
+    a.hide_menu()
+    a.hide_panel()
+    if i >= a.tabs.len() { return }
+    if a.tabs.len() == 1 { return a.act(.Quit) }
+    let active = a.active
+    let .Some(t) = a.tabs.try_remove(i) else { return }
+    if !t.private && norr.user.is_restorable(t.url) && !a.needs_private(t.url) {
+        let _ = a.closed.insert(0, t.url.clone()) ?? ()
+        a.closed.truncate(norr.user.MAX_CLOSED)
+        a.unsaved.closed = true
+    }
+    a.active = if i < active { active - 1 } else { std.num.min(active, a.tabs.len() - 1) }
+    Web.close(t.id)
+    if t.window != 0 { let _ = Web.adopt(t.window, 0) }
+    a.icons.forget_tab(t.id)
+    if t.private && !a.tabs.any({ t => t.private }) { a.private_exceptions = [] }
+    if active == i { a.select(a.active) } else { a.relayout() }
+}
+
+/// Goes to an address in the current tab, or in a new one when it must be private and the tab is
+/// not, or the other way around.
+fn App.navigate(mut a: App, url: str) needs { Desk } {
+    if !a.panel.docked { a.hide_panel() }
+    a.hide_menu()
+    if a.tabs.is_empty() { return }
+    let i = a.active
+    if !a.tabs[i].private && a.needs_private(url) { return a.open(url, true, true) }
+    if a.tabs[i].private && norr.user.page_name(url) is .Some(_) { return a.open(url, true, false) }
+    Win.act(FOCUS_WINDOW)
+    a.go(i, url)
+    a.sync(true)
+    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
+}
+
+fn App.go(mut a: App, i: u64, url: str) needs { Win, Web } {
+    if url.starts_with("file:///") {
+        a.tabs[i].file = url.clone()
+    } else if !is_web(url) && !(a.tabs[i].trip == 0 && source_target(url) is .Some(_)) {
+        return
+    }
+    if !same_document(a.tabs[i].url, url) { a.clear_icon(i) }
+    a.tabs[i].url = url.clone()
+    if a.tabs[i].video.started { let _ = Web.go(a.tabs[i].id, url) }
+}
+
+/// The window's title.
+fn App.retitle(mut a: App) needs { Win } {
+    let t = a.tabs[a.active]
+    let title = if t.private { a.tr("Inkognito – Norr") } else { "${t.title} – Norr" }
+    if title == a.window.title { return }
+    Win.caption(title)
+    a.window.title = title
+}
+
+/// The text in the address field.
+fn App.address(a: App) -> str needs { Win } { read_text(256, { mut out => Win.field_get(mut out) }) }
+
+fn App.set_address(mut a: App, text: str) needs { Win } {
+    a.filling = true
+    Win.field_set(text)
+    a.filling = false
+}
+
+fn App.focus_address(mut a: App) needs { Win } {
+    Win.field_focus()
+    a.redraw()
+}
+
+/// Shows the address and the title of the current page. What the user is writing is left alone
+/// unless `force` is set.
+fn App.sync(mut a: App, force: bool) needs { Win } {
+    if a.tabs.is_empty() { return }
+    if force || !Win.field_focused() {
+        let t = a.tabs[a.active]
+        let text = if t.is_home() { "" } else { norr.user.display(t.url) }
+        if a.menu.kind == .Suggestions { a.hide_menu() }
+        a.set_address(text)
+    }
+    a.retitle()
+    if force { a.redraw() } else { a.redraw_soon() }
+}
+
+fn App.redraw(mut a: App) needs { Win } {
+    if a.window.waits {
+        a.window.waits = false
+        Win.timer(PAINT_TIMER, 0)
+    }
+    Win.redraw()
+}
+
+/// A page may change its title or stop requests many times in a row. That is drawn once.
+fn App.redraw_soon(mut a: App) needs { Win } {
+    if a.window.waits { return }
+    a.window.waits = true
+    Win.timer(PAINT_TIMER, 16)
+}
+
+fn App.is_wide(a: App) -> bool { a.settings.sidebar && (a.window.w.to_f32() / a.window.scale >= 860.0 || a.window.keep_wide) }
+
+/// Finds the places of everything again, after a change of size, tabs or settings.
+fn App.relayout(mut a: App) needs { Win } {
+    a.layout = Layout.new(Room {
+        w: a.window.w.to_f32() / a.window.scale
+        h: a.window.h.to_f32() / a.window.scale
+        pins: a.pins()
+        count: a.tabs.len()
+        active: a.active
+        vertical: a.settings.vertical_tabs
+        wide: a.is_wide()
+        bar: a.settings.bookmark_bar
+        full_screen: a.window.full_screen
+        private: a.active < a.tabs.len() && a.tabs[a.active].private
+        first: a.window.first
+        follow: a.window.follow
+    })
+    a.window.first = a.layout.first
+    a.window.follow = false
+    a.place_address()
+    a.redraw()
+}
+
+priv fn App.place_address(a: App) needs { Win } {
+    let (e, s) = (a.layout.edit, a.window.scale)
+    Win.field_place(pixels(e.x, s), pixels(e.y, s), pixels(e.w, s), pixels(e.h, s))
+}
+
+/// After a change that moves the page: a new size, or a part of the window that comes or goes.
+fn App.resize(mut a: App) needs { Desk } {
+    if a.window.minimized { return }
+    a.hide_menu()
+    a.relayout()
+    a.lay_bar()
+    a.set_tips()
+    let (x, y, w, h) = a.page_area()
+    Win.page_area(x, y, w, h)
+    if a.active < a.tabs.len() { a.place_page(a.active) }
+    a.place_panel()
+}
+
+fn App.set_full_screen(mut a: App, on: bool) needs { Desk } {
+    if a.window.full_screen == on { return }
+    a.window.full_screen = on
+    a.hide_menu()
+    Win.full_screen(on)
+    a.resize()
+}
+
+/// Whether a menu, a key or a button may do something with the current page. Norr's own pages and
+/// a page's source are left alone.
+priv fn App.on_web_page(a: App) -> bool {
+    let t = a.tabs[a.active]
+    t.is_web() && !t.source.is_shown()
+}
+
+/// Does what the user asks for.
+fn App.act(mut a: App, what: Act) needs { Desk } {
+    if a.tabs.is_empty() && what != .Quit { return }
+    let (i, n) = (a.active, a.tabs.len())
+    match what {
+        .None | .Caption => {}
+        .Tab(at) => a.select(at)
+        .CloseTab(at) => a.close_tab(at)
+        .Bar(at) => a.bar_click(at, true)
+        .Add => a.open(HOME, true, false)
+        .AddPrivate => a.open(HOME, true, true)
+        .Restore => {
+            if a.closed.is_empty() { return }
+            let url = a.closed.remove(0) ?? HOME
+            a.unsaved.closed = true
+            a.open(url, true, false)
+        }
+        .Next => a.select((i + 1) % n)
+        .Previous => a.select((i + n - 1) % n)
+        .Minimize => Win.act(MINIMIZE)
+        .Maximize => Win.act(TOGGLE_MAXIMIZE)
+        .Quit => Win.act(ASK_TO_CLOSE)
+        .Home => {
+            let home = a.home()
+            a.navigate(home)
+        }
+        .Settings => a.open_page("installningar")
+        .ClearData => a.open_page("installningar#rensa")
+        .Protection => a.open_page("skydd")
+        .About => a.open_page("om")
+        .Bookmarks => a.open_page("bokmarken")
+        .History => a.open_page("historik")
+        .Downloads => a.open_page("hamtat")
+        .ToggleSidebar => {
+            let wide = a.is_wide()
+            a.window.keep_wide = !wide && a.window.w.to_f32() < 860.0 * a.window.scale
+            a.settings.sidebar = !wide
+            a.unsaved.settings = true
+            a.window.follow = true
+            a.resize()
+        }
+        .ToggleBar => {
+            a.settings.bookmark_bar = !a.settings.bookmark_bar
+            a.unsaved.settings = true
+            a.resize()
+        }
+        .SiteIcon => a.site_menu()
+        .FullScreen => {
+            let on = !a.window.full_screen
+            a.set_full_screen(on)
+        }
+        .Find | .Print => {
+            let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
+            let _ = Web.act(a.tabs[i].id, if what == .Find { FIND } else { PRINT })
+        }
+        .DevTools => { let _ = Web.act(a.tabs[i].id, DEV_TOOLS) }
+        .Address => a.focus_address()
+        .ViewSource => a.view_source()
+        .PictureInPicture => a.find_video()
+        .Star => {
+            if a.tabs[i].private || !a.on_web_page() { return a.open_page("bokmarken") }
+            if a.bookmarks.find(a.tabs[i].url) is .None {
+                a.bookmarks.toggle(a.tabs[i].url, a.tabs[i].title)
+                a.bookmarks_changed()
+            }
+            a.show_panel("star")
+        }
+        .ToggleShield => a.toggle_shield()
+        .AcceptCookies => {
+            let on = !a.settings.auto_accept_cookies
+            a.settings.auto_accept_cookies = on
+            a.unsaved.settings = true
+            a.answer_cookies(i, on)
+        }
+        .SaveMemory => {
+            a.settings.sleep_tabs = !a.settings.sleep_tabs
+            a.unsaved.settings = true
+            if !a.settings.sleep_tabs { a.wake_all() }
+            a.redraw()
+        }
+        .Menu => a.main_menu()
+        .Tabs => a.show_panel("tabs")
+        .Shield => a.show_panel("shield")
+        .Scripts => a.show_panel("scripts")
+        .Back | .Forward | .Reload | .Refresh => {
+            if Win.field_focused() { a.sync(true) }
+            if !a.panel.docked { a.hide_panel() }
+            let id = a.tabs[i].id
+            let _ = Web.act(id, FOCUS_PAGE)
+            let _ = match what {
+                .Back => a.tabs[i].back && Web.act(id, GO_BACK)
+                .Forward => a.tabs[i].forward && Web.act(id, GO_FORWARD)
+                .Reload => Web.act(id, if a.tabs[i].loading { STOP } else { RELOAD })
+                _ => Web.act(id, RELOAD)
+            }
+        }
+        .ZoomIn | .ZoomOut | .ZoomReset => {
+            let id = a.tabs[i].id
+            let now = Web.zoom(id, 0.0)
+            let next = match what {
+                .ZoomIn => now + 0.1
+                .ZoomOut => now - 0.1
+                _ => a.settings.default_zoom.to_f64() / 100.0
+            }
+            let _ = Web.zoom(id, std.f64.clamp(next, 0.3, 4.0))
+        }
+    }
+}
+
+/// Opens one of Norr's own pages, in the tab that has it already if there is one.
+fn App.open_page(mut a: App, name: str) needs { Desk } {
+    let url = norr.user.page_url(name)
+    let page = norr.user.page_name(url) ?? ""
+    if (a.tabs.find_index { t => (norr.user.page_name(t.url) ?? "") == page }) is .Some(i) {
+        a.select(i)
+        if name.contains("#") { a.navigate(url) }
+        return
+    }
+    let t = a.tabs[a.active]
+    if t.is_home() && !t.private && !t.back { a.navigate(url) } else { a.open(url, true, false) }
+}
+
+/// Turns the blocking on or off for the site of the current page.
+priv fn App.toggle_shield(mut a: App) needs { Desk } {
+    let i = a.active
+    if !a.on_web_page() { return }
+    let url = a.tabs[i].url.clone()
+    let private = a.tabs[i].private
+    if private {
+        let s = norr.user.Settings.new()
+        s.exceptions = a.private_exceptions.clone()
+        s.toggle_protection(url)
+        a.private_exceptions = s.exceptions.clone()
+    } else {
+        a.settings.toggle_protection(url)
+        a.unsaved.settings = true
+    }
+    let video = has_video_filter(url)
+    for n in 0..a.tabs.len() {
+        a.tabs[n].forget_rules()
+        if video && a.tabs[n].private == private { a.install_video_filter(n, n == i) }
+    }
+    if !video { let _ = Web.act(a.tabs[i].id, RELOAD) }
+    a.redraw()
+}
+
+priv fn App.view_source(mut a: App) needs { Desk } {
+    let t = a.tabs[a.active]
+    if t.source.is_shown() { return }
+    if t.actual_url() is .Some(url) {
+        if url == t.url && norr.user.web_url(url) is .Some(page) {
+            let (address, private) = (source_of(without_fragment(page.text)), t.private)
+            return a.open(address, true, private)
+        }
+    }
+    a.notice("Det går inte att visa källkoden för den här sidan.")
+}
+
+/// The middle button opens things in a new tab, and closes tabs.
+fn App.middle_click(mut a: App, what: Act, front: bool) needs { Desk } {
+    let i = a.active
+    match what {
+        .Tab(at) | .CloseTab(at) => a.close_tab(at)
+        .Back | .Forward => {
+            let there = if what == .Back { a.tabs[i].back } else { a.tabs[i].forward }
+            if there { a.ask_steps(i, what == .Forward, front) }
+        }
+        .Reload => {
+            let url = a.tabs[i].url.clone()
+            if norr.user.web_url(url) is .Some(_) || source_target(url) is .Some(_) { a.open_beside(url, front) }
+        }
+        .Home => {
+            let home = a.home()
+            a.open_beside(home, front)
+        }
+        .Bar(at) => a.bar_click(at, false)
+        _ => {}
+    }
+}
+
+/// The commands of the keyboard. `mods` is 1 for ctrl, 2 for shift and 4 for alt, together.
+fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act {
+    let (ctrl, shift) = (mods & 5 == 1, mods & 2 != 0)
+    if key == 0x75 { return .Address } // F6
+    if mods & 5 == 4 {
+        return match key {
+            'D' => .Address
+            0x25 => .Back
+            0x27 => .Forward
+            0x24 => .Home
+            'F' => .Menu
+            'P' if !shift => .PictureInPicture
+            'B' if shift && vertical => .ToggleSidebar
+            _ => .None
+        }
+    }
+    if mods & 5 == 0 {
+        return match key {
+            0x74 => .Refresh // F5
+            0x7A if !shift => .FullScreen // F11
+            0x7B if !shift => .DevTools // F12
+            _ => .None
+        }
+    }
+    if !ctrl { return .None }
+    match key {
+        0x22 => return .Next // page down
+        0x21 => return .Previous
+        'R' => return .Refresh
+        0x6B | 0xBB => return .ZoomIn
+        0x6D | 0xBD => return .ZoomOut
+        _ => {}
+    }
+    if shift {
+        return match key {
+            'O' => .Bookmarks
+            0x2E => .ClearData
+            'W' => .Quit
+            'N' => .AddPrivate
+            'T' => .Restore
+            'B' => .ToggleBar
+            'K' => .Scripts
+            'I' => .DevTools
+            'S' => .Shield
+            0x09 => .Previous
+            _ => .None
+        }
+    }
+    match key {
+        'L' | 'K' | 'E' => .Address
+        0xBC => .Settings // ,
+        'T' => .Add
+        'H' => .History
+        'W' | 0x73 => .CloseTab(active)
+        'D' => .Star
+        'J' => .Downloads
+        'U' => .ViewSource
+        0x09 => .Next
+        '9' => .Tab(if tabs > 0 { tabs - 1 } else { 0 })
+        '0' => .ZoomReset
+        _ => if key >= '1' && key <= '8' { .Tab((key - '1').to_u64()) } else { .None }
+    }
+}

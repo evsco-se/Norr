@@ -1,0 +1,157 @@
+/// Suggestions while the user types in the address bar, from bookmarks and history.
+namespace norr.user
+
+@derive(Eq)
+pub struct Suggestion {
+    title: str
+    url: str
+    is_bookmark: bool
+}
+
+const MAX_SUGGESTIONS: u64 = 7
+const DAY_MS: u64 = 86_400_000
+
+/// Where the part of an address that people type starts and ends: no scheme, no `www.` and no
+/// slash after a bare host.
+fn bare_range(url: [u8]) -> (u64, u64) {
+    let n = url.len()
+    let colon = url.find(0, n, b"://")
+    let from = if colon < n { colon + 3 } else { 0 }
+    if url[from..].starts_with(b"www.") { from += 4 }
+    let slash = url.find_byte(from, n, '/')
+    (from, if slash + 1 == n { slash } else { n })
+}
+
+/// The part of an address that people type.
+pub fn bare(url: str) -> str {
+    let (from, to) = bare_range(url)
+    url[from..to].clone()
+}
+
+priv struct Candidate {
+    points: f32
+    url: str
+    title: str
+    is_bookmark: bool
+}
+
+/// The best matches for what has been typed so far.
+pub fn suggest(text: str, visits: [Visit], bookmarks: [Bookmark], now: u64) -> Vec<Suggestion> {
+    let query = bare(norr.text.lower(norr.text.trim(text)))
+    let words = split_words(query)
+    if words.is_empty() { return [] }
+    let found: Vec<Candidate> = []
+    let place: Map<str, u64> = []
+    for b in bookmarks {
+        let address = bare(b.url)
+        if points_for(query, words, address, b.title) is .Some(points) {
+            if !place.contains(address) { place.insert(address, found.len()) }
+            found.push(Candidate { points: points + 25.0, url: b.url.clone(), title: b.title.clone(), is_bookmark: true })
+        }
+    }
+    for v in visits {
+        let address = bare(v.url)
+        let .Some(points) = points_for(query, words, address, v.title) else { continue }
+        let days = now.saturating_sub(v.visited) / DAY_MS
+        points += std.num.max(v.count, 1).to_f32().ln() * 9.0 + 15.0 / (1.0 + days.to_f32())
+        if place.get_cloned(address) is .Some(i) {
+            if points + 25.0 > found[i].points { found[i].points = points + 25.0 }
+        } else {
+            place.insert(address, found.len())
+            found.push(Candidate { points, url: v.url.clone(), title: v.title.clone(), is_bookmark: false })
+        }
+    }
+    // Points are never NaN, and equal ones keep their order.
+    found.sort_by { a, b => if b.points < a.points { .Less } else if b.points > a.points { .Greater } else { .Equal } }
+    found.truncate(MAX_SUGGESTIONS)
+    [Suggestion { title: c.title.clone(), url: c.url.clone(), is_bookmark: c.is_bookmark } for c in found]
+}
+
+priv fn split_words(text: [u8]) -> Vec<Vec<u8>> {
+    let words: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let n = norr.text.space_len(text, i)
+        if n > 0 {
+            if i > from { words.push(std.slice.to_vec(text[from..i])) }
+            i += n
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    if i > from { words.push(std.slice.to_vec(text[from..i])) }
+    words
+}
+
+/// How well a page fits. `.None` unless every word is somewhere in its address or title.
+priv fn points_for(query: [u8], words: [Vec<u8>], address: str, title: str) -> Option<f32> {
+    let address = norr.text.lower(address)
+    let title = norr.text.lower(title)
+    let a: [u8] = address
+    let t: [u8] = title
+    for w in words {
+        if a.find(0, a.len(), w) == a.len() && t.find(0, t.len(), w) == t.len() { return .None }
+    }
+    let points: f32 = 0.0
+    if a.starts_with(query) {
+        points += 100.0
+        if a.find_byte(0, a.len(), '/') == a.len() { points += 25.0 }
+    }
+    for w in words {
+        if title_word_starts(title, w) { points += 20.0 }
+        if address_part_starts(a, w) { points += 12.0 }
+    }
+    .Some(points)
+}
+
+/// Whether one of the words in a title starts with `word`.
+priv fn title_word_starts(title: str, word: [u8]) -> bool {
+    let bytes: [u8] = title
+    let start = true
+    for (at, c) in title.char_indices() {
+        let inside = std.text.is_alphanumeric(c)
+        if inside && start && bytes[at..].starts_with(word) && is_one_word(word) { return true }
+        start = !inside
+    }
+    false
+}
+
+priv fn is_one_word(word: [u8]) -> bool {
+    for c in std.text.from_utf8_lossy(word).chars() {
+        if !std.text.is_alphanumeric(c) { return false }
+    }
+    true
+}
+
+const ADDRESS_BREAKS: [u8; 6] = b"./-?=&"
+
+/// Whether one of the parts of an address starts with `word`.
+priv fn address_part_starts(address: [u8], word: [u8]) -> bool {
+    if norr.text.find_any(word, ADDRESS_BREAKS) < word.len() { return false }
+    let from: u64 = 0
+    while from <= address.len() {
+        if address[from..].starts_with(word) { return true }
+        from += norr.text.find_any(address[from..], ADDRESS_BREAKS) + 1
+    }
+    false
+}
+
+/// The rest of the address that the user has begun to type, up to the end of its host or path
+/// part. `.None` when the best suggestion does not go on from there.
+pub fn complete(text: str, best: str) -> Option<str> {
+    let t: [u8] = text
+    if t.is_empty() || norr.text.has_space(t) || t.find(0, t.len(), b"://") < t.len() { return .None }
+    let address = bare(best)
+    let n = text.len()
+    if n > address.len() || !address.is_char_boundary(n) { return .None }
+    let a: [u8] = address
+    for i in 0..n {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(t[i]) { return .None }
+    }
+    let slash = a.find_byte(n, a.len(), '/')
+    let end = if slash == n { a.len() } else { slash }
+    if end == n || end - n > 200 { return .None }
+    .Some("$text${address[n..end]}")
+}

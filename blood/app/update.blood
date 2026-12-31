@@ -1,0 +1,194 @@
+/// The filter file: the one that comes with Norr, and newer ones that are made from downloaded
+/// lists. The work is done by Norr itself started once more, so the window never waits for it.
+namespace app
+
+struct Updating {
+    status: FilterStatus = FilterStatus {}
+    busy: bool = false
+}
+
+@derive(std.Json, Eq)
+struct FilterStatus {
+    /// Milliseconds since 1970. 0 for the lists that come with Norr.
+    updated: u64 = 0
+    names: Vec<str> = []
+    ids: Vec<str> = []
+    error: Option<str> = .None
+    file: str = ""
+}
+
+priv const STATUS_FILE: str = "status.json"
+priv const PROBLEM_FILE: str = "problem.txt"
+/// How long the lists are used before Norr fetches new ones: four days.
+priv const MAX_AGE: u64 = 345_600_000
+const UPDATE_COMMAND: str = "--update-filters"
+const BUILD_COMMAND: str = "--build-filters"
+
+priv fn filter_folder(profile: str) -> str { std.path.join(profile, "filters") }
+
+/// The lists that the user has chosen.
+priv fn chosen_lists(s: norr.user.Settings) -> Vec<str> {
+    [l.id.clone() for l in norr.filter.filter_lists() if (l.id != "swedish" || s.filter_swedish) && (!l.id.starts_with("ublock") || s.filter_ublock)]
+}
+
+/// The folder that Norr runs from.
+priv fn program_folder() -> str needs { Win } {
+    let path = read_text(260, { mut out => Win.program(mut out) })
+    let end = path.rfind("\\") ?? 0
+    path[..end].clone()
+}
+
+/// Opens a filter file. `.None` when it is missing or damaged.
+priv fn open_filter(path: str) -> Option<std.ReadMap> needs { std.sys.Fs } {
+    let .Ok(map) = try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) else { return .None }
+    if norr.filter.is_usable(map.view_of()) { return .Some(map) }
+    let _ = try map.close()
+    .None
+}
+
+/// The newest filter file and what is known about it.
+fn first_filter(profile: str) -> Option<(std.ReadMap, FilterStatus)> needs { Win, std.sys.Fs } {
+    let folder = filter_folder(profile)
+    if read_status(folder) is .Some(status) && status.updated != 0 {
+        if open_filter(std.path.join(folder, status.file)) is .Some(map) { return .Some((map, status)) }
+    }
+    if open_filter(std.path.join(program_folder(), "filter.dat")) is .Some(map) { return .Some((map, FilterStatus {})) }
+    .None
+}
+
+priv fn read_status(folder: str) -> Option<FilterStatus> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(std.path.join(folder, STATUS_FILE), 65_536) else { return .None }
+    let .Ok(status) = try std.json.decode_bytes<FilterStatus>(bytes) else { return .None }
+    // The name comes from a file that anybody could have changed.
+    if !status.file.starts_with("filter-") || status.file.contains("\\") || status.file.contains("/") { return .None }
+    .Some(status)
+}
+
+/// Fetches new lists when they are old or the choice has changed, or at once with `now`.
+fn App.update_filters(mut a: App, now: bool) needs { Desk } {
+    if a.updating.busy { return }
+    let ids = chosen_lists(a.settings)
+    let time = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let status = a.updating.status
+    let due = status.ids != ids || time < status.updated || time - status.updated >= MAX_AGE
+    if !now && !(a.settings.filter_updates && due) { return }
+    a.updating.busy = Win.helper("$UPDATE_COMMAND ${std.text.join(ids, ",")}")
+}
+
+/// The other process has ended.
+fn App.filters_built(mut a: App, well: bool) needs { Desk } {
+    a.updating.busy = false
+    let folder = filter_folder(a.profile)
+    let done = false
+    if well && read_status(folder) is .Some(status) {
+        if open_filter(std.path.join(folder, status.file)) is .Some(map) {
+            let old = a.updating.status.file.clone()
+            a.change_filter(map)
+            a.updating.status = status
+            done = true
+            if !old.is_empty() && old != a.updating.status.file { let _ = try std.sys.Fs.remove(std.path.join(folder, old)) }
+        }
+    }
+    if !done {
+        let told: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, PROBLEM_FILE))
+        a.updating.status.error = .Some(told ?? "Det gick inte att läsa de hämtade filterlistorna.")
+    }
+    a.refresh_settings_page()
+}
+
+// ── In the other process ──
+
+/// Fetches the lists with these ids and makes a filter file of them. Gives the exit code.
+fn update_command(profile: str, ids: str) -> u8 needs { Win, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let folder = filter_folder(profile)
+    let problem = try {
+        std.sys.Fs.make_dir_all(folder)?
+        update_in(folder, [id.clone() for id in ids.split(",")])?
+        ""
+    } catch {
+        norr.user.Refused { text } => text
+        std.sys.IoError { .. } => "Det gick inte att spara filterlistorna."
+    }
+    if problem.is_empty() { return 0 }
+    let _ = try std.sys.Fs.write(std.path.join(folder, PROBLEM_FILE), std.bytes.of_str(problem))
+    1
+}
+
+priv fn update_in(folder: str, ids: Vec<str>) needs { Win, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { norr.user.Refused, std.sys.IoError } {
+    let texts: Vec<(str, std.bytes.Bytes)> = []
+    let names: Vec<str> = []
+    let missing: Vec<str> = []
+    for list in norr.filter.filter_lists() {
+        if !ids.contains(list.id) { continue }
+        match list_text(folder, list) {
+            .Some(text) => {
+                texts.push((list.id.clone(), text))
+                names.push(list.name.clone())
+            }
+            .None => {
+                if list.id.starts_with("easy") { fail norr.user.Refused { text: "Det gick inte att hämta ${list.name}. Norr fortsätter med de listor som redan används." } }
+                missing.push(list.name.clone())
+            }
+        }
+    }
+    let data = make_filter(texts)?
+    let updated = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    // The file in use cannot be written over while the window has it open.
+    let file = "filter-$updated.dat"
+    let error: Option<str> = if missing.is_empty() { .None } else { .Some("Kunde inte hämta ${std.text.join(missing, " och ")}.") }
+    std.sys.Fs.write_durable(std.path.join(folder, file), data, .Stable)?
+    std.sys.Fs.write_durable(std.path.join(folder, STATUS_FILE), std.bytes.of_str(std.json.encode<FilterStatus>(FilterStatus { updated, names, ids: ids.clone(), error, file })), .Stable)?
+}
+
+/// A list from the web, or the one from last time when that does not work.
+priv fn list_text(folder: str, list: norr.filter.FilterList) -> Option<std.bytes.Bytes> needs { Win, std.sys.Fs } {
+    let kept = std.path.join(folder, "${list.id}.txt")
+    if norr.user.web_url(list.url) is .Some(url) {
+        let room: Vec<u8> = Vec.filled(norr.filter.MAX_LIST, 0)
+        let size = Win.fetch(url.host, url.path, mut room)
+        if size > 0 && norr.filter.is_plausible_list(room[..size.to_u64()]) {
+            room.truncate(size.to_u64())
+            let _ = try std.sys.Fs.write_durable(kept, room, .Stable)
+            return .Some(std.bytes.Bytes.from_vec(room))
+        }
+    }
+    let .Ok(text) = try std.sys.Fs.read_regular_bounded(kept, norr.filter.MAX_LIST) else { return .None }
+    if !norr.filter.is_plausible_list(text) { return .None }
+    .Some(text)
+}
+
+/// Makes a filter file of lists: their ids and texts.
+priv fn make_filter(texts: Vec<(str, std.bytes.Bytes)>) -> Vec<u8> needs { Win, std.sys.Random } fails { norr.user.Refused } {
+    let .Ok(key) = try std.crypto.SipKey.random() else { fail norr.user.Refused { text: "Det gick inte att bygga filtren." } }
+    let made = try {
+        let b = norr.filter.Builder.new(key, norr.filter.suffix_base(key, asset("public_suffix_list.txt"))?)
+        for (id, text) in texts {
+            if id.starts_with("easy") { b.add_list(std.text.from_utf8_lossy(text)) } else { b.add_list(std.text.from_utf8_lossy(norr.filter.compatible_list(text))) }
+        }
+        b.finish()?
+    }
+    match made {
+        .Ok(data) => data
+        .Err(_) => fail norr.user.Refused { text: "Filterlistorna är för stora." }
+    }
+}
+
+/// Makes a filter file from the lists in a folder. The two that come with Norr must be there.
+fn build_command(folder: str, out: str) -> u8 needs { Win, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let problem = try {
+        let texts: Vec<(str, std.bytes.Bytes)> = []
+        for list in norr.filter.filter_lists() {
+            let path = std.path.join(folder, "${list.id}.txt")
+            if !list.id.starts_with("easy") && !is_file(path) { continue }
+            texts.push((list.id.clone(), std.sys.Fs.read_regular_bounded(path, norr.filter.MAX_LIST)?))
+        }
+        std.sys.Fs.write_durable(out, make_filter(texts)?, .Stable)?
+        ""
+    } catch {
+        norr.user.Refused { text } => text
+        std.sys.IoError { path, kind } => "$path: $kind"
+    }
+    if problem.is_empty() { return 0 }
+    std.sys.Stdio.eprintln(problem)
+    1
+}

@@ -1,4 +1,5 @@
 {
+  "Kunde inte läsa sidan. Försök igen.": ["Couldn’t read the page. Try again.","Die Seite konnte nicht gelesen werden. Versuche es erneut.","No se ha podido leer la página. Inténtalo de nuevo.","Impossible de lire la page. Réessayez."],
   "Det gick inte att läsa eller spara Norrs lokala profil.": ["Norr couldn’t read or save your local profile.","Norr konnte dein lokales Profil nicht lesen oder speichern.","Norr no ha podido leer o guardar tu perfil local.","Norr n’a pas pu lire ou enregistrer votre profil local."],
   "Ogiltigt värde.": ["Invalid value.","Ungültiger Wert.","Valor no válido.","Valeur incorrecte."],
   "Ange sökmotorns adress först.": ["Enter the search engine address first.","Gib zuerst die Adresse der Suchmaschine ein.","Introduce primero la dirección del buscador.","Saisissez d’abord l’adresse du moteur de recherche."],

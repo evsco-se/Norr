@@ -1,0 +1,19 @@
+/// Proof b and c: a native window with WebView2, driven from Blood through a thin C shim.
+/// `vendor/` holds the WebView2 SDK header and static loader. It is not committed; run
+/// `blood/hamta-webview2.ps1` to fill it from files already on this computer.
+Package {
+    name: "webproof"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["norr_web_*"]
+        windows: Link {
+            c_sources: ["win/web_win.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/x64"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["WebView2LoaderStatic", "user32", "gdi32", "ole32", "advapi32", "shell32", "version"]
+        }
+    }
+}

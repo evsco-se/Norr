@@ -164,6 +164,27 @@ fn unreadable_session_does_not_become_a_blank_snapshot() {
 }
 
 #[test]
+fn browser_ai_requires_opt_in_and_resets_to_off() {
+    let dir = profile();
+    let mut settings = Settings::load(&dir);
+    assert!(!settings.browser_ai);
+    assert!(settings.set("browser_ai", &"true".into()).is_err());
+    assert!(!settings.browser_ai);
+    settings.set("browser_ai", &true.into()).unwrap();
+    settings.save(&dir);
+    release(&dir);
+
+    let mut reopened = Settings::load(&dir);
+    assert!(reopened.browser_ai);
+    reopened.reset();
+    reopened.save(&dir);
+    release(&dir);
+    assert!(!Settings::load(&dir).browser_ai);
+    release(&dir);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn upgrades_to_top_tabs_once_and_remembers_later_layout_changes() {
     let dir = profile();
     assert!(!Settings::default().vertical_tabs);

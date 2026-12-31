@@ -1,0 +1,408 @@
+/// Rules that hide elements, `example.com##.banner`: reading them, storing them and collecting the
+/// style sheet of a page. Rules that change an element or run a script are skipped, as in the Rust
+/// version, which never asks for them.
+namespace norr.filter
+
+/// Rules for one host or name, on the way to the file.
+struct HideBuilder {
+    /// Every selector, and where it is in the file. Two rules with the same selector share it, so
+    /// comparing places is comparing selectors.
+    selectors: std.SecureMap<Vec<u8>, u32>
+    /// Their places in these maps are the numbers of hosts and names.
+    hosts: std.SecureMap<Vec<u8>, ()>
+    names: std.SecureMap<Vec<u8>, ()>
+    /// Host number, one bit for exceptions, and selector.
+    by_host: Vec<u64>
+    /// Name number, a bit that is always 0, and selector.
+    by_name: Vec<u64>
+    /// Selectors that no single class or id leads to.
+    always: Vec<u32>
+    yes: Vec<u64>
+    no: Vec<u64>
+    key: std.bytes.Bytes
+}
+
+fn HideBuilder.new(key: std.crypto.SipKey) -> HideBuilder {
+    HideBuilder {
+        selectors: std.SecureMap.with_key_and_capacity(key, 65536),
+        hosts: std.SecureMap.with_key_and_capacity(key, 16384),
+        names: std.SecureMap.with_key_and_capacity(key, 32768),
+        by_host: [],
+        by_name: [],
+        always: [],
+        yes: [],
+        no: [],
+        key: std.bytes.Bytes.new(),
+    }
+}
+
+/// Adds the rule in `line`, whose first `#` is at `sharp`. A rule that cannot be used is skipped.
+fn HideBuilder.add(mut b: HideBuilder, line: [u8], sharp: u64, mut out: std.bytes.Bytes) {
+    let n = line.len()
+    let second = line.find_byte(sharp + 1, n, '#')
+    if second == n { return }
+    let mark = line[sharp + 1..second]
+    let unhide = mark.starts_with(b"@")
+    if unhide && sharp == 0 { return }
+    let rest = if unhide { mark[1..] } else { mark }
+    if !rest.is_empty() && !rest.eq(b"?") { return }
+
+    let tail = line[second + 1..]
+    if tail.starts_with(b"+js(") && tail.len() > 4 && tail.ends_with(b")") { return }
+    let (from, to) = norr.text.trim_range(line, second + 1, n)
+    let selector = line[from..to]
+    if selector.is_empty() || does_more_than_hide(selector) || !b.read_hosts(line[..sharp]) { return }
+    if unhide && !b.no.is_empty() { return }
+
+    let at = b.store(selector, mut out)
+    // A rule that only says where it does not apply works everywhere else.
+    if b.yes.is_empty() { b.add_everywhere(selector, at) }
+    for host in b.yes { b.by_host.push(pack(host, unhide, at)) }
+    for host in b.no { b.by_host.push(pack(host, true, at)) }
+}
+
+@inline
+priv fn pack(number: u64, exception: bool, at: u32) -> u64 {
+    let bit: u64 = if exception { 1 } else { 0 }
+    (number << 33) | (bit << 32) | at.to_u64()
+}
+
+/// Rules that style or remove an element, or that filter the page's source.
+priv fn does_more_than_hide(selector: [u8]) -> bool {
+    let n = selector.len()
+    selector[0] == '^' || selector[n - 1] == '}' || selector.ends_with(b":remove()") || selector.find(0, n, b":style(") < n || selector.find(0, n, b":remove-attr(") < n || selector.find(0, n, b":remove-class(") < n
+}
+
+/// Reads the hosts before `#`, separated by commas, into `yes` and `no`. Answers false when the
+/// whole rule must be skipped.
+priv fn HideBuilder.read_hosts(mut b: HideBuilder, text: [u8]) -> bool {
+    b.yes.clear()
+    b.no.clear()
+    if text.starts_with(b"[") { return false }
+    let unsupported = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_byte(at, text.len(), ',')
+        if end > at {
+            let part = text[at..end]
+            let negated = part[0] == '~'
+            let from: u64 = if negated { 1 } else { 0 }
+            // `example.*` is filed as `example`; a page is looked up under both forms.
+            let host = if part.ends_with(b".*") { part[from..part.len() - 2] } else { part[from..] }
+            let is_pattern = host.starts_with(b"/")
+            let name = if host.is_ascii() {
+                host.to_vec()
+            } else {
+                let .Some(ascii) = to_ascii(if is_pattern { part } else { host }) else { return false }
+                if ascii.is_empty() { return false }
+                std.bytes.of_str(ascii)
+            }
+            if is_pattern {
+                unsupported = true
+            } else if negated {
+                b.no.push(b.hosts.put(name, ()))
+            } else {
+                b.yes.push(b.hosts.put(name, ()))
+            }
+        }
+        at = end + 1
+    }
+    !unsupported || !b.yes.is_empty() || !b.no.is_empty()
+}
+
+/// Stores a selector once and answers where it is.
+priv fn HideBuilder.store(mut b: HideBuilder, selector: [u8], mut out: std.bytes.Bytes) -> u32 {
+    if b.selectors.index_of_slice_opt(selector) is .Some(i) { return b.selectors.values_view()[i] }
+    let at = out.len().to_u32()
+    out.push_u32_le(selector.len().to_u32() | (if is_safe(selector) { 0 } else { UNSAFE }))
+    out.push_bytes(selector)
+    b.selectors.insert(selector.to_vec(), at)
+    at
+}
+
+/// A selector goes straight into a style sheet, so it must not be able to end its own rule.
+priv fn is_safe(selector: [u8]) -> bool {
+    for c in selector {
+        if c == '{' || c == '}' || c == '@' || c == '<' || c == ';' { return false }
+    }
+    selector.find(0, selector.len(), b"/*") == selector.len()
+}
+
+/// Files a selector for all pages: under the class or id it begins with, or for every page.
+priv fn HideBuilder.add_everywhere(mut b: HideBuilder, selector: [u8], at: u32) {
+    if selector[0] != '.' && selector[0] != '#' {
+        b.always.push(at)
+    } else if read_key(selector, mut b.key) {
+        let number = b.names.put(b.key.view_of().to_vec(), ())
+        b.by_name.push(pack(number, false, at))
+    }
+}
+
+/// Reads the class or id at the start of `selector`, with its `.` or `#` and without escapes.
+priv fn read_key(selector: [u8], mut key: std.bytes.Bytes) -> bool {
+    key.clear()
+    key.push_byte(selector[0])
+    let n = selector.len()
+    let at: u64 = 1
+    while at < n {
+        let c = selector[at]
+        if c == '\\' {
+            let end = at + 1
+            while end < n && std.text.is_ascii_hexdigit(selector[end]) { end += 1 }
+            if end > at + 1 && end < n && selector[end] == ' ' {
+                let .Some(code) = read_hex(selector[at + 1..end]) else { return false }
+                push_scalar(code, mut key)
+                at = end + 1
+            } else if at + 1 < n && selector[at + 1] != '\n' {
+                let len = char_at(selector, at + 1, n).len
+                key.push_bytes(selector[at + 1..at + 1 + len])
+                at += 1 + len
+            } else {
+                break
+            }
+        } else if c < 128 {
+            if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { break }
+            key.push_byte(c)
+            at += 1
+        } else {
+            let d = char_at(selector, at, n)
+            let code: u32 = d.c
+            if !regex.is_word_scalar(code) { break }
+            key.push_bytes(selector[at..at + d.len])
+            at += d.len
+        }
+    }
+    key.len() > 1
+}
+
+/// The number of a character, or `.None` when there is no such character.
+priv fn read_hex(digits: [u8]) -> Option<u32> {
+    let code: u32 = 0
+    for c in digits {
+        let digit = if c <= '9' { c - '0' } else { (c | 0x20) - 'a' + 10 }
+        code = code * 16 + digit.to_u32()
+        if code > 0x10FFFF { return .None }
+    }
+    if code >= 0xD800 && code < 0xE000 { .None } else { .Some(code) }
+}
+
+priv fn push_scalar(code: u32, mut out: std.bytes.Bytes) { out.push_str(std.text.from_scalar(code)) }
+
+/// Writes everything collected to the file.
+fn HideBuilder.write(mut b: HideBuilder, mut out: std.bytes.Bytes) fails { TooLarge } {
+    write_records(b.hosts.keys_view(), mut b.by_host, AT_HIDE_HOSTS, mut out)?
+    write_records(b.names.keys_view(), mut b.by_name, AT_HIDE_NAMES, mut out)?
+    std.slice.sort_u32(mut b.always)
+    let start = out.len()
+    let count: u32 = 0
+    let last: u32 = 0
+    for at in b.always {
+        if at != last {
+            out.push_u32_le(at)
+            count += 1
+        }
+        last = at
+    }
+    out.put_u32_le(AT_HIDE_ALWAYS, start.to_u32())
+    out.put_u32_le(AT_HIDE_ALWAYS + 4, count)
+}
+
+/// Writes a record for each host or name that has rules, and the table that finds them.
+priv fn write_records(names: [Vec<u8>], mut rules: Vec<u64>, header: u64, mut out: std.bytes.Bytes) fails { TooLarge } {
+    std.slice.sort_u64(mut rules)
+    let slots: Vec<(u32, u32)> = []
+    let i: u64 = 0
+    while i < rules.len() {
+        let number = rules[i] >> 33
+        let name: [u8] = names[number]
+        let start = out.len()
+        out.push_u32_le(name.len().to_u32())
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        let counts: [u32; 2] = [0, 0]
+        let last: u64 = 0
+        while i < rules.len() && rules[i] >> 33 == number {
+            let r = rules[i]
+            if r != last {
+                out.push_u32_le((r & 0xFFFFFFFF).to_u32())
+                counts[(r >> 32) & 1] += 1
+            }
+            last = r
+            i += 1
+        }
+        out.put_u32_le(start + 4, counts[0])
+        out.put_u32_le(start + 8, counts[1])
+        out.push_bytes(name)
+        slots.push((hash(name, 0, name.len()), start.to_u32()))
+    }
+    write_table(slots, header, mut out)?
+}
+
+/// Common names for advertising boxes. They are hidden from the start, before the page has shown
+/// which names it uses.
+const AD_NAMES: [str; 42] = ["ad-banner", "ad-box", "ad-container", "ad-slot", "ad-unit", "ad-wrapper", "ad_banner", "ad_container", "ad_slot", "ad_unit", "ad_wrapper", "adBox", "adContainer", "adSlot", "adWrapper", "adbox", "ads-banner", "ads-block", "ads-container", "ads-slot", "ads-wrapper", "ads_banner", "ads_container", "ads_wrapper", "adsbygoogle", "advert", "advertisement", "banner-ad", "banner-ads", "banner_ad", "banner_ads", "display-ad", "footer-ad", "google-ads", "google_ads", "inline-ad", "leaderboard-ad", "native-ad", "sidebar-ad", "sponsored-ad", "sponsored-links", "top-ad"]
+
+/// What to hide on one page.
+pub struct PageStyle {
+    /// The selectors to hide from the start, by their places in the filter file.
+    selectors: Vec<u32>
+    /// Selectors that must be left alone on this page.
+    exceptions: Vec<u32>
+    /// Whether to look up the names that turn up on the page.
+    pub scan_names: bool
+}
+
+/// Collects the rules for the page at `url`.
+pub fn PageStyle.open(data: [u8], url: [u8], mut w: Work) -> PageStyle {
+    let style = PageStyle { selectors: [], exceptions: [], scan_names: false }
+    if !url.starts_with(b"http://") && !url.starts_with(b"https://") { return style }
+    let page = Page.open(data, url)
+    style.scan_names = !page.known || !shows_everything(data, page, url, mut w)
+    if page.known {
+        let host: [u8] = page.host
+        // The last part of the domain, `co.uk` in `example.co.uk`, and what is in front of it.
+        let dot = host.find_byte(page.domain, host.len(), '.')
+        if dot < host.len() {
+            style.add_host(data, host[dot + 1..])
+            style.add_parents(data, host[..dot], dot)
+        }
+        style.add_parents(data, host, page.domain)
+        if style.scan_names {
+            let at = place(data, AT_HIDE_ALWAYS)
+            push_words(data, at, place(data, AT_HIDE_ALWAYS + 4), mut style.selectors)
+        }
+    }
+    if style.scan_names {
+        let name = std.bytes.Bytes.with_capacity(32)
+        for ad in AD_NAMES { add_ad_name(data, ad, mut name, mut style.selectors) }
+    }
+    settle(style.exceptions, mut style.selectors)
+    style
+}
+
+/// Adds the rules for `host`, which is a host name or the start of one, and for each shorter form
+/// of it that starts at or before `last`.
+priv fn PageStyle.add_parents(mut s: PageStyle, data: [u8], host: [u8], last: u64) {
+    if host.is_empty() { return }
+    s.add_host(data, host)
+    for i in 1..last + 1 {
+        if i < host.len() && host[i - 1] == '.' { s.add_host(data, host[i..]) }
+    }
+}
+
+priv fn PageStyle.add_host(mut s: PageStyle, data: [u8], host: [u8]) {
+    let at = find_record(data, AT_HIDE_HOSTS, host)
+    if at == 0 { return }
+    let hides = place(data, at + 4)
+    push_words(data, at + 12, hides, mut s.selectors)
+    push_words(data, at + 12 + hides * 4, place(data, at + 8), mut s.exceptions)
+}
+
+/// Whether a rule with `$generichide` turns off everything but the rules for just this page.
+priv fn shows_everything(data: [u8], page: Page, url: [u8], mut w: Work) -> bool {
+    let text = std.bytes.Bytes.with_capacity(url.len())
+    let .Some(parts) = normalize(url, mut text) else { return false }
+    let own: Vec<u64> = []
+    add_buckets(data, AT_PLAIN_PAGES, page.host, PAGE_KEY, mut own)
+    let .Some(ask) = make_ask(data, page, text, parts, DOCUMENT, mut w) else { return false }
+    find_rule(data, AT_PLAIN_PAGES, own, page, text, ask, mut w) != 0
+}
+
+priv fn push_words(data: [u8], at: u64, count: u64, mut out: Vec<u32>) {
+    for i in 0..count { out.push(word(data, at + i * 4)) }
+}
+
+priv fn add_ad_name(data: [u8], ad: str, mut name: std.bytes.Bytes, mut out: Vec<u32>) {
+    name.clear()
+    name.push_byte('.')
+    name.push_str(ad)
+    add_name(data, name, mut out)
+    name.set(0, '#')
+    add_name(data, name, mut out)
+}
+
+/// Adds the selectors that begin with `name`, a class or an id with its `.` or `#`.
+priv fn add_name(data: [u8], name: [u8], mut out: Vec<u32>) {
+    let at = find_record(data, AT_HIDE_NAMES, name)
+    if at != 0 { push_words(data, at + 12, place(data, at + 4), mut out) }
+}
+
+/// The record for a host or a name, or 0.
+priv fn find_record(data: [u8], header: u64, name: [u8]) -> u64 {
+    let table = place(data, header)
+    let mask = word(data, header + 4)
+    let key = hash(name, 0, name.len())
+    let i = key & mask
+    loop {
+        let slot = table + i.to_u64() * 8
+        let at = place(data, slot + 4)
+        if at == 0 { return 0 }
+        if word(data, slot) == key && place(data, at) == name.len() {
+            let from = at + 12 + (place(data, at + 4) + place(data, at + 8)) * 4
+            if data[from..from + name.len()].eq(name) { return at }
+        }
+        i = (i + 1) & mask
+    }
+}
+
+/// Sorts the selectors and takes out doubles and exceptions.
+priv fn settle(exceptions: [u32], mut selectors: Vec<u32>) {
+    std.slice.sort_u32(mut selectors)
+    let kept: u64 = 0
+    let last: u32 = 0
+    for i in 0..selectors.len() {
+        let at = selectors[i]
+        if at != last && !has(exceptions, at) {
+            selectors[kept] = at
+            kept += 1
+        }
+        last = at
+    }
+    selectors.truncate(kept)
+}
+
+priv fn has(places: [u32], at: u32) -> bool {
+    for p in places {
+        if p == at { return true }
+    }
+    false
+}
+
+/// The style sheet to put in the page before it is shown.
+pub fn PageStyle.css(s: PageStyle, data: [u8]) -> str { css_of(data, s.selectors) }
+
+/// The rules for `names`, classes and ids found on the page, each with its `.` or `#`.
+pub fn PageStyle.css_for(s: PageStyle, data: [u8], names: [str]) -> str {
+    if !s.scan_names { return "" }
+    let found: Vec<u32> = []
+    for name in names {
+        if name.starts_with(".") || name.starts_with("#") { add_name(data, name, mut found) }
+    }
+    settle(s.exceptions, mut found)
+    css_of(data, found)
+}
+
+priv fn css_of(data: [u8], selectors: [u32]) -> str {
+    let css = std.bytes.Bytes.with_capacity(selectors.len() * 48)
+    for at in selectors {
+        if word(data, at.to_u64()) & UNSAFE != 0 { continue }
+        css.push_bytes(selector_at(data, at))
+        css.push_str("{display:none!important}\n")
+    }
+    std.text.from_utf8_lossy(css)
+}
+
+/// The text of a stored selector.
+priv fn selector_at(data: [u8], at: u32) -> [u8] {
+    let from = at.to_u64() + 4
+    data[from..from + (word(data, at.to_u64()) & ~UNSAFE).to_u64()]
+}
+
+/// The selectors left alone on this page, for comparison with the Rust version.
+pub fn PageStyle.exception_texts(s: PageStyle, data: [u8]) -> Vec<str> {
+    let places = s.exceptions.clone()
+    settle([], mut places)
+    let texts: Vec<str> = []
+    for at in places { texts.push(std.text.from_utf8_lossy(selector_at(data, at))) }
+    texts
+}

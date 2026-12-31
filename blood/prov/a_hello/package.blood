@@ -1,0 +1,5 @@
+Package {
+    name: "a_hello"
+    version: "0.1.0"
+    entry: "a_hello.main"
+}

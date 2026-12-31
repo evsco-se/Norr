@@ -1,0 +1,253 @@
+/// The menus that Norr has, and the suggestions for an address.
+namespace app
+
+fn App.main_menu(mut a: App) needs { Desk } {
+    let t = a.tabs[a.active]
+    let web = t.is_web()
+    let w = a.words
+    let rows: Vec<Row> = [row(0xe710, w.tr("Ny flik"), w.tr("Ctrl+T"), .Do(.Add))]
+    if a.settings.vertical_tabs { rows.push(row(0xe700, w.tr("Sidofält"), "Alt+Shift+B", .Do(.ToggleSidebar))) }
+    rows.push(row(0xe72e, w.tr("Ny inkognitoflik"), w.tr("Ctrl+Skift+N"), .Do(.AddPrivate)))
+    rows.push(row_if(!a.closed.is_empty(), 0xe7a7, w.tr("Öppna stängd flik"), w.tr("Ctrl+Skift+T"), .Do(.Restore)))
+    if !a.previous.is_empty() { rows.push(row(0xe81c, w.tr("Återställ förra sessionen"), "", .LastSession)) }
+    rows.push(.Line)
+    rows.push(row(0xe734, w.tr("Bokmärken"), w.tr("Ctrl+Skift+O"), .Do(.Bookmarks)))
+    rows.push(row(0xe81c, w.tr("Historik"), w.tr("Ctrl+H"), .Do(.History)))
+    rows.push(row(0xe896, w.tr("Hämtade filer"), w.tr("Ctrl+J"), .Do(.Downloads)))
+    rows.push(row(0xe943, w.tr("Webbskript"), w.tr("Ctrl+Skift+K"), .Do(.Scripts)))
+    rows.push(.Line)
+    rows.push(.Zoom(a.zoom_percent()))
+    rows.push(.Line)
+    rows.push(row_if(web, 0xe721, w.tr("Sök på sidan"), w.tr("Ctrl+F"), .Do(.Find)))
+    rows.push(row_if(web, 0xe749, w.tr("Skriv ut"), w.tr("Ctrl+P"), .Do(.Print)))
+    rows.push(row_if(web, 0xe8a7, w.tr(if t.is_floating() { "Stäng bild-i-bild" } else { "Bild-i-bild" }), "Alt+P", .Do(.PictureInPicture)))
+    rows.push(row_if(web && !t.source.is_shown(), 0xe8a5, w.tr("Visa sidans källkod"), w.tr("Ctrl+U"), .Do(.ViewSource)))
+    rows.push(row(0xec7a, w.tr("Granska"), "F12", .Do(.DevTools)))
+    rows.push(.Line)
+    rows.push(row(0xea18, w.tr("Annonsblockering"), "", .Do(.Protection)))
+    rows.push(row(0xe713, w.tr("Inställningar"), w.tr("Ctrl+,"), .Do(.Settings)))
+    rows.push(row(0xe946, w.tr("Om Norr"), "", .Do(.About)))
+    rows.push(row(0xe7e8, w.tr("Avsluta Norr"), "Alt+F4", .Do(.Quit)))
+    let side = a.layout.vertical
+    let at = MenuPlace { x: a.layout.w - (if side { 148.0 } else { 8.0 }), y: if side { TOOLBAR - 4.0 } else { 90.0 }, w: 330.0, from_right: true }
+    a.show_menu(.Menu, .Menu, rows, at)
+}
+
+/// The menu for the tab `i`, opened at `x`.
+fn App.tab_menu(mut a: App, i: u64, x: f32) needs { Desk } {
+    if i >= a.tabs.len() { return }
+    let t = a.tabs[i]
+    let w = a.words
+    let (id, others, right) = (t.id, false, false)
+    for n in 0..a.tabs.len() {
+        if n != i && !a.tabs[n].pinned { others = true }
+        if n > i && !a.tabs[n].pinned { right = true }
+    }
+    let rows: Vec<Row> = [
+        row(0xe710, w.tr("Ny flik"), w.tr("Ctrl+T"), .Do(.Add))
+        Row.Line
+        row(0xe72c, w.tr("Läs in igen"), "", .ForTab(.Reload, id))
+        row(0xe8c8, w.tr("Duplicera"), "", .ForTab(.Duplicate, id))
+        row(if t.pinned { 0xe77a } else { 0xe718 }, w.tr(if t.pinned { "Lossa fliken" } else { "Fäst fliken" }), "", .ForTab(.Pin, id))
+        row(if t.muted { 0xe767 } else { 0xe74f }, w.tr(if t.muted { "Sätt på ljudet" } else { "Stäng av ljudet" }), "", .ForTab(.Mute, id))
+        Row.Line
+        row(0xe711, w.tr("Stäng"), w.tr("Ctrl+W"), .ForTab(.Close, id))
+        row_if(others, 0xe711, w.tr("Stäng andra flikar"), "", .ForTab(.CloseOthers, id))
+        row_if(right, 0xe711, w.tr("Stäng flikar till höger"), "", .ForTab(.CloseRight, id))
+        row_if(!a.closed.is_empty(), 0xe7a7, w.tr("Öppna stängd flik"), w.tr("Ctrl+Skift+T"), .Do(.Restore))
+    ]
+    let y = if a.layout.vertical { a.layout.slot_at(i) + 20.0 } else { 44.0 }
+    a.show_menu(.Menu, .Tab(i), rows, MenuPlace { x, y, w: 300.0 })
+}
+
+fn App.tab_act(mut a: App, what: TabAct, i: u64) needs { Desk } {
+    let id = a.tabs[i].id
+    match what {
+        .Reload => {
+            if a.tabs[i].waiting {
+                a.tabs[i].waiting = false
+                a.tabs[i].asleep = false
+                a.tabs[i].loading = true
+                a.tabs[i].page = a.tabs[i].url.clone()
+                a.connect(i)
+            } else {
+                let _ = Web.act(id, RELOAD)
+            }
+        }
+        .Duplicate => {
+            let (url, private) = (a.tabs[i].url.clone(), a.tabs[i].private)
+            a.open(url, true, private)
+        }
+        .Mute => {
+            a.tabs[i].muted = !a.tabs[i].muted
+            Web.mute(id, a.tabs[i].muted)
+        }
+        .Pin => {
+            let current = a.tabs[a.active].id
+            let .Some(t) = a.tabs.try_remove(i) else { return }
+            t.pinned = !t.pinned
+            let _ = a.tabs.insert(a.pins(), t) ?? ()
+            a.active = a.place_of(current) ?? 0
+            a.window.follow = true
+            a.relayout()
+        }
+        .Close => a.close_tab(i)
+        .CloseOthers | .CloseRight => {
+            if what == .CloseOthers { a.select(i) }
+            let gone: Vec<u32> = []
+            for n in 0..a.tabs.len() {
+                if n != i && !a.tabs[n].pinned && (what == .CloseOthers || n > i) { gone.push(a.tabs[n].id) }
+            }
+            gone.reverse()
+            for g in gone {
+                if a.place_of(g) is .Some(n) { a.close_tab(n) }
+            }
+        }
+    }
+    a.redraw()
+}
+
+/// The menu for the symbol to the left of the address.
+fn App.site_menu(mut a: App) needs { Desk } {
+    let t = a.tabs[a.active]
+    if t.is_home() || t.is_own() { return a.focus_address() }
+    let url = t.url.clone()
+    let w = a.words
+    let (glyph, text): (u32, str) = if url.starts_with("https://") {
+        (0xe72e, "Krypterad anslutning (HTTPS)")
+    } else if url.starts_with("http://") {
+        (0xe7ba, "Okrypterad anslutning. Skriv inga lösenord här.")
+    } else {
+        (0xe8a5, "Lokal fil eller källkod")
+    }
+    let rows: Vec<Row> = [
+        row(glyph, w.tr(text), "", .Nothing)
+        Row.Line
+        row(0xe8c8, w.tr("Kopiera adressen"), "", .Copy(url))
+        row(0xea18, w.tr("Annonsblockering här"), w.tr("Ctrl+Skift+S"), .Do(.Shield))
+        row(0xe713, w.tr("Behörigheter för webbplatser"), "", .Open(norr.user.page_url("installningar#behorigheter")))
+    ]
+    let y = if a.layout.vertical { TOOLBAR - 4.0 } else { 90.0 }
+    a.show_menu(.Menu, .SiteIcon, rows, MenuPlace { x: a.layout.field.x, y, w: 370.0 })
+}
+
+/// The menu for something in the bookmark bar, or for the bar itself.
+fn App.bar_menu(mut a: App, at: Option<u64>, x: f32) needs { Desk } {
+    let w = a.words
+    let wide: f32 = 310.0
+    let rows: Vec<Row> = [
+        row(0xe734, w.tr("Hantera bokmärken"), w.tr("Ctrl+Skift+O"), .Do(.Bookmarks))
+        row(0xed1a, w.tr("Dölj bokmärkesfältet"), w.tr("Ctrl+Skift+B"), .Do(.ToggleBar))
+    ]
+    if at is .Some(i) && i < a.bar.len() {
+        match a.bar[i].what {
+            .Page(n) => {
+                let url = a.bookmarks.items[n].url.clone()
+                return a.bookmark_menu(url)
+            }
+            .Folder(name) => {
+                wide = 290.0
+                rows = [row(0xe8a7, w.tr("Öppna alla i nya flikar"), "", .OpenFolder(name.clone())), row(0xe734, w.tr("Hantera bokmärken"), "", .Do(.Bookmarks))]
+            }
+            _ => {}
+        }
+    }
+    let y = a.layout.top - 2.0
+    a.show_menu(.Menu, .None, rows, MenuPlace { x, y, w: wide })
+}
+
+/// The menu for a bookmark, where the mouse was last.
+fn App.bookmark_menu(mut a: App, url: str) needs { Desk } {
+    let w = a.words
+    let rows: Vec<Row> = [
+        row(0xe8a7, w.tr("Öppna i ny flik"), "", .OpenBehind(url.clone()))
+        row(0xe8c8, w.tr("Kopiera adressen"), "", .Copy(url.clone()))
+        Row.Line
+        row(0xe70f, w.tr("Redigera"), "", .EditBookmark(url.clone()))
+        row(0xe74d, w.tr("Ta bort"), "", .DeleteBookmark(url.clone()))
+    ]
+    let at = a.window.mouse
+    a.show_menu(.Menu, .None, rows, MenuPlace { x: at.x, y: at.y, w: 260.0 })
+}
+
+/// The user has changed the text in the address field.
+fn App.typed(mut a: App) needs { Desk } {
+    if a.filling || !Win.field_focused() { return }
+    let complete = !a.erased
+    a.suggest(complete)
+}
+
+/// Suggests addresses for what is in the address field. `complete` also fills in the rest of the
+/// best one, selected so that the next letter takes its place.
+fn App.suggest(mut a: App, complete: bool) needs { Desk } {
+    let text = a.address()
+    let words = norr.text.trim(text)
+    a.completed = .None
+    if words.is_empty() || !a.settings.suggestions { return a.hide_menu() }
+    let visits: Vec<norr.user.Visit> = [v.clone() for v in a.history if !a.domains.covers(v.url)]
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let hits = norr.user.suggest(words, visits, a.bookmarks.items, now)
+    let typed = words
+    if complete && !hits.is_empty() {
+        if norr.user.complete(text, norr.user.bare(hits[0].url)) is .Some(full) {
+            a.set_address(full)
+            Win.field_select(std.utf16.utf8_to_utf16(text).len().to_i32(), 0x7FFFFFFF)
+            if std.text.ascii_lower_str(norr.user.bare(hits[0].url)) == std.text.ascii_lower_str(full) { a.completed = .Some((full.clone(), hits[0].url.clone())) }
+            typed = full
+        }
+    }
+    let known = a.completed is .Some(_)
+    let rows: Vec<Row> = []
+    if !known {
+        let url = norr.user.resolve(typed, a.settings.search_address()) ?? norr.user.local_file(typed) ?? ""
+        if !url.is_empty() {
+            rows.push(if url == norr.user.search_url(typed, a.settings.search_address()) {
+                row(0xe721, shorten(typed, 200), a.words.fill("Sök med {}", a.settings.search_name()), .Go(url))
+            } else {
+                row(0xe774, shorten(norr.user.display(url), 200), a.tr("Öppna"), .Go(url))
+            })
+        }
+    }
+    for hit in hits {
+        let address = norr.user.bare(hit.url)
+        if !known && norr.user.bare(typed) == address { continue }
+        let title = if norr.text.trim(hit.title).is_empty() { address } else { hit.title.clone() }
+        rows.push(icon_row(a.icons.image_of(hit.url), if hit.is_bookmark { 0xe734 } else { 0xe81c }, shorten(title, 120), shorten(address, 60), .Go(hit.url.clone())))
+    }
+    let field = a.layout.field
+    let y = if a.layout.vertical { TOOLBAR - 5.0 } else { 88.0 }
+    a.show_menu(.Suggestions, .Address, rows, MenuPlace { x: field.x, y, w: std.f32.max(field.w, 320.0) })
+}
+
+/// A key in the address field. Answers whether it was taken care of.
+fn App.field_key(mut a: App, key: i64, mods: i64) -> bool needs { Desk } {
+    match key {
+        'A' if mods & 1 != 0 => a.focus_address()
+        0x0D => a.enter_address(mods & 4 != 0)
+        0x28 => a.suggest(false)
+        0x1B | 0x09 => {
+            a.sync(true)
+            let _ = Web.act(a.tabs[a.active].id, FOCUS_PAGE)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn App.enter_address(mut a: App, new_tab: bool) needs { Desk } {
+    let text = a.address()
+    let words = norr.text.trim(text)
+    let url: Option<str> = .None
+    if a.completed is .Some((full, best)) {
+        if full == text { url = .Some(best.clone()) }
+    }
+    a.completed = .None
+    a.hide_menu()
+    if url is .None && source_target(words) is .Some(_) { return a.open_beside(words, true) }
+    if url is .None { url = norr.user.local_file(text) }
+    if url is .None { url = norr.user.resolve(text, a.settings.search_address()) }
+    match url {
+        .Some(url) => if new_tab { a.open_beside(url, true) } else { a.navigate(url) }
+        .None => a.focus_address()
+    }
+}

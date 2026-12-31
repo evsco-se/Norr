@@ -1,0 +1,235 @@
+/// Addresses: which ones Norr opens, what the text in the address bar means, and Norr's own pages.
+namespace norr.user
+
+/// The normal form of an address that Norr may open. Only http and https, and never one with a user
+/// name, which is mostly a way to make an address look like another one.
+pub fn web_url(text: str) -> Option<std.url.Url> {
+    if norr.text.has_control(text) { return .None }
+    let .Ok(url) = try std.url.parse(text) else { return .None }
+    let web = url.scheme == "https" || url.scheme == "http"
+    if !web || url.host.is_empty() || !url.userinfo.is_empty() || !is_real_name(url.host) { return .None }
+    .Some(url)
+}
+
+/// The parser takes any host in ASCII as it is, also when `xn--` is followed by what is not
+/// punycode.
+priv fn is_real_name(host: [u8]) -> bool { host.find(0, host.len(), b"xn--") == host.len() || (norr.filter.to_ascii(host) is .Some(_)) }
+
+/// This computer or a private network. Such hosts seldom have a certificate.
+priv fn is_local(host: [u8]) -> bool {
+    if host[0] == '[' { return is_local_ipv6(host[1..host.len() - 1]) }
+    if ipv4(host) is .Some(ip) {
+        let half = ip >> 16
+        return ip >> 24 == 127 || ip >> 24 == 10 || half == 0xC0A8 || half == 0xA9FE || half & 0xFFF0 == 0xAC10
+    }
+    let name = norr.text.without_end_dots(host)
+    name.eq(b"localhost") || name.ends_with(b".localhost")
+}
+
+/// `ip` is in its shortest form, so the first group tells the kind of network.
+priv fn is_local_ipv6(ip: [u8]) -> bool {
+    if ip.eq(b"::1") { return true }
+    let first: u64 = 0
+    for c in ip {
+        if c == ':' { break }
+        let digit = if c <= '9' { c - '0' } else { c - 'a' + 10 }
+        first = first * 16 + digit.to_u64()
+    }
+    first & 0xFE00 == 0xFC00 || first & 0xFFC0 == 0xFE80
+}
+
+/// The number behind four decimal parts, the only form that the parser leaves.
+priv fn ipv4(host: [u8]) -> Option<u32> {
+    let ip: u32 = 0
+    let part: u32 = 0
+    let dots: u64 = 0
+    for c in host {
+        if c == '.' {
+            ip = ip << 8 | part
+            part = 0
+            dots += 1
+        } else if std.text.is_ascii_digit(c) && part < 256 {
+            part = part * 10 + (c - '0').to_u32()
+        } else {
+            return .None
+        }
+    }
+    if dots == 3 && part < 256 { .Some(ip << 8 | part) } else { .None }
+}
+
+pub struct SearchEngine {
+    id: str
+    name: str
+    /// The address of a search, with `%s` where the words go.
+    template: str
+}
+
+/// The search engines to choose from. The first one is used until the user picks another.
+pub fn search_engines() -> Vec<SearchEngine> {
+    [
+        SearchEngine { id: "duckduckgo", name: "DuckDuckGo", template: "https://duckduckgo.com/?q=%s" },
+        SearchEngine { id: "brave", name: "Brave Search", template: "https://search.brave.com/search?q=%s" },
+        SearchEngine { id: "google", name: "Google", template: "https://www.google.com/search?q=%s" },
+        SearchEngine { id: "bing", name: "Bing", template: "https://www.bing.com/search?q=%s" },
+        SearchEngine { id: "startpage", name: "Startpage", template: "https://www.startpage.com/sp/search?query=%s" },
+        SearchEngine { id: "ecosia", name: "Ecosia", template: "https://www.ecosia.org/search?q=%s" },
+        SearchEngine { id: "qwant", name: "Qwant", template: "https://www.qwant.com/?q=%s" },
+    ]
+}
+
+/// A search address the user has written, if it works: `%s` once, and not in the host.
+pub fn search_template(text: str) -> Option<str> {
+    let text = norr.text.trim(text)
+    web_url(text.replace("%s", "norr"))?
+    let .Ok(slashes) = try text.find("://") else { return .None }
+    let rest: [u8] = text[slashes + 3..]
+    let host = rest[..norr.text.find_any(rest, b"/?#")]
+    if text.len() > 2048 || text.split("%s").len() != 2 || host.find(0, host.len(), b"%s") < host.len() { return .None }
+    .Some(text)
+}
+
+/// The address of a search for `words`.
+pub fn search_url(words: str, template: str) -> str {
+    let query = ""
+    std.url.encode_form(mut query, norr.text.trim(words))
+    template.replace("%s", query)
+}
+
+const PAGE_ORIGIN: str = "https://norr.invalid/"
+
+/// Norr's own pages. They are shown as `norr://name`.
+pub fn pages() -> Vec<str> { ["installningar", "bokmarken", "historik", "hamtat", "losenord", "skydd", "inkognito", "skript", "om"] }
+
+/// Which of Norr's own pages an address leads to.
+pub fn page_name(url: str) -> Option<str> {
+    if !url.starts_with(PAGE_ORIGIN) { return .None }
+    let rest: [u8] = url[PAGE_ORIGIN.len()..]
+    known_page(rest[..norr.text.find_any(rest, b"#?")])
+}
+
+priv fn known_page(name: [u8]) -> Option<str> {
+    for page in pages() {
+        if name.eq(page) { return .Some(page.clone()) }
+    }
+    .None
+}
+
+pub fn page_url(name: str) -> str { "$PAGE_ORIGIN$name" }
+
+/// The address as the user should see it.
+pub fn display(url: str) -> str {
+    let .Some(name) = page_name(url) else { return url.clone() }
+    let hash = url.find("#") ?? url.len()
+    if hash + 1 < url.len() { "norr://$name${url[hash..]}" } else { "norr://$name" }
+}
+
+/// What `text` in the address bar means: an address, one of Norr's pages, or words to search for
+/// with `template`. `.None` when it is none of them, such as an address with an unknown scheme.
+pub fn resolve(text: str, template: str) -> Option<str> {
+    let text = norr.text.trim(text)
+    let t: [u8] = text
+    if t.starts_with(b"norr://") { return own_page(t[7..]) }
+    if t.is_empty() || norr.text.has_control(t) { return .None }
+    let colon = t.find_byte(0, t.len(), ':')
+    if colon < t.len() {
+        let scheme = t[..colon]
+        if norr.text.is_word(scheme, b"https") || norr.text.is_word(scheme, b"http") { return .Some(web_url(text)?.text) }
+        if is_scheme(scheme) && !is_host_and_port(scheme, t[colon + 1..]) { return .None }
+    }
+    let address = if t.starts_with(b"//") { t[2..] } else { t }
+    if looks_like_host(address[..norr.text.find_any(address, b"/?#")]) {
+        let rest = std.text.from_utf8_lossy(address)
+        let url = web_url("https://$rest")?
+        if is_local(url.host) { return .Some(web_url("http://$rest")?.text) }
+        return .Some(url.text)
+    }
+    .Some(search_url(text, template))
+}
+
+/// `rest` is what follows `norr://`.
+priv fn own_page(rest: [u8]) -> Option<str> {
+    let name = known_page(rest[..norr.text.find_any(rest, b"#/")])?
+    let hash = std.text.from_utf8_lossy(rest[rest.find_byte(0, rest.len(), '#')..])
+    .Some("$PAGE_ORIGIN$name$hash")
+}
+
+priv fn is_scheme(text: [u8]) -> bool {
+    if text.is_empty() || !std.text.is_ascii_alpha(text[0]) { return false }
+    for c in text {
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+/// Whether `name:rest` is a host with a port, such as `localhost:8080/start`.
+priv fn is_host_and_port(name: [u8], rest: [u8]) -> bool {
+    let port = rest[..norr.text.find_any(rest, b"/?#")]
+    if port.is_empty() { return false }
+    for c in port {
+        if !std.text.is_ascii_digit(c) { return false }
+    }
+    name.find_byte(0, name.len(), '.') < name.len() || norr.text.is_word(name, b"localhost")
+}
+
+priv fn looks_like_host(authority: [u8]) -> bool {
+    let n = authority.len()
+    if authority.find_byte(0, n, '@') < n || norr.text.has_space(authority) { return false }
+    let name = authority[..authority.find_byte(0, n, ':')]
+    if name.find_byte(0, name.len(), '.') < name.len() || norr.text.is_word(name, b"localhost") { return true }
+    authority.starts_with(b"[") && authority.find_byte(0, n, ']') < n
+}
+
+/// The host of an address in the form that exceptions are saved in.
+pub fn host_of(url: str) -> Option<str> { host_key(web_url(url)?.host) }
+
+/// A host without its last dot. `.None` when it is not a name that DNS could answer for.
+fn host_key(host: str) -> Option<str> {
+    let n = if host.ends_with(".") { host.len() - 1 } else { host.len() }
+    let name: [u8] = host[..n]
+    if !name.starts_with(b"[") {
+        if n > 253 { return .None }
+        let from: u64 = 0
+        while from <= n {
+            let end = name.find_byte(from, n, '.')
+            if !is_label(name[from..end]) { return .None }
+            from = end + 1
+        }
+    }
+    .Some(host[..n].clone())
+}
+
+priv fn is_label(text: [u8]) -> bool {
+    let n = text.len()
+    if n == 0 || n > 63 || text[0] == '-' || text[n - 1] == '-' { return false }
+    for c in text {
+        if !std.text.is_ascii_alnum(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// The address of a file on this computer that was typed or dropped as a path or a file address.
+pub fn local_file(text: str) -> Option<str> needs { std.sys.Fs } {
+    let text = norr.text.trim(text).trim_matches("\"")
+    let t: [u8] = text
+    let path = text.clone()
+    if t.len() > 8 && norr.text.is_word(t[..8], b"file:///") {
+        let .Ok(url) = try std.url.parse(text) else { return .None }
+        if !url.host.is_empty() { return .None }
+        let decoded = ""
+        let .Ok(_) = try std.url.decode_component(url.path[1..], mut decoded) else { return .None }
+        path = decoded
+    }
+    let p: [u8] = path
+    let on_drive = p.len() > 3 && std.text.is_ascii_alpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+    if !on_drive || norr.text.has_control(p) { return .None }
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return .None }
+    if !(info.kind is .File) { return .None }
+    file_url(path)
+}
+
+/// `path` is absolute and starts with a drive letter.
+priv fn file_url(path: str) -> Option<str> {
+    let marked = path.replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+    let .Ok(url) = try std.url.parse("file:///$marked") else { return .None }
+    .Some(url.text)
+}

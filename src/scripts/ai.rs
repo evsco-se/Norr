@@ -636,6 +636,19 @@ mod tests {
         let Ok(server) = TcpListener::bind("[::1]:0") else {
             return;
         };
+        // Some Windows hosts allow bind on ::1 while blocking IPv6 loopback
+        // traffic. Check TCP independently before exercising WinHTTP.
+        let addr = server.local_addr().unwrap();
+        match std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+            Ok(probe) => {
+                drop(server.accept().unwrap());
+                drop(probe);
+            }
+            Err(error) => {
+                eprintln!("Skipping IPv6 transport check, TCP loopback unavailable: {error}");
+                return;
+            }
+        }
         let (url, task) = mock_on(
             server,
             "200 OK",

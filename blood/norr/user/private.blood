@@ -1,0 +1,96 @@
+/// Domains that Norr only opens in private tabs. The list says something about the user, so it is
+/// sealed.
+namespace norr.user
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct DomainFile { domains: Vec<str> }
+
+const DOMAIN_FILE: str = "private-domains.dpapi"
+const MAX_DOMAIN_FILE: u64 = 16_777_216
+
+pub struct PrivateDomains {
+    /// Sorted. `.None` when the file could not be read, and then every page counts as private.
+    names: Option<Vec<str>>
+}
+
+pub fn PrivateDomains.load(dir: str) -> PrivateDomains needs { std.sys.Fs, Seal } {
+    let read = try {
+        let sealed = std.sys.Fs.read_regular_bounded(std.path.join(dir, DOMAIN_FILE), MAX_DOMAIN_FILE)?
+        open_json<DomainFile>(sealed)?
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return PrivateDomains { names: .Some([]) }
+        _ => return PrivateDomains { names: .None }
+    }
+    for name in read.domains {
+        if domain_of(name) != .Some(name.clone()) { return PrivateDomains { names: .None } }
+    }
+    let names = read.domains
+    names.sort()
+    let first = first_places(names)
+    PrivateDomains { names: .Some([names[i].clone() for i in 0..names.len() if first[i] == i]) }
+}
+
+/// The host in what the user wrote, with or without the rest of an address.
+fn domain_of(input: str) -> Option<str> {
+    let text = norr.text.trim(input)
+    let t: [u8] = text
+    if t.len() > MAX_URL || t.find_byte(0, t.len(), '\\') < t.len() || norr.text.has_control(t) { return .None }
+    let colon = t.find(0, t.len(), b"://")
+    let has_scheme = colon < t.len() && (norr.text.is_word(t[..colon], b"https") || norr.text.is_word(t[..colon], b"http"))
+    let rest = if has_scheme { t[colon + 3..] } else { t }
+    let authority = rest[..norr.text.find_any(rest, b"/?#")]
+    if authority.is_empty() || authority.ends_with(b":") || norr.text.find_any(authority, b"@%") < authority.len() { return .None }
+    host_of("https://${std.text.from_utf8_lossy(authority)}/")
+}
+
+/// Whether a page belongs to one of the domains or to a part of one.
+pub fn PrivateDomains.covers(p: PrivateDomains, url: str) -> bool {
+    let .Some(names) = p.names else { return true }
+    if names.is_empty() { return false }
+    let raw = if url.starts_with("view-source:") { url[12..].clone() } else { url.clone() }
+    let .Ok(parsed) = try std.url.parse(raw) else { return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    let host = norr.text.without_end_dots(parsed.host)
+    // An address made of numbers has no domain above it.
+    let is_number = host.starts_with(b"[") || (ipv4(host) is .Some(_))
+    let from: u64 = 0
+    loop {
+        for name in names {
+            if host[from..].eq(name) { return true }
+        }
+        let dot = host.find_byte(from, host.len(), '.')
+        if is_number || dot == host.len() { return false }
+        from = dot + 1
+    }
+}
+
+const DOMAINS_UNREADABLE: str = "Det gick inte att läsa domänlistan med det här Windows-kontot."
+
+pub fn PrivateDomains.add(mut p: PrivateDomains, dir: str, input: str) needs { std.sys.Fs, Seal } fails { Refused } {
+    let .Some(name) = domain_of(input) else {
+        fail Refused { text: "Ange en giltig domän eller webbadress utan inloggningsuppgifter." }
+    }
+    let .Some(names) = p.names.clone() else { fail Refused { text: DOMAINS_UNREADABLE } }
+    if names.contains(name) { fail Refused { text: "Domänen finns redan i listan." } }
+    names.push(name)
+    names.sort()
+    p.save(dir, names)?
+}
+
+pub fn PrivateDomains.remove(mut p: PrivateDomains, dir: str, name: str) needs { std.sys.Fs, Seal } fails { Refused } {
+    let .Some(names) = p.names.clone() else { fail Refused { text: DOMAINS_UNREADABLE } }
+    let left: Vec<str> = [n.clone() for n in names if n != name]
+    if left.len() == names.len() { fail Refused { text: "Domänen finns inte kvar i listan." } }
+    p.save(dir, left)?
+}
+
+priv fn PrivateDomains.save(mut p: PrivateDomains, dir: str, names: Vec<str>) needs { std.sys.Fs, Seal } fails { Refused } {
+    let written: Option<()> = try {
+        let sealed = seal_json<DomainFile>(DomainFile { domains: names.clone() })?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_durable(std.path.join(dir, DOMAIN_FILE), sealed, .Stable)?
+    }
+    if written is .None { fail Refused { text: "Det gick inte att spara domänlistan." } }
+    p.names = .Some(names.clone())
+}

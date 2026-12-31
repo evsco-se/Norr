@@ -1,0 +1,10 @@
+# byggfiler, och WebView2-filerna som hamta-webview2.ps1 lägger dit
+vendor/
+target/
+Cargo.lock.old
+__pycache__/
+*.pdb
+*.obj
+# mätningarnas arbetsfiler: program, profiler, nedladdat
+bench/arbete/
+bench/radata/prov/

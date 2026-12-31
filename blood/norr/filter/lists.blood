@@ -1,0 +1,93 @@
+/// Which filter lists Norr uses, and how the ones made for uBlock Origin are adapted to the engine.
+namespace norr.filter
+
+pub struct FilterList {
+    id: str
+    name: str
+    url: str
+}
+
+pub fn filter_lists() -> Vec<FilterList> {
+    [
+        FilterList { id: "easylist", name: "EasyList", url: "https://easylist.to/easylist/easylist.txt" },
+        FilterList { id: "easyprivacy", name: "EasyPrivacy", url: "https://easylist.to/easylist/easyprivacy.txt" },
+        FilterList { id: "ublock-filters", name: "uBlock filters", url: "https://ublockorigin.github.io/uAssets/filters/filters.txt" },
+        FilterList { id: "ublock-privacy", name: "uBlock privacy", url: "https://ublockorigin.github.io/uAssets/filters/privacy.txt" },
+        FilterList { id: "ublock-unbreak", name: "uBlock unbreak", url: "https://ublockorigin.github.io/uAssets/filters/unbreak.txt" },
+        FilterList { id: "swedish", name: "Frellwits svenska filter", url: "https://raw.githubusercontent.com/lassekongo83/Frellwits-filter-lists/master/Frellwits-Swedish-Filter.txt" },
+    ]
+}
+
+/// The largest list that is read.
+pub const MAX_LIST: u64 = 12_582_912
+
+/// Calls `f` with each line, without its line break.
+@inline
+fn each_line(text: [u8], f: [u8] -> ()) {
+    let from: u64 = 0
+    while from < text.len() {
+        let end = text.find_byte(from, text.len(), '\n')
+        let line = text[from..end]
+        f(if end < text.len() && line.ends_with(b"\r") { line[..line.len() - 1] } else { line })
+        from = end + 1
+    }
+}
+
+/// Whether what was fetched is a filter list and not, say, an error page.
+pub fn is_plausible_list(text: [u8]) -> bool {
+    let from: u64 = 0
+    while text[from..].starts_with(b"\xEF\xBB\xBF") { from += 3 }
+    let (start, _) = norr.text.trim_range(text, from, text.len())
+    let lines: u64 = 0
+    each_line(text) { _ => lines += 1 }
+    (text[start..].starts_with(b"[Adblock") || text[start..].starts_with(b"!")) && lines > 20
+}
+
+/// A list for uBlock Origin without the parts that are for other browsers and without rules that
+/// the engine does not carry out.
+pub fn compatible_list(text: [u8]) -> Vec<u8> {
+    let out = std.Vec.with_capacity_u8(text.len())
+    let open: Vec<bool> = []
+    each_line(text) { line =>
+        if line.starts_with(b"!#if ") {
+            open.push(holds(line[5..]))
+        } else if line.starts_with(b"!#else") {
+            if !open.is_empty() { open[open.len() - 1] = !open[open.len() - 1] }
+        } else if line.starts_with(b"!#endif") {
+            let _ = open.try_pop()
+        } else if !open.contains(false) && !line.starts_with(b"!") && !holds_text(line, b"redirect=") && !holds_text(line, b"##+js(") {
+            out.push_bytes(line)
+            out.push('\n')
+        }
+    }
+    out
+}
+
+@inline
+priv fn holds_text(line: [u8], part: [u8]) -> bool { line.find(0, line.len(), part) < line.len() }
+
+/// Whether a condition such as `env_chromium && !env_mobile` is met here.
+priv fn holds(condition: [u8]) -> bool {
+    let from: u64 = 0
+    while from <= condition.len() {
+        let end = condition.find(from, condition.len(), b"||")
+        if all_hold(condition[from..end]) { return true }
+        from = end + 2
+    }
+    false
+}
+
+priv fn all_hold(terms: [u8]) -> bool {
+    let from: u64 = 0
+    while from <= terms.len() {
+        let end = terms.find(from, terms.len(), b"&&")
+        let (a, b) = norr.text.trim_range(terms, from, end)
+        while a < b && (terms[a] == '(' || terms[a] == ')') { a += 1 }
+        while a < b && (terms[b - 1] == '(' || terms[b - 1] == ')') { b -= 1 }
+        let wanted = !terms[a..b].starts_with(b"!")
+        let name = if wanted { terms[a..b] } else { terms[a + 1..b] }
+        if (name.eq(b"env_chromium") || name.eq(b"cap_user_stylesheet") || name.eq(b"true")) != wanted { return false }
+        from = end + 2
+    }
+    true
+}

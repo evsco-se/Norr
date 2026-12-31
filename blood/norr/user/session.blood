@@ -1,0 +1,49 @@
+/// Open and recently closed tabs, so that they can come back.
+namespace norr.user
+
+@derive(std.Json, Eq)
+pub struct SavedTab {
+    url: str
+    title: str
+    pinned: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Session {
+    tabs: Vec<SavedTab> = []
+    active: u64 = 0
+}
+
+pub const MAX_SAVED_TABS: u64 = 300
+pub const MAX_CLOSED: u64 = 15
+
+/// Whether a tab with this address may be saved.
+pub fn is_restorable(url: str) -> bool {
+    if url == PAGE_ORIGIN || url.len() > MAX_URL { return false }
+    let raw = if url.starts_with("view-source:") { url[12..].clone() } else { url.clone() }
+    let .Some(page) = web_url(raw) else { return false }
+    !has_secret(page)
+}
+
+/// A tab to open when Norr starts.
+@derive(Eq, Show)
+pub enum StartTab {
+    /// The pinned tab with this number, which is there already.
+    Pin(u64)
+    Open(str)
+}
+
+/// What to open besides the pinned tabs. An empty list means the home page.
+pub fn start_tabs(s: Settings, pinned: [SavedTab]) -> Vec<StartTab> {
+    let to_start = s.startup == "start" || (s.startup == "pages" && s.startup_pages.is_empty())
+    if to_start { return [.Open(PAGE_ORIGIN)] }
+    if s.startup != "pages" { return [] }
+    [start_tab(url, pinned) for url in s.startup_pages]
+}
+
+priv fn start_tab(url: str, pinned: [SavedTab]) -> StartTab {
+    for i in 0..pinned.len() {
+        if pinned[i].url == url { return .Pin(i) }
+    }
+    .Open(url.clone())
+}

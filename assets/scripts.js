@@ -1,5 +1,5 @@
 // Trusted panel UI. Targets and values are data, never executable code.
-function renderScripts() {
+function renderScripts(proposal) {
   let site = state.origin;
   const types = {
     click: tr('Klicka'),
@@ -103,6 +103,7 @@ function renderScripts() {
   }
 
   function library() {
+    proposal = null;
     studio?.dispose();
     studio = null;
     root.classList.remove('studio');
@@ -118,7 +119,8 @@ function renderScripts() {
     const javascript = h('button', {class: 'row quick new-code', 'data-new-code': '',
       onClick: () => editCode()}, icon('code', 22), h('span', {class: 'grow'},
         h('span', {class: 'title truncate'}, tr('Nytt JavaScript')),
-        h('span', {class: 'meta truncate'}, tr('Kodredigerare, exempel, filer och AI'))), icon('next'));
+        h('span', {class: 'meta truncate'}, state.browserAi ? tr('Kodredigerare, exempel, filer och AI') :
+          tr('Kodredigerare, exempel och filer'))), icon('next'));
     const clickTemplate = h('button', {class: 'row quick', 'data-template': 'click',
       onClick: () => edit(null, tr('Klicka på knapp'), [makeStep('click')])},
       icon('target', 22), h('span', {class: 'grow'},
@@ -329,7 +331,8 @@ function renderScripts() {
       if (step.kind === 'fill') {
         group.append(field(tr('Text att fylla i'), h('textarea', {value: step.value, maxlength: 2000, rows: 2,
           'data-step-field': 'value', autocomplete: 'off', onInput: e => { step.value = e.target.value; changed = true; }}),
-          tr('Endast vanliga text- och sökfält. Lämna tomt för att rensa.')));
+          proposal ? tr('Fyll i texten som ska användas. Skriv inga hemligheter.') :
+            tr('Endast vanliga text- och sökfält. Lämna tomt för att rensa.')));
       } else if (step.kind === 'select') {
         group.append(field(tr('Alternativets text'), h('input', {value: step.value, maxlength: 256,
           placeholder: tr('T.ex. Stockholm'), 'data-step-field': 'value', autocomplete: 'off',
@@ -373,6 +376,10 @@ function renderScripts() {
         document.getElementById('script-steps').children[index].querySelector('[data-target=selector]').focus();
         return toast(tr('Ange ett kortare mål i steg {}.').replace('{}', index + 1));
       }
+      if (proposal && step.kind === 'fill' && !step.value.trim()) {
+        document.getElementById('script-steps').children[index].querySelector('[data-step-field=value]').focus();
+        return toast(tr('Fyll i texten i steg {}.').replace('{}', index + 1));
+      }
       if (step.kind === 'select' && !step.value.trim()) {
         document.getElementById('script-steps').children[index].querySelector('[data-step-field=value]').focus();
         return toast(tr('Ange vilket alternativ som ska väljas i steg {}.').replace('{}', index + 1));
@@ -392,7 +399,10 @@ function renderScripts() {
       pending = null;
       recipes = data.recipes;
       root.inert = false;
-      if (cmd === 'scriptList') workspace();
+      if (cmd === 'scriptList' && proposal && proposal.origin === site && proposal.document === state.document) {
+        edit(null, proposal.name, proposal.steps.map(editableStep));
+        changed = true;
+      } else if (cmd === 'scriptList') workspace();
       else if (cmd === 'scriptSave' && studio) studio.saved();
       else library();
       if (data.message) toast(data.message);

@@ -1,0 +1,247 @@
+# Norr i Blood – analys och plan
+
+**Status: alla fyra faser är klara.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Den slutliga mätningen mot Norr i Rust, Chrome och Brave finns i [`bench/RESULTAT.md`](bench/RESULTAT.md). Rust-versionens egna tester går fortfarande igenom: 145 av 145. Ytterligare 11 körs bara på begäran och är inte körda.
+
+Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
+
+## Läget
+
+| Del | Läge | Kontrollerat |
+|---|---|---|
+| Filtermotor (`norr/filter`) | Portad | Mot Rust: 120 000 adresser och 17 697 sidor med alla sex listorna, 0 skillnader. Slumpade listor, 0 oväntade skillnader. |
+| Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
+| Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
+| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Genomgången, och bild mot bild med Rust-versionen |
+| Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
+| Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
+| Hämtning av nya filterlistor (`app/update.blood`) | Portad | En hämtning på riktigt av EasyList och EasyPrivacy |
+
+### Så hänger det ihop
+
+| Mapp | Innehåll |
+|---|---|
+| `norr/` | Alla regler, i ren Blood utan anrop till Windows |
+| `app/` | Webbläsaren. Alla beslut fattas i Blood. |
+| `app/win/` | Ett tunt skikt i C++ mot Windows, Direct2D och WebView2. Det gör om meddelanden till händelser och fattar inga beslut. |
+| `tools/` | Program som svarar på samma frågor som Rust-versionen, för jämförelsen |
+| `facit/` | Frågor och svar från Rust-versionen |
+| `bench/` | Prestandatesterna och deras resultat |
+
+Windows vill ha svar direkt, även mitt i en egen slinga, till exempel när fönstret dras i storlek. Därför har meddelandeslingan en egen fiber. Bloods huvudprogram är en vanlig slinga som tar emot en händelse i taget och svarar på den.
+
+Webbmotorn behöver ungefär 0,4 sekunder för att starta. Därför ber programmet om den och en första sida direkt, innan profilen är läst. Ska den första fliken vara i inkognito stängs den sidan oanvänd. Rust-versionen gör på liknande sätt.
+
+### Så bygger och startar du
+
+```powershell
+powershell -ExecutionPolicy Bypass -File blood\bygg.ps1
+blood\target\norr-blood\norr-blood.exe
+```
+
+Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. Med miljövariabeln `NORR_PROFILE` väljer du en annan mapp.
+
+### Så körs kontrollerna
+
+| Vad | Kommando |
+|---|---|
+| Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
+| Hela webbläsaren, 31 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
+| Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
+| Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
+| Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
+| Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
+| Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1`, med `--skript` för skriptsystemet |
+
+`blood\facit\data` innehåller 3 000 adresser, 400 sidor, 500 profilfrågor och 464 skriptfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
+
+Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden.
+
+### Skillnader mot Rust
+
+De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och räknar allt annat som fel.
+
+1. **Ogiltiga värdnamn.** Ett värdnamn som kräver punycode och samtidigt har tecken som inte får finnas i ett värdnamn, till exempel `foo.baz[:å`, vägras i Blood. Rust godtar det. Webbmotorn skickar aldrig sådana adresser.
+2. **Ovanliga reguljära uttryck.** Klasser i klasser (`[a[b]]`), mängdräkning (`&&`, `--`, `~~`) och ordgränserna `\<` och `\>` stöds inte. En sådan regel hoppas över. Ingen av de sex listorna använder dem.
+3. **Regel som slutar med ett ensamt `\`.** Regeln är ogiltig i båda. I Rust slår den också ut en eller flera andra regler, beroende på var den hamnar. I Blood faller bara regeln själv bort.
+4. **`,##.x:remove()`**, alltså en döljregel med en åtgärd och bara tomma adresser. Rust döljer `.x` överallt. Blood hoppar över regeln.
+5. **Ordningen i CSS:en.** Blood kan skriva samma väljare i en annan ordning och utan dubbletter. Samma element döljs.
+6. **Grekiskt sigma i slutet av ord.** Sökförslagen skiljer på `Σ` och `ς` i slutet av ett ord. Rust gör inte det.
+7. **`secure_delete` saknas i databaspaketet.** Raderade rader kan ligga kvar i filen tills platsen används igen. Historik, session och privata domäner är krypterade i filen.
+8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
+9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte. Ett program läser inte heller det andras krypterade historik.
+10. **Halva tecken i sparade skript.** Ett ensamt surrogatpar i JSON (`\ud800`) blir `�` i Blood. Rust vägrar hela skriptet.
+11. **Ett fönster per profil.** `Ctrl+N` och att dra ut en flik till ett eget fönster finns inte. Startas programmet igen öppnas adressen i fönstret som redan finns.
+12. **Granska öppnas i ett eget fönster** i stället för inuti Norr.
+13. **Inga animationer** när flikar och paneler öppnas.
+14. **Fel när något rensas visas.** Går det inte att ta bort den sparade sessionen eller hämtningslistan får du veta det. Rust säger inget.
+
+### Inte portat
+
+- AI-assistenten och de lokala modellerna
+- Lösenordsvalvet och Windows Hello. Listan ”Alltid inkognito” följs, men går därför inte att ändra.
+- Skicka till tv (Chromecast)
+- Flera fönster
+- Snabblistan på ikonen i aktivitetsfältet
+
+Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.
+
+### Kända svagheter
+
+- Sidor utan egen bakgrundsfärg får mörk bakgrund i mörkt tema, och svart text syns då dåligt. Norr i Rust gör likadant, så det är inte ändrat här.
+- Blood 0.0.28 är en tidig version och dess stöd för Windows är experimentellt. Använd inte Norr-Blood med riktiga konton.
+
+### Licens
+
+Filtermotorn bygger på adblock-rust och har därför licensen MPL 2.0, se `norr/filter/NOTICE.md`.
+
+## Fas 1: kort svar
+
+Det går att bygga ett skal i Blood runt WebView2. Porta i etapper och börja med filtermotorn. Om den inte ger samma svar som i dag, eller är tydligt långsammare, är det bättre att stanna där. Hela bedömningen står längst ned.
+
+| | |
+|---|---|
+| Utgångspunkt | Norr 0.8.1 med Codex AI-assistent (första committen på `blood-port`) |
+| Blood | `blood 0.0.28 (#905363dd, store vintage #b6a0044a)`, släppt 2026-12-30. Versionen är låst. |
+| Byggverktyg | Clang och lld-link 23.1.7, Visual Studio 2026 (MSVC 14.52.37025), Windows SDK 10.0.26100.0 |
+| WebView2 | Motor 159.0.4402.78, SDK 1.0.4370.26 |
+| Mål | Windows 11 x64. Blood kallar själv sitt Windows-stöd experimentellt. |
+| Webbmotor | WebView2. Den skrivs inte om. |
+
+## Karta över Norr
+
+Norr är ungefär 27 600 rader Rust i kärnan, varav 2 700 är integrationstester, och 600 rader i startprogrammet. Därtill kommer 9 000 rader JavaScript, CSS och HTML och 270 rader Slint. Det finns 159 tester, varav 11 bara körs på begäran. Låsfilen innehåller 515 Rust-paket.
+
+| Del | Filer | Vad den gör |
+|---|---|---|
+| Startprogram | `launcher/` | Kontrollerar med SHA-256 att `norr_core.dll` är från samma bygge och laddar den. Startar fönster och WebView2 parallellt. |
+| Fönster och meddelandeloop | `src/main.rs`, `shell.rs`, `shell/`, `motion.rs` | Win32-fönster, flikar som kan dras loss till egna fönster, aktivitetsfält och hopplista. |
+| Utseende | `src/chrome.rs`, `popup.rs`, `interface/`, `ui/*.slint` | Flikrad och menyer ritas med Direct2D och DirectWrite. Navigeringsfält och sidofält ritas med Slint. |
+| Webbmotor | `src/web.rs`, `web/`, `inspector.rs`, `downloads.rs` | WebView2 via COM: 23 olika händelser, bland annat stopp av nätverksanrop och meddelanden från JavaScript. |
+| Annonsblockering | `src/blocker.rs`, `filters.rs`, `filters/` | Använder biblioteket adblock-rust. Listorna kompileras till ett binärt index vid bygget och vid uppdatering. |
+| Skriptsystem | `src/scripts.rs`, `scripts/`, `panel/code.rs`, `assets/code*.js` | Rust-delen granskar mål, steg och behörighet. Editorn och körningen är JavaScript i en isolerad panel. |
+| AI | `src/scripts/ai.rs`, `ai/local.rs`, `panel/assistant.rs` | Chatt med lokala modeller och API:er via WinHTTP. Avstängt som standard. |
+| Profil | `src/database.rs`, `database/`, `disk.rs`, `navigation.rs`, `session.rs`, `history.rs`, `vault.rs` | SQLite på en egen tråd. Historik, session, nedladdningar och lösenord krypteras med Windows DPAPI. |
+| Menysidor och paneler | `src/pages.rs`, `panel.rs`, `assets/` | Inställningar, bokmärken, historik med mera är lokala HTML-sidor. |
+| Dra och släpp | `src/drop.rs`, `ui.rs` | Länkar, text och filer till adressfält, flikrad och bokmärkesrad (`IDropTarget`). |
+| Chromecast | `src/chromecast.rs`, `chromecast/` | Hittar enheter med mDNS och styr dem över TLS. |
+| Windows Hello | `src/hello.rs` | Upplåsning av lösenord och privata domäner (WinRT). |
+
+**Trådar:** all WebView2 och allt gränssnitt ligger på en tråd. Bakgrundstrådar sköter disk, filteruppdatering, AI, Chromecast och Windows Hello, och svarar med fönstermeddelanden. Norr använder inte `async`.
+
+**Osäker kod:** 366 rader i projektet nämner `unsafe`. Nästan alla är anrop till Windows och WebView2. Flest finns i `shell.rs`, `web.rs`, `main.rs` och `chrome.rs`.
+
+**Bygget:** `build.rs` kompilerar Slint-filerna, Windows-resurserna (`rc.exe`) och filterindexet. `build.cmd` bygger och testar kärnan och startprogrammet i rätt ordning.
+
+**Annat än Rust:** JavaScript, CSS, HTML, översättningar i JSON, Slint, SQL och PowerShell- och C#-skript för tester. Webbdelarna och SQL-schemat behålls oförändrade.
+
+## Beroenden
+
+"Finns" betyder att API:t står i signaturerna för Blood 0.0.28. Det är inte provkört på Windows.
+
+| Rust-paket | Används till | I Blood | Förslag |
+|---|---|---|---|
+| `adblock` 0.14 | Filtermotorn | Saknas | Skriv en motor i Blood med samma svar. Se nedan. |
+| `regex` (via adblock) | 30 av reglerna i listorna är reguljära uttryck | `pkg/regex` | Kontrollera att syntaxen räcker för reglerna. |
+| `addr`, `psl` (via adblock) | Avgör vilken domän en adress hör till, t.ex. `example.co.uk` | Saknas | Bädda in samma version av Public Suffix List som data. |
+| `url`, `idna` | Tolka adresser | `std.url`, med IDNA | Jämför mot Rust-versionen. Webbläsare tolkar adresser enligt WHATWG, och det är inte kontrollerat att `std.url` gör det. |
+| `serde`, `serde_json` | JSON | `std.json` | Använd `std.json`. |
+| `rusqlite` | Profilen | `pkg/bsqlite` | Osäkert val. `bsqlite` är en egen implementation av filformatet, inte SQLite. Alternativet är originalets C-kod via FFI. Testas bara mot kopior. |
+| `base64` | Ikoner och meddelanden | `std.enc` | Använd `std.enc`. |
+| `zeroize` | Rensar lösenord ur minnet | `std.crypto.Secret` | Kontrollera att minnet verkligen rensas. |
+| `slint` | Navigeringsfält och sidofält | `pkg/ui` | `pkg/ui` ritar med Direct3D 12 och bygger på stora C-filer. Kräver `allow_ffi: true` och därmed ett godkännande. Alternativet är att rita som resten av Norr, med Direct2D. |
+| `webview2-com`, `windows` | WebView2 och cirka 235 olika Windows-anrop | Saknas | Tunt skal i C. Se nedan. |
+| `mdns-sd` | Hittar Chromecast | Saknas | Skjut upp Chromecast. |
+| `native-tls`, `prost` | Styr Chromecast | `pkg/tls` (inte granskad), `pkg/proto` | Skjut upp. Använd inte `pkg/tls`. |
+| WinHTTP (i `windows`) | Filterlistor och AI | Saknas | Behåll WinHTTP via FFI, så sköter Windows TLS. |
+| DPAPI (i `windows`) | Kryptering av profilen | Saknas | Anropa Windows via FFI. Skriv ingen egen kryptering. |
+| XPRESS (i `windows`) | Packar det inbyggda filterindexet | Saknas, men `std.compress` har Zstandard | Byt packningsformat. Det påverkar inte resultatet. |
+
+## Svåra delar
+
+### Filtermotorn
+
+Det är här det mesta av arbetet i den första etappen ligger. Norrs egen kod är liten. Själva motorn är adblock-rust, ungefär 15 500 rader varav 3 400 är genererade. Alla delar behövs inte, eftersom Norr varken använder skriptersättning eller Apples regelformat.
+
+De inbyggda listorna innehåller:
+
+| | EasyList | EasyPrivacy |
+|---|---:|---:|
+| Nätverksregler | 60 381 | 56 342 |
+| Undantag från nätverksregler | 754 | 866 |
+| Regler som döljer element | 24 339 | 53 |
+| Undantag från döljregler | 343 | 0 |
+| Avancerade döljregler (`#?#`) | 301 | 0 |
+
+Vanligast är alternativen `third-party`, `domain`, `script`, `image` och `popup`. Några få regler använder `badfilter`, `important`, `csp`, `redirect` och `rewrite`. Även hur de hanteras måste bli likadant.
+
+Facit är adblock-rust 0.14.0. Båda motorerna ska ge samma svar på minst 100 000 adresser och samma CSS för döljreglerna.
+
+### WebView2 och fönster
+
+WebView2 styrs genom COM. Norr tar emot händelser genom att lämna över egna objekt som motorn anropar. Bloods dokumentation beskriver inget färdigt stöd för COM, och Bloods eget paket `pkg/ui` löser Windows-delen med C-filer.
+
+Proven använder samma upplägg: ett tunt skal i C äger fönster, COM-objekt och meddelandeloop och gör om allt till enkla funktioner med UTF-8-text. Besluten, till exempel om en begäran ska stoppas, tas i Blood. Det fungerade. Skalet i provet är ungefär 370 rader och hanterar 3 av de 23 händelser som Norr använder, så det riktiga skalet blir betydligt större.
+
+## Prov
+
+Alla tre körs med `powershell -File blood\prov\prov.ps1`. Profilen är en ny tillfällig mapp varje gång.
+
+| Prov | Resultat |
+|---|---|
+| a) `blood --version`, bygg och kör hello world | **Godkänt**, i en ny terminal. Release-bygget tog 1,3 sekunder och blev 108 kB. |
+| b) Fönster med WebView2 som laddar en lokal HTML-fil | **Godkänt.** Å, ä, ö, japanska tecken och emoji visas rätt. |
+| c) Meddelanden åt båda håll och stoppad nätverksbegäran | **Godkänt.** Sidan fick rätt svar från Blood. Två annonsanrop stoppades, och testserverns logg visar att de aldrig kom fram. Den tillåtna filen laddades. Ett meddelande med fel format avvisades. |
+
+Motprov med fel port, saknad fil, ogiltig adress och omöjlig profilmapp gav tydliga fel utan krasch. Provprogrammet är 270 kB och använde ungefär 17 MB RAM, utöver WebView2:s egna processer. Det säger inget om hur mycket ett färdigt Norr-Blood använder.
+
+### Det här visade proven också
+
+- **Fel Visual Studio väljs.** Clang tar den installation som har högst versionsnummer. På den här datorn är det SQL Server Management Studio 21, som saknar C++. `blood\miljo.ps1` pekar ut rätt installation i det öppna fönstret och ändrar inget på datorn.
+- **Ett fel i Blood stänger programmet.** Ett indexfel mitt i ett anrop från WebView2 avslutade hela programmet med kod 101 och tydlig felplats. I en webbläsare betyder det att alla flikar försvinner.
+- **Minneskontrollen ASan fungerar bara delvis på Windows.** Ett program med bara Blood-kod gick att köra med ASan. `blood test --asan` misslyckades, och program med C-kod gick inte att länka. `blood test --guard` och `--release` fungerar. C-skalet måste därför testas med ASan för sig, utanför Blood.
+- **WebView2-filerna** hämtas från datorns NuGet-cache med `blood\hamta-webview2.ps1` och läggs inte i git.
+
+## Risker
+
+1. **Blood ändras snabbt.** Fem versioner, 0.0.24 till 0.0.28, kom på fyra dagar, utan löfte om bakåtkompatibilitet. Vi låser versionen.
+2. **Windows-stödet är experimentellt.** Enligt Bloods dokumentation är C-ABI-testerna och `pkg/ui` på Windows inte omkörda sedan kompilatorns lagring skrevs om.
+3. **Ett fel i Blood-koden avslutar programmet.** Bekräftat i prov. Vanlig aritmetik och indexering stoppar vid fel, så allt från webben måste kontrolleras före tolkning och filtermotorn måste fuzztestas. Enligt dokumentationen returnerar ett Blood-bibliotek (DLL) noll i stället för att avsluta. Det är inte provat.
+4. **FFI är betrodd kod.** Bloods ägandekontroll gäller inte på andra sidan gränsen, och ASan går inte att använda på hela programmet i Windows. Minne, livslängd och återanrop måste testas särskilt.
+5. **Profilen.** Fel i databasdelen kan förstöra data. Norr-Blood får en egen profilmapp och öppnar aldrig den riktiga.
+6. **Prestanda.** Filtermotorn körs för varje nätverksanrop. adblock-rust är hårt optimerad och läser ett färdigt index direkt från disk.
+7. **Licens.** adblock-rust har licensen MPL 2.0. Blood-filer som bygger på dess kod måste ha samma licens. Norrs egen kod har alla rättigheter förbehållna.
+
+## Föreslagen ordning
+
+1. Filtermotor, med prestandatest direkt efteråt.
+2. Inställningar och bokmärken.
+3. Skriptsystemets kontroller. JavaScript-delen behålls.
+4. Tunt skal för fönster och WebView2.
+5. Flikar, adressfält och dra och släpp.
+6. Menysidor och paneler.
+7. Sist, och bara om resten håller: Chromecast, Windows Hello, inbäddade utvecklarverktyg och flikar som dras loss.
+
+## Bedömning
+
+**Rekommendation: porta i etapper, med ett tydligt vägval efter filtermotorn.**
+
+| Del | Bedömning | Varför |
+|---|---|---|
+| Filtermotor | Porta först | Den går att jämföra svar för svar mot dagens motor. Den är också det största enskilda jobbet, och farten är okänd tills den är mätt. |
+| Inställningar, bokmärken och skriptkontroller | Porta | Avgränsad logik med befintliga tester. Valet av databas måste provas först. |
+| Fönster och WebView2 | Går, med ett C-skal | Bevisat i prov b och c. |
+| Flikrad, menyer och dra och släpp | Går, men ger liten vinst | Det mesta är Windows-anrop som hamnar i C-skalet i stället för i Rust. |
+| Chromecast och Windows Hello | Avråds i en första version | Kräver delar som saknas eller inte är granskade i Blood. |
+
+**Vägvalet efter filtermotorn:**
+
+- *Samma svar och jämförbar fart:* fortsätt med resten.
+- *Samma svar men tydligt långsammare:* hitta orsaken innan något mer portas.
+- *Går inte att få rätt:* stanna och behåll Rust.
+
+**Ett mellanalternativ** är att behålla Norr i Rust och bara låta filtermotorn vara ett Blood-bibliotek. Det ger mindre arbete och lägre risk, men blir ingen webbläsare i Blood. Det är inte provat.
+
+**Det här är inte bevisat ännu:** fart och minne i filtermotorn, många flikar samtidigt, långa körningar, databasen och om Bloods adresstolkning ger samma resultat som webbläsarens.
+
+Norr-Blood är ett experiment och ska inte användas med riktiga konton.

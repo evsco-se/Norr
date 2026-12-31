@@ -1,0 +1,182 @@
+/// Files that pages want to save.
+namespace app
+
+struct Downloads {
+    /// Newest first.
+    items: Vec<Download> = []
+    /// Whether those from before are in the list.
+    loaded: bool = false
+    last_id: u64 = 0
+}
+
+struct Download {
+    saved: norr.user.SavedDownload
+    private: bool = false
+    /// Its number in the engine while that knows about it, otherwise 0.
+    number: u32 = 0
+}
+
+/// The states that WebView2 has.
+priv const STOPPED: i64 = 1
+priv const COMPLETED: i64 = 2
+
+/// What `Web.download` can do.
+priv const REFUSE: u32 = 0
+priv const SAVE_AT: u32 = 1
+priv const STOP_IT: u32 = 4
+
+/// The dialogs, so that their answers find the way. The number of a download is added to the last.
+const ASKS_TO_QUIT: u32 = 1
+const PICKS_FOLDER: u32 = 2
+const PICKS_SCRIPT_FILE: u32 = 3
+const PICKS_DOWNLOAD: u32 = 256
+
+fn Downloads.any_active(d: Downloads) -> bool { d.items.any { x => x.saved.state == "active" } }
+
+/// A download begins. Answers whether the user has to choose the file first.
+fn App.ask_save(mut a: App, i: u64, number: u32, path: str, url: str) -> bool needs { Win, std.sys.Fs, std.sys.Clock, norr.user.Seal } {
+    let now = std.sys.Clock.wall().ns.to_u64()
+    let id = std.num.max(a.downloads.last_id + 1, now / 1000)
+    a.downloads.last_id = id
+    let saved = norr.user.SavedDownload { id, path: path.clone(), url: norr.text.printable(url, 2048), started: now / 1_000_000, state: "active" }
+    let _ = a.downloads.items.insert(0, Download { saved, private: a.tabs[i].private, number }) ?? ()
+    a.redraw_soon()
+    if a.settings.download_ask {
+        a.post(.SaveAs(number))
+        return true
+    }
+    a.save_download(0)
+    false
+}
+
+priv fn App.save_download(mut a: App, at: u64) needs { std.sys.Fs, norr.user.Seal } {
+    if a.downloads.items[at].private { return }
+    let saved = a.downloads.items[at].saved.clone()
+    let _ = try a.store.save_download(saved)
+}
+
+priv fn Downloads.place_of(d: Downloads, number: u32) -> Option<u64> { d.items.find_index { x => x.number == number && number != 0 } }
+
+/// A download has moved on.
+fn App.saving(mut a: App, e: Event) needs { Win, std.sys.Fs, norr.user.Seal } {
+    let .Some(at) = a.downloads.place_of(e.a.to_u32()) else { return }
+    let path = e.words()
+    a.downloads.items[at].saved.size = e.c
+    if !path.is_empty() { a.downloads.items[at].saved.path = path }
+    a.downloads.items[at].saved.state = match e.b {
+        STOPPED => "stopped"
+        COMPLETED => "done"
+        _ => "active"
+    }
+    if e.b == COMPLETED { a.downloads.items[at].number = 0 }
+    a.save_download(at)
+    a.redraw_soon()
+}
+
+/// Asks where a file is to be saved.
+fn App.save_as(a: App, number: u32) needs { Win } {
+    let .Some(at) = a.downloads.place_of(number) else { return }
+    Win.pick(PICKS_DOWNLOAD + number, 0, a.downloads.items[at].saved.path, "")
+}
+
+/// The user chose a file, or did not want to.
+fn App.save_chosen(mut a: App, number: u32, path: str) needs { Win, Web, std.sys.Fs, norr.user.Seal } {
+    let .Some(at) = a.downloads.place_of(number) else { return }
+    if path.is_empty() || !Web.download(number, SAVE_AT, path) {
+        let _ = Web.download(number, REFUSE, "")
+        let _ = a.downloads.items.try_remove(at)
+    } else {
+        a.downloads.items[at].saved.path = path.clone()
+        a.save_download(at)
+    }
+    a.redraw_soon()
+}
+
+@derive(std.Json)
+priv struct DownloadView {
+    id: u64
+    path: str
+    url: str
+    started: u64
+    state: str
+    received: i64
+    total: i64
+    exists: bool
+}
+
+@derive(std.Json)
+priv struct DownloadList {
+    event: str = "downloads"
+    entries: Vec<DownloadView>
+    active: bool
+}
+
+/// Adds the downloads from before, the first time the list is shown.
+priv fn App.load_downloads(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+    if a.downloads.loaded { return }
+    a.downloads.loaded = true
+    let .Ok(old) = try a.store.downloads() else { return }
+    for item in old {
+        if a.downloads.items.any({ x => x.saved.id == item.id }) { continue }
+        let saved = item.clone()
+        if saved.state == "active" { saved.state = "stopped" }
+        a.downloads.last_id = std.num.max(a.downloads.last_id, saved.id)
+        a.downloads.items.push(Download { saved })
+    }
+}
+
+priv fn App.download_list(a: App) -> str needs { Web, std.sys.Fs } {
+    let entries: Vec<DownloadView> = []
+    for d in a.downloads.items {
+        let s = d.saved
+        let (received, total) = (s.size, s.size)
+        if d.number != 0 { let _ = Web.download_size(d.number, mut received, mut total) }
+        let exists = s.state != "done" || is_file(s.path)
+        entries.push(DownloadView { id: s.id, path: s.path.clone(), url: s.url.clone(), started: s.started, state: s.state.clone(), received, total, exists })
+    }
+    std.json.encode<DownloadList>(DownloadList { entries, active: a.downloads.any_active() })
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(what) = try std.sys.Fs.stat(path) else { return false }
+    what.kind == .File
+}
+
+/// What the page with the downloads asks for. Answers with the new list.
+fn App.downloads_message(mut a: App, op: str, id: Option<u64>) -> str needs { Desk } fails { norr.user.Refused } {
+    a.load_downloads()
+    match op {
+        "list" => {}
+        "clear" => {
+            let gone: Vec<u64> = [d.saved.id for d in a.downloads.items if d.saved.state != "active" && !d.private]
+            a.downloads.items.retain { d => d.saved.state == "active" }
+            if (try a.store.remove_downloads(gone)) is .Err(_) { fail norr.user.Refused { text: "Det gick inte att rensa listan." } }
+        }
+        "remove" | "cancel" => {
+            let at = a.download_with(id)?
+            let number = a.downloads.items[at].number
+            if number != 0 { let _ = Web.download(number, STOP_IT, "") }
+            if op == "remove" {
+                if !a.downloads.items[at].private {
+                    if (try a.store.remove_downloads([a.downloads.items[at].saved.id])) is .Err(_) { fail norr.user.Refused { text: "Det gick inte att ändra listan." } }
+                }
+                let _ = a.downloads.items.try_remove(at)
+            }
+        }
+        "open" | "show" => {
+            let at = a.download_with(id)?
+            let path = a.downloads.items[at].saved.path.clone()
+            if a.downloads.items[at].saved.state != "done" || !is_file(path) { fail norr.user.Refused { text: "Filen har flyttats eller tagits bort." } }
+            let done = if op == "open" { Win.launch(path, "") } else { Win.launch("explorer.exe", "/select,\"$path\"") }
+            if !done { fail norr.user.Refused { text: "Windows kunde inte öppna filen." } }
+        }
+        _ => fail norr.user.Refused { text: BAD }
+    }
+    a.download_list()
+}
+
+priv fn App.download_with(a: App, id: Option<u64>) -> u64 fails { norr.user.Refused } {
+    let at = a.downloads.items.find_index { d => id == .Some(d.saved.id) }
+    let .Some(place) = at else { fail norr.user.Refused { text: "Filen finns inte i listan." } }
+    place
+}

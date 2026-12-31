@@ -1,0 +1,312 @@
+/// Where everything in the window is. All numbers are in units of 1/96 inch, from the upper left
+/// corner of the window.
+namespace app
+
+/// What the user can ask for with a button, a key or a menu row.
+@derive(Copy, Eq, Show)
+enum Act {
+    None
+    /// A place that moves the window.
+    Caption
+    Tab(u64)
+    CloseTab(u64)
+    /// Something in the bookmark bar.
+    Bar(u64)
+    Add
+    AddPrivate
+    Tabs
+    SiteIcon
+    Minimize
+    Maximize
+    Quit
+    Back
+    Forward
+    /// Stops a page that is loading.
+    Reload
+    Refresh
+    Home
+    Address
+    DevTools
+    Star
+    Shield
+    Bookmarks
+    History
+    Downloads
+    Settings
+    ClearData
+    Protection
+    About
+    Find
+    Print
+    FullScreen
+    ToggleSidebar
+    ToggleBar
+    ViewSource
+    PictureInPicture
+    Menu
+    Scripts
+    Next
+    Previous
+    Restore
+    SaveMemory
+    AcceptCookies
+    ToggleShield
+    ZoomIn
+    ZoomOut
+    ZoomReset
+}
+
+@derive(Copy, Eq, Show)
+struct Area {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+fn area(x: f32, y: f32, w: f32, h: f32) -> Area { Area { x, y, w, h } }
+
+@inline
+fn Area.holds(a: Area, x: f32, y: f32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+
+const NOWHERE: Area = Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+const TAB_ROW: f32 = 42.0
+/// The tabs and the toolbar when the tabs are at the top.
+const TABS_ON_TOP: f32 = 94.0
+/// The toolbar when the tabs are at the side.
+const TOOLBAR: f32 = 56.0
+const BAR: f32 = 34.0
+const PIN_WIDTH: f32 = 42.0
+const SIDE_ROW: f32 = 40.0
+/// The least room for tabs beside the window's own buttons.
+const EDGES: f32 = 248.0
+
+/// What decides where things are.
+@derive(Copy)
+struct Room {
+    w: f32
+    h: f32
+    pins: u64 = 0
+    count: u64 = 0
+    active: u64 = 0
+    vertical: bool = false
+    /// Whether the tabs at the side have room for their titles.
+    wide: bool = true
+    bar: bool = false
+    full_screen: bool = false
+    /// Whether the tab is private, so that the address field has a label.
+    private: bool = false
+    /// The first tab to show at the side, and whether the active one must be seen.
+    first: u64 = 0
+    follow: bool = true
+}
+
+@derive(Copy)
+struct Button {
+    act: Act
+    area: Area
+}
+
+@derive(Copy)
+struct TabPlace {
+    index: u64
+    area: Area
+    /// Where the tab is closed. Nowhere for a pinned tab.
+    close: Area
+}
+
+struct Layout {
+    w: f32
+    /// Everything above the page.
+    top: f32
+    /// Everything to the left of the page: the tabs, when they are at the side.
+    side: f32
+    tabs: Vec<TabPlace>
+    buttons: Vec<Button>
+    /// Opens a new tab.
+    add: Area
+    field: Area
+    /// The text in the field.
+    edit: Area
+    bar: Area
+    /// The number of the first tab at the side, and how many there is room for.
+    first: u64
+    capacity: u64
+    /// Where the list at the side begins.
+    start: f32
+    vertical: bool
+}
+
+fn Layout.new(r: Room) -> Layout {
+    if r.full_screen {
+        return Layout {
+            w: r.w, top: 0.0, side: 0.0, tabs: [], buttons: [], add: NOWHERE, field: NOWHERE, edit: NOWHERE,
+            bar: NOWHERE, first: 0, capacity: 0, start: 0.0, vertical: r.vertical
+        }
+    }
+    if r.vertical { tabs_at_side(r) } else { tabs_on_top(r) }
+}
+
+@inline
+priv fn whole(x: f32) -> u64 { std.f32.floor(std.f32.max(x, 0.0)).to_u64() }
+
+priv fn button(act: Act, x: f32, y: f32, w: f32) -> Button { Button { act, area: area(x, y, w, 34.0) } }
+
+priv fn tabs_on_top(r: Room) -> Layout {
+    let normal = r.count - std.num.min(r.pins, r.count)
+    let kept: f32 = if normal > 0 { 118.0 } else { 0.0 }
+    let pins_shown = std.num.min(r.pins, std.num.max(whole((r.w - EDGES - kept) / PIN_WIDTH), 1))
+    let first_pin: u64 = if r.active < r.pins && r.active + 1 > pins_shown { r.active + 1 - pins_shown } else { 0 }
+    let pinned = pins_shown.to_f32() * PIN_WIDTH
+    let room = std.f32.max(r.w - EDGES - pinned, 95.0)
+    let shown = std.num.min(normal, std.num.max(whole(room / 118.0), 1))
+    // The active tab is always seen.
+    let last_start = r.pins + std.num.max(shown, 1) - 1
+    let past = if r.active > last_start { r.active - last_start } else { 0 }
+    let first = r.pins + std.num.min(past, normal - shown)
+    let width = std.f32.floor(std.f32.min(room / std.num.max(shown, 1).to_f32(), 245.0))
+
+    let tabs: Vec<TabPlace> = []
+    for n in 0..pins_shown {
+        tabs.push(TabPlace { index: first_pin + n, area: area(10.0 + n.to_f32() * PIN_WIDTH, 6.0, PIN_WIDTH, 36.0), close: NOWHERE })
+    }
+    for n in 0..shown {
+        let x = 10.0 + pinned + n.to_f32() * width
+        tabs.push(TabPlace { index: first + n, area: area(x, 6.0, width, 36.0), close: area(x + width - 32.0, 13.0, 22.0, 22.0) })
+    }
+    let add_x = 13.0 + pinned + shown.to_f32() * width
+    let w = r.w
+    let field = area(152.0, 50.0, w - 342.0, 36.0)
+    let label: f32 = if r.private && field.w > 245.0 { 90.0 } else { 0.0 }
+    Layout {
+        w, top: TABS_ON_TOP + (if r.bar { BAR } else { 0.0 }), side: 0.0, tabs
+        buttons: [
+            button(.Tabs, w - 178.0, 4.0, 40.0)
+            Button { act: .Minimize, area: area(w - 138.0, 0.0, 46.0, TAB_ROW) }
+            Button { act: .Maximize, area: area(w - 92.0, 0.0, 46.0, TAB_ROW) }
+            Button { act: .Quit, area: area(w - 46.0, 0.0, 46.0, TAB_ROW) }
+            button(.Back, 8.0, 51.0, 34.0)
+            button(.Forward, 43.0, 51.0, 34.0)
+            button(.Reload, 78.0, 51.0, 34.0)
+            button(.Home, 113.0, 51.0, 34.0)
+            button(.SiteIcon, 154.0, 51.0, 38.0)
+            button(.Star, w - 228.0, 51.0, 34.0)
+            button(.Shield, w - 181.0, 51.0, 58.0)
+            button(.Bookmarks, w - 114.0, 51.0, 34.0)
+            button(.Downloads, w - 78.0, 51.0, 34.0)
+            button(.Menu, w - 42.0, 51.0, 34.0)
+        ]
+        add: area(add_x, 8.0, 34.0, 34.0)
+        field
+        edit: area(field.x + 43.0, 59.0, std.f32.max(field.w - 86.0 - label, 20.0), 21.0)
+        bar: if r.bar { area(0.0, TABS_ON_TOP, w, BAR) } else { NOWHERE }
+        first: 0, capacity: 0, start: 0.0, vertical: false
+    }
+}
+
+priv fn tabs_at_side(r: Room) -> Layout {
+    let side: f32 = if r.wide { 232.0 } else { 56.0 }
+    let start: f32 = if r.wide { 138.0 } else { 144.0 }
+    let capacity = std.num.max(whole((r.h - start - 65.0) / SIDE_ROW), 1)
+    let last = if r.count > capacity { r.count - capacity } else { 0 }
+    let first = std.num.min(r.first, last)
+    if r.follow {
+        if r.active < first { first = r.active }
+        if r.active + 1 > first + capacity { first = r.active + 1 - capacity }
+        first = std.num.min(first, last)
+    }
+    let tabs: Vec<TabPlace> = []
+    for index in first..std.num.min(r.count, first + capacity) {
+        let y = start + (index - first).to_f32() * SIDE_ROW
+        let close = if r.wide && index >= r.pins { area(side - 40.0, y, 30.0, SIDE_ROW - 4.0) } else { NOWHERE }
+        tabs.push(TabPlace { index, area: area(10.0, y, side - 20.0, SIDE_ROW - 4.0), close })
+    }
+    let below = r.h - 46.0
+    let right = side - 46.0
+    let buttons: Vec<Button> = [
+        button(.ToggleSidebar, right, 11.0, 36.0)
+        button(.Tabs, right, if r.wide { start - 36.0 } else { 102.0 }, 36.0)
+        button(.Settings, right, below, 36.0)
+    ]
+    if r.wide {
+        buttons.push(button(.AddPrivate, right, 60.0, 36.0))
+        buttons.push(button(.Bookmarks, 12.0, below, 36.0))
+        buttons.push(button(.History, 70.0, below, 36.0))
+        buttons.push(button(.Downloads, 128.0, below, 36.0))
+    }
+    // The toolbar has what is left of the width. When that is little, two buttons go.
+    let w = r.w - side
+    let slim = w < 550.0
+    let field = if slim { area(side + 79.0, 10.0, std.f32.max(w - 267.0, 95.0), 36.0) } else { area(side + 151.0, 10.0, w - 407.0, 36.0) }
+    let control: f32 = if slim { 34.0 } else { 46.0 }
+    buttons.push(button(.Back, side + 7.0, 11.0, 34.0))
+    if !slim { buttons.push(button(.Forward, side + 42.0, 11.0, 34.0)) }
+    buttons.push(button(.Reload, side + (if slim { 42.0 } else { 77.0 }), 11.0, 34.0))
+    if !slim { buttons.push(button(.Home, side + 112.0, 11.0, 34.0)) }
+    buttons.push(button(.SiteIcon, field.x + 1.0, 11.0, 33.0))
+    buttons.push(button(.Star, field.x + field.w - 35.0, 11.0, 34.0))
+    buttons.push(button(.Shield, field.x + field.w + 7.0, 11.0, if slim { 34.0 } else { 57.0 }))
+    buttons.push(button(.Menu, r.w - (if slim { 143.0 } else { 187.0 }), 11.0, 35.0))
+    buttons.push(button(.Minimize, r.w - 3.0 * control, 11.0, control))
+    buttons.push(button(.Maximize, r.w - 2.0 * control, 11.0, control))
+    buttons.push(button(.Quit, r.w - control, 11.0, control))
+    let label: f32 = if r.private && field.w > 245.0 { 90.0 } else { 0.0 }
+    Layout {
+        w: r.w, top: TOOLBAR + (if r.bar { BAR } else { 0.0 }), side, tabs, buttons
+        add: area(10.0, 59.0, side - 20.0 - (if r.wide { 42.0 } else { 0.0 }), 36.0)
+        field
+        edit: area(field.x + 36.0, 18.0, std.f32.max(field.w - 74.0 - label, 20.0), 21.0)
+        bar: if r.bar { area(side, TOOLBAR, w, BAR) } else { NOWHERE }
+        first, capacity, start, vertical: true
+    }
+}
+
+/// What is at a place, except in the bookmark bar.
+fn Layout.hit(l: Layout, x: f32, y: f32) -> Act {
+    for b in l.buttons {
+        if b.area.holds(x, y) { return b.act }
+    }
+    if l.add.holds(x, y) { return .Add }
+    if l.field.holds(x, y) { return .Address }
+    for t in l.tabs {
+        if t.close.holds(x, y) { return .CloseTab(t.index) }
+        if t.area.holds(x, y) { return .Tab(t.index) }
+    }
+    if y < (if l.vertical { TOOLBAR } else { TAB_ROW }) && l.top > 0.0 { .Caption } else { .None }
+}
+
+/// The place in the list that a tab gets when it is dropped here.
+fn Layout.slot(l: Layout, x: f32, y: f32) -> Option<u64> {
+    let next: u64 = 0
+    if l.vertical {
+        let end = l.start + l.capacity.to_f32() * SIDE_ROW + 9.0
+        if x < 0.0 || x >= l.side || y < l.start - 12.0 || y >= end { return .None }
+        next = l.first
+        for t in l.tabs {
+            if y < t.area.y + SIDE_ROW / 2.0 { return .Some(t.index) }
+            next = t.index + 1
+        }
+        return .Some(next)
+    }
+    if x < 0.0 || x >= l.w - 178.0 || y < 0.0 || y >= TAB_ROW || l.top == 0.0 { return .None }
+    for t in l.tabs {
+        if x < t.area.x + t.area.w / 2.0 { return .Some(t.index) }
+        next = t.index + 1
+    }
+    .Some(next)
+}
+
+/// Where the mark for such a place is drawn: from the left, or from above for tabs at the side.
+fn Layout.slot_at(l: Layout, slot: u64) -> f32 {
+    for t in l.tabs {
+        if t.index == slot { return if l.vertical { t.area.y } else { t.area.x } }
+    }
+    if l.vertical { return l.start + l.tabs.len().to_f32() * SIDE_ROW }
+    l.add.x - 3.0
+}
+
+/// Pinned tabs stay before the others.
+fn allowed_slot(slot: u64, pinned: bool, pins: u64, count: u64) -> u64 {
+    if pinned { std.num.min(slot, pins) } else { std.num.min(std.num.max(slot, pins), count) }
+}

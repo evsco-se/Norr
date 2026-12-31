@@ -1,0 +1,212 @@
+/// Rules written as regular expressions, `/banner[0-9]+/`. They are few, but slow to prepare, so
+/// each is prepared the first time an address reaches it and then kept.
+namespace norr.filter
+
+/// Decides, once and for all, how the pattern of a finished rule is compared: as text, as a glob or
+/// as a regular expression. A regular expression is stored ready to use, without its slashes.
+priv fn settle_pattern(mut r: Rule) {
+    // `||/x/` has the form of a regular expression, but adblock-rust compares it as text.
+    if r.mask & HOST != 0 && r.mask & GLOB == 0 { r.mask &= ~REGEX }
+    if r.pattern.is_empty() {
+        // `||host**|`: a pattern of nothing but `*` reaches any end, so the end no longer counts.
+        if r.mask & GLOB != 0 { r.mask &= ~RIGHT }
+        r.mask &= ~(GLOB | REGEX)
+        return
+    }
+    let source = std.bytes.Bytes.new()
+    if r.mask & REGEX != 0 {
+        copy_regex(r.pattern.view_range(1, r.pattern.len() - 1), mut source)
+    } else if r.mask & GLOB != 0 && (r.pattern.view_of().find_byte_opt('\\') is .Some(_)) {
+        // A backslash passes unchanged into the regular expression adblock-rust makes of the glob.
+        glob_to_regex(r.pattern, r.mask & LEFT != 0, r.mask & RIGHT != 0, mut source)
+    } else {
+        return
+    }
+    r.mask = (r.mask | REGEX) & ~GLOB
+    if prepare(source) is .None { r.mask |= BROKEN }
+    std.mem.swap(mut r.pattern, mut source)
+}
+
+/// `\/` and `\:` are habits from JavaScript that mean nothing here.
+priv fn copy_regex(p: [u8], mut out: std.bytes.Bytes) {
+    let slashes = std.bytes.Bytes.with_capacity(p.len())
+    drop_escape(p, '/', mut slashes)
+    drop_escape(slashes, ':', mut out)
+}
+
+priv fn drop_escape(p: [u8], c: u8, mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i] == '\\' && i + 1 < p.len() && p[i + 1] == c { i += 1 }
+        out.push_byte(p[i])
+        i += 1
+    }
+}
+
+priv fn glob_to_regex(p: [u8], left: bool, right: bool, mut out: std.bytes.Bytes) {
+    if left { out.push_byte('^') }
+    let after_separator = false
+    for i in 0..p.len() {
+        let c = p[i]
+        if c == '^' {
+            if i + 1 == p.len() {
+                out.push_str(r"(?:[^\w\d\._%-]|$)")
+            } else if after_separator {
+                out.push_byte('^')
+            } else {
+                out.push_str(r"(?:[^\w\d\._%-])")
+            }
+            after_separator = !after_separator
+            continue
+        }
+        after_separator = false
+        if c == '*' {
+            out.push_str(".*")
+        } else {
+            if std.bytes.find_byte_opt(b"|.$+?{}()[]", c) is .Some(_) { out.push_byte('\\') }
+            out.push_byte(c)
+        }
+    }
+    if right { out.push_byte('$') }
+}
+
+/// Compiles a regular expression with the meaning it has in the Rust library. `.None` when that
+/// library refuses it; such a rule never matches.
+priv fn prepare(source: [u8]) -> Option<regex.Matcher> {
+    let clear = std.bytes.Bytes.with_capacity(source.len() + 8)
+    if !clarify(source, mut clear) { return .None }
+    let .Ok(text) = try std.bytes.to_str(clear) else { return .None }
+    (try regex.Matcher.compile(text, regex.CompileOptions { unicode: false, budget: .Runtime })).ok()
+}
+
+priv fn ends_in_loose_escape(p: [u8]) -> bool {
+    let n: u64 = 0
+    while n < p.len() && p[p.len() - 1 - n] == '\\' { n += 1 }
+    n % 2 == 1
+}
+
+/// Refuses what the Rust library refuses but `pkg/regex` may accept: looking ahead or back,
+/// references to earlier groups, unknown escapes, and in a class anything but plain ASCII. The rest
+/// is copied, with a `\` before the characters in a class that the two read differently.
+priv fn clarify(p: [u8], mut out: std.bytes.Bytes) -> bool {
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '\\' {
+            if i + 1 == p.len() || !is_known_escape(p[i + 1], false) { return false }
+            out.push_bytes(p[i..i + 2])
+            i += 2
+        } else if c == '[' {
+            out.push_byte('[')
+            let .Some(end) = copy_class(p, i + 1, mut out) else { return false }
+            i = end
+        } else {
+            if c == '(' && p[i..].starts_with(b"(?") {
+                let rest = p[i + 2..]
+                if rest.starts_with(b"=") || rest.starts_with(b"!") || rest.starts_with(b"<=") || rest.starts_with(b"<!") || rest.starts_with(b">") || rest.starts_with(b"#") || rest.starts_with(b"|") { return false }
+            }
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    true
+}
+
+/// Copies the class whose `[` stands just before `from` and answers where it ends, or `.None` for a
+/// class that is not understood. Classes inside classes and the set operations `&&`, `--` and `~~`,
+/// which exist in Rust, are among those; no list uses them.
+priv fn copy_class(p: [u8], from: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    let n = p.len()
+    let i = from
+    if i < n && p[i] == '^' {
+        out.push_byte('^')
+        i += 1
+    }
+    let start = i
+    while i < n && p[i] == '-' { i = copy_class_item(p, i, mut out)? }
+    if i == start && i < n && p[i] == ']' { i = copy_class_item(p, i, mut out)? }
+    while i < n {
+        let c = p[i]
+        if c == ']' {
+            out.push_byte(']')
+            return .Some(i + 1)
+        }
+        let next: u8 = if i + 1 < n { p[i + 1] } else { 0 }
+        if c == '[' {
+            if next != ':' { return .None }
+            let end = named_class_end(p, i + 2)?
+            out.push_bytes(p[i..end])
+            i = end
+            continue
+        }
+        if (c == '&' || c == '~' || c == '-') && next == c { return .None }
+        let after = copy_class_item(p, i, mut out)?
+        if after + 1 < n && p[after] == '-' && p[after + 1] != ']' && p[after + 1] != '-' {
+            // A range goes between two characters, so `[\w-.]` means nothing. The last may be `[`.
+            if is_set_escape(p, i) || is_set_escape(p, after + 1) { return .None }
+            out.push_byte('-')
+            after = copy_class_item(p, after + 1, mut out)?
+        }
+        i = after
+    }
+    .None
+}
+
+/// Copies one character of a class, escaped or not.
+priv fn copy_class_item(p: [u8], i: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    let c = p[i]
+    if c >= 128 { return .None }
+    if c != '\\' {
+        if std.bytes.find_byte_opt(b"[]-^&~", c) is .Some(_) { out.push_byte('\\') }
+        out.push_byte(c)
+        return .Some(i + 1)
+    }
+    if i + 1 == p.len() || !is_known_escape(p[i + 1], true) { return .None }
+    out.push_bytes(p[i..i + 2])
+    .Some(i + 2)
+}
+
+priv fn is_set_escape(p: [u8], i: u64) -> bool { p[i] == '\\' && (std.bytes.find_byte_opt(b"dDsSwW", p[i + 1]) is .Some(_)) }
+
+/// Passes the rest of `[:alpha:]` when `from` is just after `[:`.
+priv fn named_class_end(p: [u8], from: u64) -> Option<u64> {
+    let end = p.find(from, p.len(), b":]")
+    if end == p.len() { return .None }
+    let name = if p[from] == '^' { p[from + 1..end] } else { p[from..end] }
+    let known = name.eq(b"word") || name.eq(b"xdigit") || name.eq(b"alnum") || name.eq(b"alpha") || name.eq(b"ascii") || name.eq(b"blank") || name.eq(b"cntrl")
+    let known = known || name.eq(b"digit") || name.eq(b"graph") || name.eq(b"lower") || name.eq(b"print") || name.eq(b"punct") || name.eq(b"space") || name.eq(b"upper")
+    if known { .Some(end + 2) } else { .None }
+}
+
+priv fn is_known_escape(c: u8, in_class: bool) -> bool {
+    if std.text.is_ascii_alnum(c) {
+        let known = if in_class { std.bytes.find_byte_opt(b"dDsSwWnrtfvax", c) } else { std.bytes.find_byte_opt(b"dDsSwWnrtfvaxbBAz", c) }
+        return known is .Some(_)
+    }
+    c < 128 && c != '<' && c != '>'
+}
+
+/// Prepared regular expressions.
+pub struct Regexes {
+    /// Where the expression of a rule is in `ready`, by the rule's position in the filter file.
+    index: Map<u64, u64>
+    ready: Vec<Option<regex.Matcher>>
+}
+
+pub fn Regexes.new() -> Regexes { Regexes { index: Map.new(), ready: [] } }
+
+/// Tells whether the expression `source` of the rule at `at` matches somewhere in `text[from..]`.
+/// The text before `from` does not exist for the expression.
+fn Regexes.matches(mut r: Regexes, at: u64, source: [u8], text: [u8], from: u64) -> bool {
+    let i = r.index.lookup(at) ?? r.add(at, source)
+    // Borrowed in place: `Map.get_view` with a nested pattern would copy the whole automaton.
+    if r.ready[i] is .Some(m) { regex.is_match_bytes(m, text[from..]) } else { false }
+}
+
+@cold
+priv fn Regexes.add(mut r: Regexes, at: u64, source: [u8]) -> u64 {
+    let i = r.ready.len()
+    r.ready.push(prepare(source))
+    r.index.insert(at, i)
+    i
+}

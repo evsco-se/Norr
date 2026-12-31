@@ -11,6 +11,7 @@ use windows::{
 };
 use zeroize::Zeroizing;
 
+mod assistant;
 mod browsing;
 mod code;
 mod fill;
@@ -65,6 +66,7 @@ pub struct Panel {
     dock: Cell<bool>,
     code: RefCell<Option<code::Session>>,
     ai: RefCell<Option<code::Request>>,
+    capture: RefCell<Option<Rc<assistant::Capture>>>,
     model_download: RefCell<Option<code::local::Download>>,
     ai_private: Cell<bool>,
     ai_revision: Cell<Option<u64>>,
@@ -113,7 +115,7 @@ impl Panel {
             return Action::None;
         }
         match self.action.get() {
-            Action::Vault | Action::Scripts | Action::Cast => Action::Menu,
+            Action::Vault | Action::Scripts | Action::Assistant | Action::Cast => Action::Menu,
             action => action,
         }
     }
@@ -262,7 +264,9 @@ impl Panel {
                     "<!--CODE-COMPLETE-->",
                     include_str!("../assets/code-complete.js"),
                 )
+                .replace("<!--ASSISTANT-->", include_str!("../assets/assistant.js"))
                 .replace("<!--CODE-AI-->", include_str!("../assets/code-ai.js"))
+                .replace("/*SCRIPT_SKILL*/", &assistant::instructions())
                 .replace(
                     "<!--CHAT-MESSAGE-->",
                     include_str!("../assets/chat-message.js"),
@@ -355,6 +359,7 @@ impl App {
     }
 
     pub(super) fn hide_panel(&self) {
+        self.cancel_capture();
         self.cast.borrow_mut().cancel_selection();
         let p = &self.panel;
         p.epoch.set(p.epoch.get().wrapping_add(1));
@@ -487,6 +492,7 @@ impl App {
         }
     }
     pub(super) fn panel_navigation(&self) {
+        self.cancel_capture();
         let p = &self.panel;
         if p.docked() {
             self.end_code(false);
@@ -543,7 +549,7 @@ impl App {
             "title":*t.title.borrow(),"tabs":tabs,"active":self.active.get(),
             "bookmarks":s.bookmarks,"blocked":t.blocked.get(),"total":s.blocked,
             "protected":self.shield(t.private).borrow().protected(&url),"video":t.video_filter_available(),
-            "private":t.private,
+            "private":t.private,"browserAi":s.browser_ai,"document":t.document().to_string(),
             "youtube":web::youtube::supported(&url),"sleep":s.sleep_tabs,
             "cookies":s.auto_accept_cookies,"zoom":t.zoom(),"canRestore":!self.closed.borrow().is_empty()
         }));
@@ -577,6 +583,7 @@ impl App {
                     Action::Star => "star",
                     Action::Vault => "vault",
                     Action::Scripts => "scripts",
+                    Action::Assistant if self.settings.borrow().browser_ai => "assistant",
                     Action::Cast => "cast",
                     _ => "menu",
                 };
@@ -627,6 +634,7 @@ impl App {
                     "sleep" => SaveMemory,
                     "cookies" => AutoAcceptCookies,
                     "shield" => ToggleShield,
+                    "assistant" if self.settings.borrow().browser_ai => Assistant,
                     _ => return Err(BAD.into()),
                 };
                 let keep = matches!(
@@ -800,6 +808,7 @@ impl App {
                 }
                 p.send(json!({"event":"scripts","recipes":recipes,"message":i18n::tr(message)}));
             }
+            "aiPage" => self.assistant_page(&data),
             "aiLocal" => {
                 if let Err(error) = self.local_models(&data) {
                     p.send(json!({"event":"aiDownload","error":error}));

@@ -1,0 +1,116 @@
+/// Finds the registrable domain of a host with Mozilla's Public Suffix List (data/), the same
+/// list and version as the Rust build uses.
+namespace norr.filter
+
+/// Where the part of `text[from..to]` after its last dot starts.
+@inline
+priv fn label_start(text: [u8], from: u64, to: u64) -> u64 {
+    let at = to
+    while at > from && text[at - 1] != '.' { at -= 1 }
+    at
+}
+
+/// Where the registrable domain of the host `text[from..to]` starts: `example.co.uk` in
+/// `www.example.co.uk`. An address that is not a domain name, such as an IP address, is its own
+/// domain.
+pub fn domain_start(data: [u8], text: [u8], from: u64, to: u64) -> u64 {
+    if from == to { return from }
+    let end = if text[to - 1] == '.' { to - 1 } else { to }
+    if !is_domain_name(text, from, end) { return from }
+    let suffix = suffix_start(data, text, from, end)
+    if suffix == from { return from }
+    label_start(text, from, suffix - 1)
+}
+
+/// Tells whether the whole name is a public suffix, such as `com` or `co.uk`.
+pub fn is_public_suffix(data: [u8], name: [u8]) -> bool {
+    let to = name.len()
+    let end = if to > 0 && name[to - 1] == '.' { to - 1 } else { to }
+    if is_domain_name(name, 0, end) {
+        suffix_start(data, name, 0, end) == 0
+    } else {
+        name.find_byte_opt('.') is .None
+    }
+}
+
+/// Walks from the last label to the left for as long as the list knows a longer name.
+priv fn suffix_start(data: [u8], text: [u8], from: u64, to: u64) -> u64 {
+    let slots = place(data, AT_SUFFIXES)
+    let mask = word(data, AT_SUFFIXES + 4)
+    let at = label_start(text, from, to)
+    let best = at
+    let parent = at
+    let wildcard = false
+    loop {
+        let found = find_suffix(data, slots, mask, text, at, to)
+        if wildcard {
+            if found & SUFFIX_EXCEPTION != 0 { return parent }
+            best = at
+        }
+        if found == 0 { return best }
+        if found & SUFFIX_RULE != 0 { best = at }
+        if at == from { return best }
+        wildcard = found & SUFFIX_WILDCARD != 0
+        parent = at
+        at = label_start(text, from, at - 1)
+    }
+}
+
+/// The entry for `text[from..to]`, or 0.
+priv fn find_suffix(data: [u8], slots: u64, mask: u32, text: [u8], from: u64, to: u64) -> u32 {
+    let key = hash(text, from, to)
+    let i = key & mask
+    loop {
+        let slot = slots + i.to_u64() * 8
+        let at = place(data, slot + 4)
+        if at == 0 { return 0 }
+        if word(data, slot) == key {
+            let entry = word(data, at)
+            let len = (entry & 0xFFFF).to_u64()
+            if len == to - from && data[at + 4..at + 4 + len].eq(text[from..to]) { return entry }
+        }
+        i = (i + 1) & mask
+    }
+}
+
+/// The rules for a domain name in the addr library: at most 253 characters in at most 127 labels,
+/// letters, digits and inner hyphens only, and a last label that is not a number.
+priv fn is_domain_name(text: [u8], from: u64, to: u64) -> bool {
+    let chars: u64 = 0
+    let labels: u64 = 1
+    let label_chars: u64 = 0
+    let start = from
+    for i in from..to {
+        let c = text[i]
+        if c & 0xC0 != 0x80 {
+            chars += 1
+            label_chars += 1
+        }
+        if c == '.' {
+            if !ends_are_words(text, start, i) || label_chars > 64 { return false }
+            labels += 1
+            label_chars = 0
+            start = i + 1
+        } else if c < 128 && c != '-' && !std.text.is_ascii_alnum(c) {
+            return false
+        }
+    }
+    ends_are_words(text, start, to) && label_chars <= 63 && labels <= 127 && (chars <= 253 || labels == 1) && !is_number(text, start, to)
+}
+
+@inline
+priv fn ends_are_words(text: [u8], from: u64, to: u64) -> bool { from < to && text[from] != '-' && text[to - 1] != '-' }
+
+/// Tells whether Rust would read these letters and digits as a number: `80`, `1e5`, `inf`, `nan`.
+priv fn is_number(text: [u8], from: u64, to: u64) -> bool {
+    let i = from
+    while i < to && std.text.is_ascii_digit(text[i]) { i += 1 }
+    if i == to { return true }
+    if i > from {
+        if text[i] | 0x20 != 'e' || i + 1 == to { return false }
+        i += 1
+        while i < to && std.text.is_ascii_digit(text[i]) { i += 1 }
+        return i == to
+    }
+    std.bytes.eq_ignore_ascii_case(text, from, to, "inf") || std.bytes.eq_ignore_ascii_case(text, from, to, "infinity") || std.bytes.eq_ignore_ascii_case(text, from, to, "nan")
+}

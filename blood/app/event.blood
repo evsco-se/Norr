@@ -1,0 +1,116 @@
+/// What the C++ layer tells about. The numbers are the same as in `../win/shim.h`.
+namespace app
+
+/// `a`×`b` pixels, `c` & 1 when the window is maximized, `c` & 2 when it is minimized.
+const SIZED: u32 = 1
+/// Whether the place `a`, `b` moves the window when it is dragged. Answer 1 for yes.
+const ASK_CAPTION: u32 = 2
+/// The mouse at `a`, `b`. `page` is what happened (`MOVE` and so on), `c` the button, `d` is 1 with shift.
+const POINTER: u32 = 3
+/// The wheel at `a`, `b`, turned `c`. `page` is 1 over the menu.
+const WHEEL: u32 = 4
+/// The key `a` with the modifiers `b`: 1 ctrl, 2 shift, 4 alt. `c` is where: 0 the window, 1 the
+/// address field, 2 a page. Answer 1 when it is taken care of.
+const KEY: u32 = 5
+const TYPED: u32 = 6
+/// `a` is 1 when the address field gets the focus, 0 when it loses it.
+const FIELD_FOCUS: u32 = 7
+const TICK: u32 = 8
+/// An answer to `Win.later()`.
+const LATER: u32 = 9
+const ASK_CLOSE: u32 = 10
+const ACTIVE: u32 = 11
+const MOVED: u32 = 12
+/// Something is dragged over `a`, `b`. Answer 1 when it can be dropped there.
+const ASK_DROP: u32 = 13
+const DROP_LEFT: u32 = 14
+/// Dropped at `a`, `b`. `c` is 0 for files, 1 for a link with its title, 2 for other text.
+const DROPPED: u32 = 15
+/// The mouse in the menu, as in `POINTER`.
+const IN_MENU: u32 = 16
+/// Another Norr with the same profile was asked to open an address.
+const HANDED: u32 = 17
+/// `page` is the surface to draw: 0 the top, 1 the menu, 2 the side.
+const PAINT: u32 = 18
+/// A dialog `a` was answered. `b` is 1 for yes, and the text is the file.
+const CHOSEN: u32 = 19
+/// Windows has got short of memory, or has plenty again. `Win.short_of_memory` tells which.
+const PRESSURE: u32 = 20
+
+/// WebView2 has started, or not: `a` is an error when it is negative.
+const ENGINE: u32 = 30
+/// The page has been made, or not, in the same way.
+const PAGE_READY: u32 = 31
+/// The page wants to go to the text. `a` is the number of the trip, `b` 1 for a redirect, `c` 0
+/// reload, 1 back or forward, 2 a new document. Answer 1 to stop it.
+const ASK_GO: u32 = 32
+/// The address is the text. `a` is 1 for a new document.
+const SOURCE: u32 = 33
+/// Whether there is something to go back (`a`) and forward (`b`) to.
+const HISTORY: u32 = 34
+const TITLE: u32 = 35
+/// The trip `a` is over. `b` is 1 when it went well.
+const LOADED: u32 = 36
+/// The page wants the text in a new window, number `a`. Answer 1 to see to it with `Web.adopt`.
+const ASK_WINDOW: u32 = 37
+/// The page wants to load the text. `a` is what for, and `b` 1 for a document that was asked for
+/// with GET. The answers are `PASS` and so on.
+const ASK_LOAD: u32 = 38
+/// The document of the trip `a` has begun.
+const CONTENT: u32 = 39
+/// The document of the trip `a` has been read. Its address is the text.
+const DOCUMENT: u32 = 40
+/// A message from the page or its frame `b`. `a` is 1 for a string, 0 for JSON and 2 for one that
+/// is too large. `more` is the address that it came from.
+const MESSAGE: u32 = 41
+const SOUND: u32 = 42
+const FULL_SCREEN: u32 = 43
+/// A process of the engine has ended. `a` is 0 for the main one.
+const FAILED: u32 = 44
+/// The page wants the permission `a`. Answer 1 to refuse.
+const ASK_RIGHT: u32 = 45
+/// Download `a` of `more` begins, to the file in the text. Answer 1 to choose the file first.
+const ASK_SAVE: u32 = 46
+/// Download `a` has the state `b` and `c` bytes. The text is the file.
+const SAVING: u32 = 47
+/// The site has a new icon when `a` is -1. Otherwise the text is the pixels that were asked for
+/// with the tag `a`.
+const ICON: u32 = 48
+/// A script or another request with the tag `a` is done. `b` is 1 when it went well.
+const DONE: u32 = 49
+/// The page closes itself.
+const SHUT: u32 = 50
+/// A request to sleep with the tag `a`. `b` is 1 when the page sleeps.
+const ASLEEP: u32 = 51
+const PAGE_FOCUS: u32 = 52
+/// Frame `a` of the page: `b` is 0 when it is new, 1 when it is gone, 2 when it has a new document.
+const FRAME: u32 = 53
+/// The helper has ended with the exit code `a`.
+const HELPER: u32 = 61
+
+/// What the mouse did.
+const MOVE: u32 = 0
+const LEAVE: u32 = 1
+const DOWN: u32 = 2
+const UP: u32 = 3
+const CANCEL: u32 = 4
+
+/// The answers to `ASK_LOAD`.
+const PASS: i64 = 0
+const BLOCKED: i64 = 1
+const NOT_PRIVATE: i64 = 2
+const OWN_PAGE: i64 = 3
+const HOLD: i64 = 4
+
+/// The first text of the event.
+fn Event.words(e: Event) -> str needs { Win } { read_text(e.text, { mut out => Win.text(0, mut out) }) }
+
+/// The second text of the event.
+fn Event.more_words(e: Event) -> str needs { Win } { read_text(e.more, { mut out => Win.text(1, mut out) }) }
+
+/// The first text as bytes, for pixels.
+fn Event.bytes(e: Event) -> Vec<u8> needs { Win } {
+    let out: Vec<u8> = Vec.filled(e.text, 0)
+    let _ = Win.text(0, mut out)
+    out
+}

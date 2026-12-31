@@ -1,0 +1,8 @@
+/// The programs that answer the same questions as the Rust version, so that the answers can be
+/// compared. `../facit` has the questions and starts them.
+Package {
+    name: "tools"
+    version: "0.8.1"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "norr", source: .Path { path: "../norr" }, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }]
+}

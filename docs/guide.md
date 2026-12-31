@@ -146,6 +146,37 @@ Pennan öppnar redigering och borttagning. **Visa med Windows Hello** kräver [v
 
 Norr krypterar webbplatser, användarnamn och lösenord i `passwords.dpapi` i din profil med [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Valvet är knutet till ditt Windows-konto. Räkna inte med att kunna flytta filen till en annan dator. Det finns ingen molnbackup eller separat huvudnyckel. Den som har tillgång till din upplåsta session kan använda ifyllning. Program som körs under samma konto kan också läsa krypterade uppgifter via Windows. När du fyller i kan webbplatsen läsa fälten.
 
+## AI-assistent
+
+AI är avstängt från början, även när du öppnar en befintlig profil. Välj **Inställningar → AI i Norr → Aktivera AI-assistenten**. Öppna sedan **AI-assistent** i menyn med tre punkter eller tryck **Ctrl + Skift + A**. Du kan dra i panelens vänsterkant för att ändra bredd.
+
+Välj **Leverantör och modell**. Assistenten och [AI-chatten i kodredigeraren](#ai-chatt) delar modellval, anslutningar och chatthistorik. Du kan använda **Ollama** eller **LM Studio** på datorn, en förinställd tjänst eller **Eget API**. [Läs om lokala modeller](#installera-lokala-modeller). Du kan också spela in och redigera steg utan att välja modell.
+
+| Jag vill | Gör så här |
+|---|---|
+| Ställa en fråga | Skriv i chatten och tryck **Enter**. En vanlig fråga bifogar ingen ny information från sidan. |
+| Sammanfatta eller fråga om sidan | Välj **Sammanfatta sidan**. Öppna bilagan **Sidtext** och kontrollera utdraget. Behåll frågan eller skriv till exempel ”Vilka datum nämns?” och skicka. |
+| Utföra en uppgift | Välj **Utför uppgift**. Granska **Sidans mål**, beskriv uppgiften och skicka. Prova ”Skriv Lund i sökfältet och klicka på Visa fler” på en sida med de kontrollerna. |
+| Återanvända något jag gör | Välj **Spela in**, använd sidan och välj **Stoppa inspelning**. Granska bilagan. Skicka den med en beskrivning av vad skriptet ska göra eller välj **Redigera utan AI**. |
+
+### Granska och köra steg
+
+Välj **Granska steg** när du får ett förslag. Fyll i värden som saknas och kontrollera varje mål med **Testa mål**. Välj **Kör** för att utföra stegen i ordning. Klick och inmatning kan ändra webbplatsens innehåll. Välj **Spara** för att kunna köra skriptet igen på samma webbplats via **Ctrl + Skift + K → Bibliotek**. Sparade stegskript fungerar även när AI är avstängt. Skript och värden i dem sparas i klartext. Skriv aldrig in lösenord, nycklar eller engångskoder.
+
+Modellen kan välja bland de numrerade målen i den aktuella bilagan. Du får granska stegen innan något körs. Om modellen behöver ett förtydligande, välj **Utför uppgift** igen och beskriv hela uppgiften med den nya bilagan. Du kan bara öppna ett förslag som steg i den aktuella panelen på samma sidladdning. Spara det innan du byter flik eller laddar om. För mer avancerade skript kan du använda [JavaScript-redigeraren](#webbskript).
+
+### Vad följer med till modellen?
+
+- **Sidtext** innehåller upp till 12 000 tecken synlig text från huvudinnehållet eller sidan. Formulär, redigerbara fält och inbäddade ramar hoppas över. En lång sida kan bli avkortad.
+- **Sidans mål** innehåller upp till 50 tillgängliga knappar, fält, rullistor och rubriker med etiketter och elementväljare. Länkar, skicka-knappar och vissa känsliga kontroller är spärrade.
+- **Inspelning** registrerar åtgärdstyp och elementväljare för klick, textfält och rullistor i huvuddokumentet. Inmatade värden och val i rullistor utelämnas. Inspelningen stannar efter 30 steg eller tre minuter. **Avbryt**, en ny sidladdning eller stängd panel avbryter inspelningen.
+
+Även synlig text, etiketter och elementnamn kan innehålla privata uppgifter. **Kontrollera bilagan och mottagaren innan du skickar.** Att läsa sidan eller spela in steg startar inget modellanrop. När du skickar följer tidigare meddelanden med bilagor i samma chatt med. Börja med **Ny chatt** för att hålla uppgifter isär. En extern tjänst kan spara uppgifterna även om du surfar inkognito.
+
+Slå av reglaget för att stoppa inspelningen, stänga assistenten och spärra nya AI-anrop, även i redigeraren och via `ai.ask`. En tjänst kan fortsätta behandla det som redan skickats. Sparade chattar, nycklar och lokala modeller finns kvar. Hantera dem i chatten respektive modellprogrammet.
+
+[Norrs skriptguide](../skills/norr-webbskript/SKILL.md) innehåller instruktionerna som följer med modellen vid skriptfrågor. [Stegskript](../skills/norr-webbskript/references/steg.md) beskriver svar från inspelningar och textuppdrag. [JavaScript](../skills/norr-webbskript/references/javascript.md) beskriver kodredigerarens funktioner. Ändringar i filerna blir tillgängliga när du bygger om Norr.
+
 ## Webbskript
 
 Öppna en webbplats och tryck **Ctrl + Skift + K**. Kodredigeraren öppnas direkt till höger om sidan och tar hela höjden under verktygsfältet. Dra i panelens vänsterkant för att ändra bredd. Dra i skiljelinjen under koden för att justera verktygens höjd. Sidan går att använda samtidigt.
@@ -178,7 +209,7 @@ Testa startkoden med **Kör** eller tryck **+** för att börja med en tom fil. 
 | Block | Bygg kod med färdiga delar, se ovan. |
 | Funktioner | Sök bland inbyggda funktioner. Klicka på en rad för att infoga ett anrop. |
 | Exempel | Sök bland 17 kodexempel. Prova `for`, `GUI` eller `JSON` och välj **Infoga**. |
-| AI-chatt | Välj leverantör, ställ följdfrågor och infoga granskade kodblock. |
+| AI-chatt | När AI är aktiverat kan du välja leverantör, ställa följdfrågor och infoga granskade kodblock. |
 
 Det här skriptet visar hur många synliga rubriker som innehåller ditt sökord.
 
@@ -222,7 +253,7 @@ Använd enkla CSS-väljare. Direkta anrop till sidans `window` och `document` sa
 
 ### AI-chatt
 
-Tryck **Ctrl + Skift + K** och öppna **AI-chatt** i JavaScript-redigeraren. Dra i kanten ovanför flikarna eller maximera chatten med hörnikonen. Klicka på modellnamnet under textrutan för att söka bland leverantörer, hämtade modeller och tidigare val. Använd piltangenterna och Enter för att välja.
+Aktivera först [AI i Norr](#ai-assistent). Tryck **Ctrl + Skift + K** och öppna **AI-chatt** i JavaScript-redigeraren. Dra i kanten ovanför flikarna eller maximera chatten med hörnikonen. Klicka på modellnamnet under textrutan för att söka bland leverantörer, hämtade modeller och tidigare val. Använd piltangenterna och Enter för att välja.
 
 1. För lokal körning väljer du **Installera lokal modell** eller nedladdningspilen i chattens rubrikrad. Följ [guiden för lokala modeller](#installera-lokala-modeller) nedan. Har du redan en modell kan du välja den direkt med **Använd**.
 2. För en molntjänst väljer du [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [Anthropic Claude](https://platform.claude.com/docs/en/api/messages/create), [Google Gemini](https://ai.google.dev/gemini-api/docs/openai) eller [OpenRouter](https://openrouter.ai/docs/api/reference/overview) och anger en API-nyckel. Med **Eget API** anger du hela HTTPS-adressen för Chat Completions. Lägg aldrig nycklar i adressen.
@@ -316,6 +347,7 @@ Vissa webbplatser kräver ett manuellt val, bland annat när frågan visas i en 
 | Ctrl + Skift + Delete | Rensa webbläsardata |
 | Ctrl + Skift + P | Öppna lösenordsvalvet |
 | Ctrl + Skift + K | Öppna webbskript |
+| Ctrl + Skift + A | Öppna AI-assistenten om den är aktiverad |
 | F12 eller Ctrl + Skift + I | Öppna eller stäng panelen Granska |
 | Ctrl + Skift + S | Visa annons- och spårningsskyddet |
 | Ctrl + J | Hämtade filer |
@@ -382,7 +414,9 @@ Det separata integrationstestet kör Norr utanför skärmen med en tillfällig p
 
 En separat lokal inloggningssida provar lösenordsgenerering, lagring och manuell ifyllning med testuppgifter. Testet provar också menyn, bokmärkesmappar och skriptredigeraren. Det kontrollerar att en webbplatsikon visas på fliken och i bokmärkena och att den kan läsas in igen från profilen. Lokala testkontroller verifierar elementval, förhandsvisning, klick med ID och knapptext, en fördröjd knapp, formulärfält, rullistor och hantering av flera träffar. Ingen Windows Hello-dialog öppnas i testet.
 
-AI-delen av `browser_smoke` använder lokala testservrar för Ollama och LM Studio. Testet kontrollerar att modellhämtning kräver bekräftelse, att listan uppdateras efter hämtning och att användaren kan välja den nya modellen. Det kontrollerar även skriptfrågor, följdfrågor i chatten, kodinfogning, ångra, bilagor, modellsökning och sparade chattar. Inga modellfiler, nycklar eller molnkonton behövs.
+AI-delen av `browser_smoke` använder lokala testservrar för Ollama och LM Studio. Testet kontrollerar att modellhämtning kräver bekräftelse, att listan uppdateras efter hämtning och att användaren kan välja den nya modellen. Det kontrollerar även skriptfrågor, följdfrågor i chatten, kodinfogning, ångra, bilagor, modellsökning, sparade chattar och assistentens stegförslag. Inga modellfiler, nycklar eller molnkonton behövs.
+
+Kör `node --test tests/assistant*.test.js` från projektroten med en aktuell Node.js-version för att testa sidutdrag, inspelning och hanteringen av modellsvar utan att starta webbläsaren.
 
 Testet `media_smoke` visar kort ett riktigt bild-i-bild-fönster med en lokal, ljudlös testvideo. Det provar även inbäddad video på en annan domän, flikvila, källkodsvyn och spelarens egen enhetslista. En lokal testsida med YouTube-adress och en simulerad Chromecast kontrollerar att enhetslistan visas och att video-id, paus och stopp fungerar. Testerna ansluter aldrig till en riktig tv.
 

@@ -1,0 +1,19 @@
+# Facit för porten. Programmet använder samma filterbibliotek som Norr (Rust)
+# och skriver ned de rätta svaren. Det ingår inte i webbläsaren.
+[package]
+name = "norr-facit"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+adblock = "=0.14.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]

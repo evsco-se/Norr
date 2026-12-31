@@ -1,0 +1,272 @@
+/// Tests for the ad blocker. The full comparison with the Rust version, on real lists and on random
+/// ones, is in ../facit; these tests say what the rules mean and hold when nothing else is built.
+namespace norr.filter
+
+const SUFFIXES: str = "// a comment\ncom\norg\nse\nuk\nco.uk\nio\ngithub.io\njp\n*.kawasaki.jp\n!city.kawasaki.jp\n*.ck\n!www.ck\nåland.fi\n"
+
+priv fn test_key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) }
+
+priv fn filter_of(list: str) -> Vec<u8> needs { std.test.Asserts } {
+    let .Ok(base) = try suffix_base(test_key(), SUFFIXES) else { return [] }
+    let b = Builder.new(test_key(), base)
+    b.add_list(list)
+    let .Ok(file) = try Builder.finish(move b) else { return [] }
+    assert is_usable(file)
+    file
+}
+
+/// Asks with a page and a type, as Norr does.
+priv fn stops(data: [u8], url: str, page: str, kind: str) -> bool {
+    let work = Work.new()
+    should_block(data, Page.open(data, page), url, kind_of(kind), mut work)
+}
+
+const SHOP: str = "https://shop.example.com/start"
+
+test "a host rule covers the host, its subdomains and nothing that only looks like it" {
+    let f = filter_of("||ads.com^")
+    assert stops(f, "https://ads.com/x.js", SHOP, "script")
+    assert stops(f, "http://cdn.ads.com/", SHOP, "image")
+    assert stops(f, "https://ads.com:8080/x", SHOP, "image")
+    assert stops(f, "https://ads.com", SHOP, "other")
+    assert !stops(f, "https://badads.com/x.js", SHOP, "script")
+    assert !stops(f, "https://ads.com.evil.org/x.js", SHOP, "script")
+    assert !stops(f, "https://example.com/?u=ads.com/", SHOP, "script")
+}
+
+test "types and parties narrow a rule" {
+    let f = filter_of("||a.com^$$script,third-party\n||b.com^$~image\n||c.com^$$first-party")
+    assert stops(f, "https://a.com/x", SHOP, "script")
+    assert !stops(f, "https://a.com/x", SHOP, "image")
+    assert !stops(f, "https://a.com/x", "https://www.a.com/", "script")
+    assert stops(f, "https://b.com/x", SHOP, "font")
+    assert !stops(f, "https://b.com/x", SHOP, "image")
+    assert stops(f, "https://c.com/x", "https://www.c.com/", "fetch")
+    assert !stops(f, "https://c.com/x", SHOP, "fetch")
+}
+
+test "domain= limits a rule to some pages" {
+    let f = filter_of("/promo/$$domain=example.com|~shop.example.com|news.co.uk")
+    assert stops(f, "https://x.org/promo/1.png", "https://www.example.com/", "image")
+    assert !stops(f, "https://x.org/promo/1.png", SHOP, "image")
+    assert stops(f, "https://x.org/promo/1.png", "https://m.news.co.uk/", "image")
+    assert !stops(f, "https://x.org/promo/1.png", "https://other.co.uk/", "image")
+    assert !stops(f, "https://x.org/promo/1.png", "", "image")
+}
+
+test "to= limits a rule to some targets" {
+    let f = filter_of("/pixel.gif$$to=ads.com|~ok.ads.com")
+    assert stops(f, "https://a.ads.com/pixel.gif", SHOP, "image")
+    assert !stops(f, "https://ok.ads.com/pixel.gif", SHOP, "image")
+    assert !stops(f, "https://x.org/pixel.gif", SHOP, "image")
+}
+
+test "an exception wins over a rule, and important wins over the exception" {
+    let f = filter_of("||ads.com^\n@@||ads.com/ok/\n||ads.com/ok/bad$$important")
+    assert stops(f, "https://ads.com/x", SHOP, "script")
+    assert !stops(f, "https://ads.com/ok/x", SHOP, "script")
+    assert stops(f, "https://ads.com/ok/bad", SHOP, "script")
+}
+
+test "badfilter takes back exactly one rule" {
+    let f = filter_of("||a.com^$$script\n||a.com^$$script,badfilter\n||b.com^$$script\n||b.com^$$badfilter")
+    assert !stops(f, "https://a.com/x", SHOP, "script")
+    assert stops(f, "https://b.com/x", SHOP, "script")
+}
+
+test "anchors and wildcards" {
+    let f = filter_of("|https://start.org/a\nend.js|\n/one*two/x\n-sep^\n")
+    assert stops(f, "https://start.org/abc", SHOP, "script")
+    assert !stops(f, "https://x.org/?https://start.org/a", SHOP, "script")
+    assert stops(f, "https://x.org/end.js", SHOP, "script")
+    assert !stops(f, "https://x.org/end.js?1", SHOP, "script")
+    assert stops(f, "https://x.org/one/and/two/x", SHOP, "script")
+    assert !stops(f, "https://x.org/two/one/x", SHOP, "script")
+    assert stops(f, "https://x.org/a-sep?b", SHOP, "script")
+    assert stops(f, "https://x.org/a-sep", SHOP, "script")
+    assert !stops(f, "https://x.org/a-sepx", SHOP, "script")
+    // A pattern of nothing but `*` reaches any end, so `|` after it means nothing.
+    let any = filter_of("||a--b.org**|")
+    assert stops(any, "http://a--b.orgxx/y", SHOP, "script")
+    assert stops(any, "http://a--b.org/y", SHOP, "script")
+    assert !stops(any, "http://a.org/y", SHOP, "script")
+}
+
+test "classes in regular expressions mean what they mean in Rust" {
+    // `+-[` is a range, and the second `-` in `a-c-e` is a character of its own.
+    let f = filter_of("/x\\/[+-[]q/\n/y\\/[a-c-e]q/")
+    assert stops(f, "https://a.org/x/5q", SHOP, "script")
+    assert !stops(f, "https://a.org/x/~q", SHOP, "script")
+    assert stops(f, "https://a.org/y/-q", SHOP, "script")
+    assert !stops(f, "https://a.org/y/dq", SHOP, "script")
+    let g = filter_of("/[\\w-.]x/\n/[a-z&&b]x/")
+    assert !stops(g, "https://a.org/bx", SHOP, "script")
+}
+
+test "a rule that ends in a loose backslash only spoils itself" {
+    let f = filter_of("^pixel\n*||*www.c^:\\\n^jsimg")
+    assert stops(f, "https://a.org/pixel", SHOP, "image")
+    assert stops(f, "https://a.org/jsimg", SHOP, "image")
+}
+
+test "regular expressions, and ones that cannot be used" {
+    let f = filter_of("/banner[0-9]{2}\\.png/$$image\n/(?=lookahead)x/$$script\n/Case/$$match-case,font")
+    assert stops(f, "https://x.org/banner12.png", SHOP, "image")
+    assert !stops(f, "https://x.org/banner1.png", SHOP, "image")
+    assert !stops(f, "https://x.org/lookaheadx", SHOP, "script")
+    assert stops(f, "https://x.org/Case", SHOP, "font")
+    assert !stops(f, "https://x.org/case", SHOP, "font")
+}
+
+test "addresses are compared without regard to case, and hosts as punycode" {
+    let f = filter_of("||räksmörgås.se^\n/AdBanner.")
+    assert stops(f, "https://xn--rksmrgs-5wao1o.se/", SHOP, "image")
+    assert stops(f, "https://räksmörgås.se/", SHOP, "image")
+    assert stops(f, "https://x.org/ADBANNER.gif", SHOP, "image")
+}
+
+test "what is not a web address passes" {
+    let f = filter_of("ads\n*ads*")
+    for url in ["data:text/plain,ads", "about:blank", "blob:https://ads.com/1", "file:///c:/ads.js", "", "ads", "https://", "ftp://ads.com/ads"] {
+        assert !stops(f, url, SHOP, "script")
+    }
+}
+
+test "lines that are not rules are skipped" {
+    let f = filter_of("! ads.com\n[Adblock Plus 2.0]\n\n   \n# ads.com\n||ads.com^$$unknown-option\n||ads.com^$$script,unknown\n")
+    assert !stops(f, "https://ads.com/", SHOP, "script")
+}
+
+priv fn domain_of(data: [u8], host: str) -> str {
+    let h: [u8] = host
+    std.text.from_utf8_lossy(h[domain_start(data, h, 0, h.len())..])
+}
+
+test "the registrable domain follows the public suffix list" {
+    let f = filter_of("")
+    assert domain_of(f, "www.example.com") == "example.com"
+    assert domain_of(f, "a.b.example.co.uk") == "example.co.uk"
+    assert domain_of(f, "me.github.io") == "me.github.io"
+    assert domain_of(f, "a.b.c.kawasaki.jp") == "b.c.kawasaki.jp"
+    assert domain_of(f, "www.city.kawasaki.jp") == "city.kawasaki.jp"
+    assert domain_of(f, "a.www.ck") == "www.ck"
+    assert domain_of(f, "x.unknown") == "x.unknown"
+    assert domain_of(f, "a.x.unknown") == "x.unknown"
+    assert domain_of(f, "10.0.0.1") == "10.0.0.1"
+    assert domain_of(f, "localhost") == "localhost"
+    assert domain_of(f, "com") == "com"
+}
+
+/// The style sheet of a page, with one selector on each line.
+priv fn hidden(data: [u8], page: str) -> str {
+    let work = Work.new()
+    PageStyle.open(data, page, mut work).css(data).replace("{display:none!important}", "")
+}
+
+test "elements are hidden on the pages a rule names" {
+    let f = filter_of("example.com##.box\nexample.com,~shop.example.com###side\nexample.*##.any\nshop.example.com#@#.box")
+    assert hidden(f, "https://www.example.com/") == ".box\n#side\n.any\n"
+    assert hidden(f, SHOP) == ".any\n"
+    assert hidden(f, "https://example.co.uk/") == ".any\n"
+    assert hidden(f, "https://other.org/") == ""
+    assert hidden(f, "ftp://example.com/") == ""
+}
+
+test "general rules wait until the page uses the name" {
+    let f = filter_of("##.promo\n##.promo > a\n###ad-slot\n##div[id^=\"ad\"]\n~quiet.org##.tip\n@@||plain.org^$$generichide\nplain.org##.own")
+    let work = Work.new()
+    let page = PageStyle.open(f, SHOP, mut work)
+    // `ad-slot` is one of the names that are looked up at once.
+    assert page.css(f) == "#ad-slot{display:none!important}\ndiv[id^=\"ad\"]{display:none!important}\n"
+    assert page.css_for(f, [".promo", "#promo", "promo", ""]) == ".promo{display:none!important}\n.promo > a{display:none!important}\n"
+    assert page.css_for(f, [".tip"]) == ".tip{display:none!important}\n"
+    assert PageStyle.open(f, "https://quiet.org/", mut work).css_for(f, [".tip"]) == ""
+    let plain = PageStyle.open(f, "https://plain.org/", mut work)
+    assert !plain.scan_names
+    assert plain.css(f) == ".own{display:none!important}\n"
+    assert plain.css_for(f, [".promo"]) == ""
+}
+
+test "a selector cannot break out of its rule" {
+    let f = filter_of("a.com##.x{color:red}\na.com##.y;z\na.com##</style>\na.com##@import\na.com##.a/*\na.com##.ok")
+    assert hidden(f, "https://a.com/") == ".ok\n"
+}
+
+test "a class with escapes is found by its real name" {
+    let f = filter_of("##.sm\\:ad\n##.\\31 st")
+    let work = Work.new()
+    let page = PageStyle.open(f, SHOP, mut work)
+    assert page.css_for(f, [".sm:ad"]) == ".sm\\:ad{display:none!important}\n"
+    assert page.css_for(f, [".1st"]) == ".\\31 st{display:none!important}\n"
+}
+
+test "a damaged filter file is refused" {
+    let f = filter_of("||ads.com^\n##.x")
+    assert is_usable(f)
+    assert !is_usable(f[..f.len() - 1])
+    assert !is_usable(f[..100])
+    assert !is_usable([])
+    for at in [0u64, 4, 8, 17, 40, 300, f.len() - 1] {
+        let bad = f.clone()
+        bad[at] = bad[at] ^ 0x10
+        assert !is_usable(bad)
+    }
+}
+
+const GLOB_BYTES: [u8; 12] = b"ab*^/.-_%\n*^"
+const RULE_BYTES: [u8; 64] = b"ab.c/^*|$#@~,=!:?&%-_[](){}\\+<> \"'`;0189xyzdomain=scripttoADSn\n\xc3"
+
+test "the quick way to compare patterns gives the same answers as the exact one" {
+    verify.property(seed: 1, trials: 4000) { mut t =>
+        let p = t.vec(8) { mut t => GLOB_BYTES[t.pick(12)] }
+        let text = t.vec(12) { mut t => GLOB_BYTES[t.pick(10)] }
+        let from = t.pick(text.len() + 1)
+        let left = t.draw<bool>()
+        let right = t.draw<bool>()
+        glob_matches(p, text, from, left, right) == glob_matches_exactly(p, text, from, left, right)
+    }
+}
+
+test "the quick way to split an address agrees with the careful one" {
+    verify.property(seed: 2, trials: 3000) { mut t =>
+        let url = std.bytes.Bytes.new()
+        url.push_str(["https://", "http://", "https:/", "HTTP://"][t.pick(4)])
+        for c in (t.vec(24) { mut t => t.draw<u8>() }) { url.push_byte(if c < 160 { c } else { RULE_BYTES[c.to_u64() % 64] }) }
+        let normal = std.bytes.Bytes.new()
+        let careful = normalize(url, mut normal)
+        match split_plain(url) {
+            .None => true
+            .Some(p) => if careful is .Some(q) { normal.view_of().eq(url) && p.host == q.host && p.host_end == q.host_end && p.scheme_end == q.scheme_end } else { false }
+        }
+    }
+}
+
+test "no list, address or page can stop the program" {
+    verify.property(seed: 3, trials: 400) { mut t =>
+        let list = std.bytes.Bytes.new()
+        for _ in 0..t.pick(12) {
+            list.push_str(["", "||", "@@||", "|", "/", "##", "a.b##.", "$$domain=", "~a.c##", "@@", "*", "a.b#@#"][t.pick(12)])
+            for i in (t.vec(20) { mut t => t.pick(64) }) { list.push_byte(RULE_BYTES[i]) }
+            list.push_byte('\n')
+        }
+        let file = filter_bytes(std.text.from_utf8_lossy(list))
+        let work = Work.new()
+        for _ in 0..6 {
+            let url = std.bytes.Bytes.new()
+            url.push_str(["https://", "http://a.b/", "", "wss://ab.c", "https://a@"][t.pick(5)])
+            for i in (t.vec(30) { mut t => t.pick(64) }) { url.push_byte(RULE_BYTES[i]) }
+            let page = Page.open(file, url)
+            let _ = should_block(file, page, url, 1 << t.pick(11).to_u32(), mut work)
+            let _ = PageStyle.open(file, url, mut work).css_for(file, [std.text.from_utf8_lossy(url), ".a", "#b"])
+        }
+        is_usable(file)
+    }
+}
+
+/// Like `filter_of`, without its assertion.
+priv fn filter_bytes(list: str) -> Vec<u8> {
+    let .Ok(base) = try suffix_base(test_key(), SUFFIXES) else { return [] }
+    let b = Builder.new(test_key(), base)
+    b.add_list(list)
+    Builder.finish(move b) ?? []
+}

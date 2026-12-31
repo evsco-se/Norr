@@ -1,0 +1,176 @@
+/// Lists of shapes for the C++ layer to draw, and the colors.
+namespace app
+
+/// The same layout as `Shape` in `../win/draw.cpp`.
+@repr(C)
+@derive(Copy)
+struct Shape {
+    kind: u32
+    color: u32
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    r: f32
+    strength: f32
+    at: u32
+    len: u32
+    style: u32
+    spare: u32
+}
+
+priv const FILL: u32 = 0
+priv const OUTLINE: u32 = 1
+priv const TEXT: u32 = 2
+priv const GLYPH: u32 = 3
+priv const IMAGE: u32 = 4
+priv const LOGO: u32 = 5
+priv const SHADE: u32 = 6
+
+/// The surfaces.
+const TOP: u32 = 0
+const MENU: u32 = 1
+const SIDE: u32 = 2
+
+/// How a text looks: its size, its weight and where it is in its area.
+const LEFT: u32 = 0
+const CENTER: u32 = 1
+const RIGHT: u32 = 2
+
+fn text_style(size: u32, weight: u32, align: u32) -> u32 { size | weight << 8 | align << 20 }
+
+/// The text in tabs, menus and the bookmark bar.
+const PLAIN: u32 = 13 | 400 << 8
+
+/// The colors of the window.
+@derive(Copy)
+struct Theme {
+    light: bool
+    accent: u32
+    behind_tabs: u32
+    surface: u32
+    well: u32
+    ink: u32
+    muted: u32
+    faint: u32
+    hover: u32
+    rule: u32
+    /// Thin lines around the toolbar are drawn with a little of this, and the field has its own.
+    veil: u32
+    field_edge: u32
+    /// Behind the tabs at the side, and what is less important there and in the toolbar.
+    side: u32
+    quiet: u32
+    private: u32
+    private_back: u32
+    /// What the user writes in the address field.
+    writing: u32
+}
+
+fn Theme.of(s: norr.user.Settings) -> Theme {
+    let light = s.ui_theme == "light"
+    let accent = readable_accent(s.accent, light)
+    if light {
+        return Theme {
+            light, accent, behind_tabs: 0xf1eff9, surface: 0xfcfbff, well: 0xeeedf5, ink: 0x202235, muted: 0x515368, faint: 0x696b7e
+            hover: 0xe3dff1, rule: 0xccc8d9, veil: 0x181934, field_edge: 0xdbdae3, side: 0xf5f6fb, quiet: 0x70738a, private: 0x07675f, private_back: 0xd3f2ec, writing: 0x202235
+        }
+    }
+    Theme {
+        light, accent, behind_tabs: 0x171821, surface: 0x20222d, well: 0x171923, ink: 0xf2f1fc, muted: 0xbfbfce, faint: 0x77798d
+        hover: 0x383a49, rule: 0x383a46, veil: 0xdfdeff, field_edge: 0x282a36, side: 0x181922, quiet: 0x9295ab, private: 0x8fe6d7, private_back: 0x204342, writing: 0xe5e4f2
+    }
+}
+
+/// The user's color `#RRGGBB`, made darker or lighter when it would be hard to see.
+fn readable_accent(text: str, light: bool) -> u32 {
+    let rgb: u32 = 0xad9aff
+    if norr.user.is_color(text) {
+        rgb = 0
+        let digits: [u8] = text
+        for c in digits[1..] { rgb = rgb * 16 + hex_value(c) }
+    }
+    let (r, g, b) = (rgb >> 16, rgb >> 8 & 255, rgb & 255)
+    let brightness = (3 * r + 6 * g + b) / 10
+    fit(r, brightness, light) << 16 | fit(g, brightness, light) << 8 | fit(b, brightness, light)
+}
+
+priv fn fit(v: u32, brightness: u32, light: bool) -> u32 {
+    if light && brightness > 110 {
+        v * 110 / brightness
+    } else if !light && brightness < 152 {
+        255 - (255 - v) * 103 / (255 - brightness)
+    } else {
+        v
+    }
+}
+
+priv fn hex_value(c: u8) -> u32 {
+    let low = std.text.ascii_lower(c)
+    if low >= 'a' { (low - 'a').to_u32() + 10 } else { (low - '0').to_u32() }
+}
+
+/// `#rrggbb`, for a page.
+fn color_text(rgb: u32) -> str {
+    let out: Vec<u8> = ['#']
+    out.push_hex(rgb.to_u64(), 6, .Lower)
+    out.into_str_lossy()
+}
+
+/// The shapes of one surface. Places are given from the corner of the window; `x` and `y` are
+/// where the surface begins.
+struct Canvas {
+    x: f32
+    y: f32
+    shapes: Vec<Shape> = []
+    text: Vec<u8> = []
+}
+
+priv fn Canvas.put(mut c: Canvas, kind: u32, color: u32, a: Area, r: f32, strength: f32) {
+    c.shapes.push(Shape { kind, color, x: a.x - c.x, y: a.y - c.y, w: a.w, h: a.h, r, strength, at: 0, len: 0, style: 0, spare: 0 })
+}
+
+fn Canvas.fill(mut c: Canvas, a: Area, r: f32, color: u32) { c.put(FILL, color, a, r, 1.0) }
+
+fn Canvas.tint(mut c: Canvas, a: Area, r: f32, color: u32, strength: f32) { c.put(FILL, color, a, r, strength) }
+
+fn Canvas.outline(mut c: Canvas, a: Area, r: f32, color: u32, strength: f32) { c.put(OUTLINE, color, a, r, strength) }
+
+/// Light from the upper left corner in one color, that goes over to a little of another.
+fn Canvas.shade(mut c: Canvas, a: Area, color: u32, other: u32) {
+    c.shapes.push(Shape { kind: SHADE, color, x: a.x - c.x, y: a.y - c.y, w: a.w, h: a.h, r: 0.0, strength: 1.0, at: other, len: 0, style: 0, spare: 0 })
+}
+
+/// One line of text in the middle of the area's height, with dots when it is too long.
+fn Canvas.words(mut c: Canvas, text: str, a: Area, style: u32, color: u32) {
+    if text.is_empty() || a.w <= 0.0 { return }
+    let shape = Shape {
+        kind: TEXT, color, x: a.x - c.x, y: a.y - c.y, w: a.w, h: a.h, r: 0.0, strength: 1.0
+        at: c.text.len().to_u32(), len: text.len().to_u32(), style, spare: 0
+    }
+    c.text.push_str(text)
+    c.shapes.push(shape)
+}
+
+/// A symbol with its middle at `x`, `y`. `code` is from the font Segoe Fluent Icons.
+fn Canvas.glyph(mut c: Canvas, code: u32, x: f32, y: f32, size: u32, color: u32) {
+    c.shapes.push(Shape { kind: GLYPH, color, x: x - c.x, y: y - c.y, w: 0.0, h: 0.0, r: 0.0, strength: 1.0, at: code, len: 0, style: size, spare: 0 })
+}
+
+/// The image `id` with its middle at `x`, `y`.
+fn Canvas.image(mut c: Canvas, id: u32, x: f32, y: f32, strength: f32) {
+    c.shapes.push(Shape { kind: IMAGE, color: 0, x: x - c.x, y: y - c.y, w: 0.0, h: 0.0, r: 0.0, strength, at: 0, len: 0, style: id, spare: 0 })
+}
+
+fn Canvas.logo(mut c: Canvas, x: f32, y: f32, scale: f32, color: u32) {
+    c.shapes.push(Shape { kind: LOGO, color, x: x - c.x, y: y - c.y, w: 0.0, h: 0.0, r: scale, strength: 1.0, at: 0, len: 0, style: 0, spare: 0 })
+}
+
+/// Shows the canvas. It covers `w`×`h` of the window from its own corner.
+fn Canvas.show(c: Canvas, surface: u32, w: f32, h: f32, scale: f32, back: u32) needs { Win } {
+    let (x, y) = (pixels(c.x, scale), pixels(c.y, scale))
+    Win.draw(surface, x, y, pixels(c.x + w, scale) - x, pixels(c.y + h, scale) - y, scale, back, c.shapes, c.text)
+}
+
+/// A length in the pixels of the screen.
+fn pixels(length: f32, scale: f32) -> i32 { std.f32.round(length * scale).to_i32() }

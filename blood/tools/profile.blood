@@ -1,0 +1,254 @@
+/// Answers the same questions as `facit/profil`, which is made of Norr's own Rust files, so that
+/// the answers can be compared line by line.
+///
+///     facit-profil IN OUT
+namespace tools.profile
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    try {
+        let text = std.sys.Fs.read(args[0])?
+        let out = ""
+        let from: u64 = 0
+        while from < text.len() {
+            let end = std.bytes.find_byte(text, from, text.len(), '\n')
+            out.push(answer(std.json.Cursor.new(text[from..end]))?)
+            out.push("\n")
+            from = end + 1
+        }
+        std.sys.Fs.write(args[1], std.bytes.of_str(out))?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => complain("filen gick inte att använda: $path")
+        std.json.Bad { at, expected, .. } => complain("fel i indata vid $at: väntade $expected")
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("fel: $what")
+    1
+}
+
+priv fn json<T: std.Json>(x: T) -> str { std.json.encode<T>(x) }
+
+priv fn joined(parts: [str]) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(",") }
+        out.push(parts[i])
+    }
+    out
+}
+
+priv fn text_of(url: Option<std.url.Url>) -> Option<str> {
+    let .Some(u) = url else { return .None }
+    .Some(u.text.clone())
+}
+
+priv fn answer(q: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let op = q.str_or("op", "")?
+    let t = q.str_or("text", "")?
+    match op {
+        "resolve" => json(norr.user.resolve(t, q.str_or("engine", "")?))
+        "web_url" => json(text_of(norr.user.web_url(t)))
+        "host" => json(norr.user.host_of(t))
+        "display" => "[${json(norr.user.display(t))},${json(norr.user.page_name(t))}]"
+        "template" => json(norr.user.search_template(t))
+        "restorable" => json(norr.user.is_restorable(t))
+        "settings" => settings(q)?
+        "bookmarks" => bookmarks(q)?
+        "chromium" => json(norr.user.chromium_bookmarks(t))
+        "history" => history(q)?
+        "suggest" => suggestions(q)?
+        "private" => private(q)?
+        "start_tabs" => {
+            let s = q.field("settings")?.decode<norr.user.Settings>()?
+            s.normalize()
+            let tabs = norr.user.start_tabs(s, q.field("pinned")?.decode<Vec<norr.user.SavedTab>>()?)
+            json([start_text(tab) for tab in tabs])
+        }
+        "list" => "[${norr.filter.is_plausible_list(t)},${json(std.text.from_utf8_lossy(norr.filter.compatible_list(t)))}]"
+        "origin" => json(norr.script.origin(t))
+        "target" => {
+            let by = q.str_or("by", "")?
+            "[${norr.script.is_target(by, t)},${norr.script.is_pick(by, t)}]"
+        }
+        "file_name" => json(norr.script.file_name(t))
+        "recipe" => recipe(q, t)?
+        "recipes" => {
+            let .Ok(all) = try std.json.decode<Vec<norr.script.Recipe>>(t) else { return json("fel format") }
+            refusal_of(try norr.script.check_all(all))
+        }
+        "call" => outcome(try templates().call_page(q.str_or("site", "")?, q.str_or("token", "")?, q.str_or("name", "")?, q.field("args")?.decode<std.json.Value>()?))
+        "pick" => {
+            let kind = q.str_or("name", "")?
+            let label = "${norr.script.pick_prompt(kind)}  ·  Esc avbryter"
+            outcome(try templates().pick_element(q.str_or("site", "")?, q.str_or("token", "")?, kind, label))
+        }
+        "reply" => match try norr.script.page_value(t) {
+            .Ok(.Str { value }) => outcome(.Ok(value.clone()))
+            .Ok(value) => "{\"ok\":${json(value)}}"
+            .Err(e) => "{\"error\":${json(e.text)}}"
+        }
+        _ => fail std.json.Bad { at: 0, expected: "a known op", found: .Other }
+    }
+}
+
+/// The program runs from the folder that holds `assets/`.
+priv fn templates() -> norr.script.Templates needs { std.sys.Fs } {
+    norr.script.Templates {
+        tools: asset("script-tools.js")
+        elements: asset("script-elements.js")
+        page: asset("code-page.js")
+        overlay: asset("code-overlay-state.js")
+        run: asset("run-steps.js")
+        pick: asset("picker.js")
+    }
+}
+
+priv fn asset(name: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text("assets/$name")).ok() ?? "" }
+
+priv fn refusal_of(r: Result<(), norr.script.Refused>) -> str {
+    match r {
+        .Ok(_) => "null"
+        .Err(e) => json(e.text)
+    }
+}
+
+priv fn recipe(q: std.json.Cursor, raw: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let .Ok(r) = try std.json.decode<norr.script.Recipe>(raw) else { return "\"ogiltig\"" }
+    let run = outcome(try templates().run_steps(q.str_or("site", "")?, r, q.str_or("token", "")?))
+    "{\"recipe\":${json(r)},\"error\":${refusal_of(try r.check())},\"run\":$run}"
+}
+
+/// The code for a page is long and always the same, so its sum and its end are compared.
+priv fn outcome(r: Result<str, norr.script.Refused>) -> str {
+    match r {
+        .Err(e) => "{\"error\":${json(e.text)}}"
+        .Ok(code) => {
+            let sum: u32 = 0
+            let bytes: [u8] = code
+            for b in bytes { sum = (sum ^ b.to_u32()).wrapping_mul(16_777_619) }
+            let from: u64 = 0
+            let dots = bytes.find(0, bytes.len(), b"...")
+            while dots < bytes.len() {
+                from = dots + 3
+                dots = bytes.find(from, bytes.len(), b"...")
+            }
+            "{\"ok\":[${code.len()},$sum,${json(code[from..].clone())}]}"
+        }
+    }
+}
+
+priv fn start_text(tab: norr.user.StartTab) -> str {
+    match tab {
+        .Pin(i) => "pin $i"
+        .Open(url) => url.clone()
+    }
+}
+
+/// What went wrong, or `null`.
+priv fn error_of(r: Result<(), norr.user.Refused>) -> str {
+    match r {
+        .Ok(_) => "null"
+        .Err(e) => json(e.text)
+    }
+}
+
+priv fn settings(q: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let .Ok(s) = try q.field("start")?.decode<norr.user.Settings>() else { return "\"ogiltig\"" }
+    s.normalize()
+    let loaded = json(s)
+    let errors: Vec<str> = []
+    let steps = q.field("set")?
+    while steps.next_elem()? is .Some(step) {
+        let name = step.index(0)?.as_str()?
+        let value = step.index(1)?
+        if name == "!reset" {
+            s.reset()
+        } else if name == "!protect" {
+            s.toggle_protection(value.as_str()?)
+        } else {
+            errors.push(error_of(try s.set(name, value)))
+        }
+    }
+    let protects: Vec<bool> = [s.protects(page) for page in q.field("pages")?.decode<Vec<str>>()?]
+    "{\"loaded\":$loaded,\"errors\":[${joined(errors)}],\"final\":${json(s)},\"engine\":${json(s.search_address())},\"name\":${json(s.search_name())},\"protects\":${json(protects)}}"
+}
+
+priv fn bookmarks(q: std.json.Cursor) -> str fails { std.json.Bad } {
+    let b = norr.user.Bookmarks.from_items(q.field("start")?.decode<Vec<norr.user.Bookmark>>()?)
+    let loaded = json(b.items)
+    let results: Vec<str> = []
+    let steps = q.field("do")?
+    while steps.next_elem()? is .Some(step) {
+        let what = step.str_or("do", "")?
+        let url = step.str_or("url", "")?
+        let title = step.str_or("title", "")?
+        if what == "toggle" {
+            b.toggle(url, title)
+            results.push("null")
+        } else if what == "put" {
+            results.push(error_of(try b.put(step.opt_u64("at")?, url, title, step.str_or("folder", "")?)))
+        } else if what == "import" {
+            results.push("${b.import(step.field("items")?.decode<Vec<norr.user.Bookmark>>()?)}")
+        } else {
+            results.push(if b.find(url) is .Some(_) { "true" } else { "false" })
+        }
+    }
+    let bar: Vec<str> = []
+    for item in b.bar() {
+        bar.push(match item {
+            .Page(i) => "$i"
+            .Folder(name) => json(name)
+        })
+    }
+    "{\"loaded\":$loaded,\"results\":[${joined(results)}],\"final\":${json(b.items)},\"bar\":[${joined(bar)}]}"
+}
+
+priv fn history(q: std.json.Cursor) -> str fails { std.json.Bad } {
+    let visits: Vec<norr.user.Visit> = []
+    for step in q.field("do")?.decode<Vec<Vec<str>>>()? {
+        if norr.user.Visit.new(step[0], step[1], 0) is .Some(v) { norr.user.add_visit(mut visits, v.clone()) }
+    }
+    let rows: Vec<str> = ["[${json(v.url)},${json(v.title)},${v.count}]" for v in visits]
+    "[${joined(rows)}]"
+}
+
+priv fn suggestions(q: std.json.Cursor) -> str fails { std.json.Bad } {
+    let text = q.str_or("text", "")?
+    let hits = norr.user.suggest(text, q.field("visits")?.decode<Vec<norr.user.Visit>>()?, q.field("bookmarks")?.decode<Vec<norr.user.Bookmark>>()?, q.u64_or("now", 0)?)
+    let rest: Option<str> = if hits.is_empty() { .None } else { norr.user.complete(text, hits[0].url) }
+    let rows: Vec<str> = ["[${json(h.title)},${json(h.url)},${h.is_bookmark}]" for h in hits]
+    "{\"hits\":[${joined(rows)}],\"complete\":${json(rest)}}"
+}
+
+/// Leaves the text as it is, like the vault that the Rust tool uses.
+priv layer Plain: norr.user.Seal {
+    fn seal(plain: [u8]) -> Vec<u8> { std.slice.to_vec(plain) }
+    fn open(sealed: [u8]) -> Vec<u8> { std.slice.to_vec(sealed) }
+}
+
+const PRIVATE_DIR: str = "facit-profil-privat"
+
+priv fn private(q: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    provide { Plain } {
+        let file = std.path.join(PRIVATE_DIR, "private-domains.dpapi")
+        let _ = try std.sys.Fs.make_dir_all(PRIVATE_DIR)
+        let _ = try std.sys.Fs.remove(file)
+        if q.opt_str("file")? is .Some(raw) { let _ = try std.sys.Fs.write(file, std.bytes.of_str(raw)) }
+        let p = norr.user.PrivateDomains.load(PRIVATE_DIR)
+        let results: Vec<str> = []
+        for step in q.field("do")?.decode<Vec<Vec<str>>>()? {
+            if step[0] == "add" {
+                results.push(error_of(try p.add(PRIVATE_DIR, step[1])))
+            } else if step[0] == "remove" {
+                results.push(error_of(try p.remove(PRIVATE_DIR, step[1])))
+            } else {
+                results.push("${p.covers(step[1])}")
+            }
+        }
+        "{\"results\":[${joined(results)}],\"names\":${json(p.names)}}"
+    }
+}

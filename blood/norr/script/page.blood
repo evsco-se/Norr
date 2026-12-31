@@ -1,0 +1,122 @@
+/// The JavaScript that Norr runs inside a page for a script, and what the page answers. The code is
+/// fixed: what the user has written only goes in as data.
+namespace norr.script
+
+/// The files from `assets/` that the code is made of.
+pub struct Templates {
+    tools: str
+    elements: str
+    page: str
+    overlay: str
+    run: str
+    pick: str
+}
+
+/// Stops what a script is doing on the page.
+pub const CANCEL: str = "window.dispatchEvent(new Event('norr:cancel-steps'))"
+
+const MAX_CALL: u64 = 98_304
+const MAX_REPLY: u64 = 262_144
+
+/// `operation` with the tools around it. `steps` is a list in JSON.
+priv fn Templates.with_tools(t: Templates, operation: str, site: str, token: str, steps: str) -> str {
+    let tools = t.tools.replace("/*ELEMENTS*/", t.elements)
+    "($tools)(($operation), ...[${std.json.encode(site)},${std.json.encode(token)},$steps])"
+}
+
+/// The code that carries out the steps in `recipe` on the page at `site`.
+pub fn Templates.run_steps(t: Templates, site: str, recipe: Recipe, token: str) -> str fails { Refused } {
+    recipe.check()?
+    if recipe.code is .Some(_) || origin(site) != .Some(recipe.origin.clone()) { fail Refused { text: WRONG_SITE } }
+    t.with_tools(t.run, recipe.origin, token, std.json.encode(recipe.steps))
+}
+
+pub const WRONG_SITE: str = "Öppna webbplatsen som skriptet tillhör."
+
+/// What the user is asked to click on.
+pub fn pick_prompt(kind: str) -> str {
+    match kind {
+        "click" => "Välj en knapp"
+        "fill" => "Välj ett textfält"
+        "select" => "Välj en rullista"
+        "focus" => "Välj ett fält eller en knapp"
+        _ => "Klicka för att välja"
+    }
+}
+
+/// The code that lets the user pick an element for a step of this kind. `label` is shown meanwhile.
+pub fn Templates.pick_element(t: Templates, site: str, token: str, kind: str, label: str) -> str fails { Refused } {
+    let .Some(origin) = origin(site) else { fail Refused { text: "Öppna en webbplats först." } }
+    if kind != "inspect" && !is_action(kind) { fail Refused { text: "Välj en giltig åtgärd först." } }
+    t.with_tools("(${t.pick})(${std.json.encode(label)})", origin, token, "[{\"kind\":${std.json.encode(kind)}}]")
+}
+
+/// The code for one call from a script that runs in a worker. `args` is the list that it sent.
+pub fn Templates.call_page(t: Templates, site: str, token: str, op: str, args: std.json.Value) -> str fails { Refused } {
+    if !args.is_array() { fail Refused { text: "Ogiltiga argument." } }
+    if !is_call(op, args) { fail Refused { text: "Okänd metod, ogiltig CSS-väljare eller fel argument." } }
+    let data = "[${std.json.encode(site)},${std.json.encode(token)},${std.json.encode(op)},${std.json.encode(args)}]"
+    if data.len() > MAX_CALL { fail Refused { text: "För mycket data i ett sidanrop." } }
+    // While a dialog is open this is asked over and over, so it has a short text of its own.
+    if op == "poll" || op == "remove" { return "(${t.overlay})(...$data)" }
+    "(${t.page.replace("/*ELEMENTS*/", t.elements)})(...$data)"
+}
+
+priv fn is_call(op: str, args: std.json.Value) -> bool {
+    match op {
+        "title" | "remove" | "poll" => args.len() == 0
+        "overlay" => args.len() == 1 && args.at_view(0) is .Some(first) && first.is_object()
+        "one" | "all" | "table" | "click" | "highlight" | "scroll" => args.len() == 1 && has_selector(args)
+        "fill" | "select" => args.len() == 2 && has_selector(args) && text_at(args, 1) is .Some(value) && value.len() <= 8192
+        _ => false
+    }
+}
+
+priv fn has_selector(args: std.json.Value) -> bool {
+    let .Some(text) = text_at(args, 0) else { return false }
+    text.char_count() <= MAX_SELECTOR && is_selector_list(text)
+}
+
+priv fn text_at(args: std.json.Value, i: u64) -> Option<str> { args.at_view(i)?.as_str() }
+
+const BAD_REPLY: str = "Sidan gav inget giltigt svar."
+
+/// The value in what the page answered a call with. Everything else that the page says is left
+/// out, so that it cannot pass for a message from Norr.
+pub fn page_value(raw: [u8]) -> std.json.Value fails { Refused } {
+    if raw.len() > MAX_REPLY { fail Refused { text: "Svaret från sidan är större än 256 KiB." } }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(raw, .{ surrogates: .Reject }) else { fail Refused { text: BAD_REPLY } }
+    let reply = doc.to_value()
+    let ok = reply.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
+    if ok {
+        if reply.get_view("value") is .Some(value) { return value.to_owned() }
+    } else if reply.get_view("ok") is .Some(v) && v.is_bool() && reply.get_view("error") is .Some(e) && e.as_str() is .Some(text) && !text.is_empty() {
+        fail Refused { text: first_chars(text, 512) }
+    }
+    fail Refused { text: BAD_REPLY }
+}
+
+/// The first `most` characters of `text`.
+fn first_chars(text: str, most: u64) -> str {
+    let i: u64 = 0
+    for _ in 0..most {
+        if i == text.len() { break }
+        i += std.text.scalar_len(std.bytes.of_str(text)[i])
+    }
+    text[..i].clone()
+}
+
+/// The endings of the files that a script may save. None of them can be run.
+priv fn data_endings() -> Vec<str> { [".csv", ".tsv", ".json", ".txt", ".md"] }
+
+/// A name for a file that a script wants to save, without what could lead to another folder.
+pub fn file_name(name: str) -> str {
+    let kept = name.clone()
+    for bad in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] { kept = kept.replace(bad, "") }
+    let clean = norr.text.printable(kept, 120).trim_matches(" .")
+    let lower = std.text.ascii_lower_str(clean)
+    for end in data_endings() {
+        if lower.ends_with(end) { return clean }
+    }
+    "$clean.txt"
+}

@@ -1,0 +1,13 @@
+omgång: fas2
+tester: minne
+varv: 10
+processor: 13th Gen Intel(R) Core(TM) i9-13950HX
+RAM: 31.7 GB, ledigt 8 GB
+Windows: Microsoft Windows 11 Enterprise 10.0.26200
+WebView2: 159.0.4402.78
+nätström: True
+energischema: Balanced
+commit: d63bff1
+Chrome: 159.0.8154.113
+Brave: 159.1.101.68
+Norr: 0.8.1

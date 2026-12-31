@@ -1,0 +1,206 @@
+/// The sites' own icons: in the tabs, and saved for the sites that have a bookmark.
+namespace app
+
+/// An icon is 32×32 pixels of four bytes. In the profile it is written as base64.
+priv const PIXELS: u64 = 4096
+priv const TEXT_SIZE: u64 = 5464
+priv const MAX_ICONS: u64 = 256
+priv const ICON_FILE: str = "favicons.json"
+
+struct Icons {
+    tabs: Vec<TabIcon> = []
+    saved: Vec<SiteIcon> = []
+    /// The sites that have a bookmark.
+    bookmarked: Vec<str> = []
+    changed: bool = false
+    last_image: u32 = 0
+}
+
+priv struct TabIcon {
+    tab: u32
+    icon: SiteIcon
+}
+
+struct SiteIcon {
+    /// Like `https://svt.se`.
+    site: str
+    text: str
+    /// Its number in the C++ layer.
+    image: u32
+}
+
+/// The icons for bookmarks from the profile. Those that are damaged or no longer needed are left out.
+fn App.load_icons(mut a: App) needs { Win, std.sys.Fs } {
+    a.icons.bookmarked = bookmarked_sites(a.bookmarks)
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded("${a.profile}\\$ICON_FILE", 2 << 20) else { return }
+    let .Ok(all) = try std.json.decode_bytes<std.Map<str, str>>(bytes) else { return }
+    for (site, text) in all.entries() {
+        if a.icons.saved.len() == MAX_ICONS || !a.icons.bookmarked.contains(site) || text.len() != TEXT_SIZE {
+            a.icons.changed = true
+            continue
+        }
+        let .Ok(pixels) = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Strict) else { continue }
+        if a.icons.new_image(pixels) is .Some(image) { a.icons.saved.push(SiteIcon { site: site.clone(), text: text.clone(), image }) }
+    }
+}
+
+priv fn Icons.new_image(mut s: Icons, pixels: [u8]) -> Option<u32> needs { Win } {
+    if pixels.len() != PIXELS || !Win.image(s.last_image + 1, pixels) { return .None }
+    s.last_image += 1
+    .Some(s.last_image)
+}
+
+priv fn bookmarked_sites(bookmarks: norr.user.Bookmarks) -> Vec<str> {
+    let sites: Vec<str> = []
+    for b in bookmarks.items {
+        if site_of(b.url) is .Some(site) { sites.push(site) }
+    }
+    sites.sort()
+    sites.dedup()
+    sites
+}
+
+/// The site that an icon is for. Norr's own pages have none.
+fn site_of(url: str) -> Option<str> {
+    let site = norr.user.web_url(url)?.origin()
+    if "$site/" == HOME || site.len() > 512 { return .None }
+    .Some(site)
+}
+
+/// The image for a bookmark, or 0.
+fn Icons.image_of(s: Icons, url: str) -> u32 {
+    let .Some(site) = site_of(url) else { return 0 }
+    for icon in s.saved {
+        if icon.site == site { return icon.image }
+    }
+    0
+}
+
+fn Icons.image_of_tab(s: Icons, tab: u32) -> Option<u32> {
+    for t in s.tabs {
+        if t.tab == tab { return .Some(t.icon.image) }
+    }
+    .None
+}
+
+/// The icon of a tab as text, for the list of tabs.
+fn Icons.text_of_tab(s: Icons, tab: u32) -> Option<str> {
+    for t in s.tabs {
+        if t.tab == tab { return .Some(t.icon.text.clone()) }
+    }
+    .None
+}
+
+fn Icons.forget_tab(mut s: Icons, tab: u32) needs { Win } {
+    for t in s.tabs {
+        if t.tab == tab { let _ = Win.image(t.icon.image, []) }
+    }
+    s.tabs.retain { t => t.tab != tab }
+}
+
+/// The tab has got another number.
+fn Icons.move_tab(mut s: Icons, from: u32, to: u32) {
+    for t in mut s.tabs {
+        if t.tab == from { t.tab = to }
+    }
+}
+
+/// Keeps only the icons of the sites that have a bookmark now.
+fn App.keep_bookmarked(mut a: App) needs { Win } {
+    a.icons.bookmarked = bookmarked_sites(a.bookmarks)
+    let kept: Vec<SiteIcon> = []
+    for icon in a.icons.saved {
+        if a.icons.bookmarked.contains(icon.site) { kept.push(icon.clone()) } else { let _ = Win.image(icon.image, []) }
+    }
+    if kept.len() != a.icons.saved.len() { a.icons.changed = true }
+    a.icons.saved = kept
+    let shown = a.icons.tabs.clone()
+    for t in shown {
+        if a.place_of(t.tab) is .Some(i) && !a.tabs[i].private { let _ = a.icons.remember(t.icon.site, t.icon.text) }
+    }
+}
+
+/// Saves an icon if its site has a bookmark. Answers whether anything changed.
+priv fn Icons.remember(mut s: Icons, site: str, text: str) -> bool needs { Win } {
+    if !s.bookmarked.contains(site) { return false }
+    let at = s.saved.find_index { icon => icon.site == site }
+    if at is .Some(i) && s.saved[i].text == text { return false }
+    if at is .None && s.saved.len() == MAX_ICONS { return false }
+    let .Ok(pixels) = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Strict) else { return false }
+    let .Some(image) = s.new_image(pixels) else { return false }
+    let icon = SiteIcon { site: site.clone(), text: text.clone(), image }
+    match at {
+        .Some(i) => {
+            let _ = Win.image(s.saved[i].image, [])
+            s.saved[i] = icon
+        }
+        .None => s.saved.push(icon)
+    }
+    s.changed = true
+    true
+}
+
+fn App.save_icons(mut a: App) needs { std.sys.Fs } {
+    if !a.icons.changed { return }
+    // At most `MAX_ICONS`, so it does not matter who picked the names.
+    let all: std.Map<str, str> = std.Map.new()
+    for icon in a.icons.saved { all.insert(icon.site.clone(), icon.text.clone()) }
+    if (try std.sys.Fs.write_durable("${a.profile}\\$ICON_FILE", std.bytes.of_str(std.json.encode<std.Map<str, str>>(all)), .Stable)) is .Ok(_) { a.icons.changed = false }
+}
+
+/// The tab is on its way to another site, so its icon is not shown any more.
+fn App.clear_icon(mut a: App, i: u64) needs { Win } {
+    a.tabs[i].icon_question += 1
+    a.tabs[i].has_icon = false
+    a.icons.forget_tab(a.tabs[i].id)
+}
+
+/// Asks for the icon of the page that the tab shows.
+fn App.want_icon(mut a: App, i: u64) needs { Win, Web } {
+    let .Some(site) = site_of(a.tabs[i].url) else { return }
+    let .Some(page) = a.tabs[i].actual_url() else { return }
+    if (site_of(page) ?? "") != site { return }
+    a.tabs[i].icon_question = a.tabs[i].icon_question + 1 & 0xFFFFFF
+    a.tabs[i].icon_site = site
+    if !Web.icon(a.tabs[i].id, a.tabs[i].icon_question) { a.drop_icon(i) }
+}
+
+priv fn App.drop_icon(mut a: App, i: u64) needs { Win, Web } {
+    if !a.tabs[i].has_icon { return }
+    a.tabs[i].has_icon = false
+    a.icons.forget_tab(a.tabs[i].id)
+    a.tell_icon(i, "")
+    a.redraw_soon()
+}
+
+/// The pixels have come, or none if there were no good ones.
+fn App.icon_known(mut a: App, i: u64, question: i64, pixels: [u8]) needs { Win, Web } {
+    if a.tabs[i].icon_question.to_i64() != question { return }
+    let site = a.tabs[i].icon_site.clone()
+    let page = a.tabs[i].actual_url() ?? ""
+    if (site_of(a.tabs[i].url) ?? "") != site || (site_of(page) ?? "") != site { return }
+    if pixels.len() != PIXELS { return a.drop_icon(i) }
+    let id = a.tabs[i].id
+    let text = std.enc.base64_str(pixels, .Standard)
+    if a.icons.text_of_tab(id) is .Some(old) && old == text { return }
+    a.icons.forget_tab(id)
+    let .Some(image) = a.icons.new_image(pixels) else { return }
+    a.icons.tabs.push(TabIcon { tab: id, icon: SiteIcon { site: site.clone(), text: text.clone(), image } })
+    a.tabs[i].has_icon = true
+    a.tell_icon(i, text)
+    if !a.tabs[i].private && a.icons.remember(site, text) { a.lay_bar() }
+    a.redraw_soon()
+}
+
+@derive(std.Json)
+priv struct IconNews {
+    event: str = "favicon"
+    index: u64
+    origin: str
+    icon: str
+}
+
+/// The panel may show the list of tabs.
+priv fn App.tell_icon(a: App, i: u64, text: str) needs { Web } {
+    a.tell_panel(std.json.encode<IconNews>(IconNews { index: i, origin: a.tabs[i].icon_site.clone(), icon: text.clone() }))
+}

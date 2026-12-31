@@ -1,0 +1,67 @@
+/// The start page: how it looks and its shortcuts.
+namespace norr.user
+
+@derive(std.Json, Eq)
+pub struct Shortcut {
+    title: str
+    url: str
+}
+
+@derive(std.Json, Eq)
+pub struct StartPage {
+    /// `sunset`, `aurora`, `moon`, `ink` or a color such as `#1a2b3c`.
+    background: str = "sunset"
+    show_search: bool = true
+    show_logo: bool = true
+    show_links: bool = true
+    /// `.None` until the user has changed the shortcuts that Norr comes with.
+    shortcuts: Option<Vec<Shortcut>> = .None
+}
+
+const MAX_SHORTCUTS: u64 = 10
+const MAX_SHORTCUT_TITLE: u64 = 40
+const MAX_START_URL: u64 = 2048
+
+/// The normal form of a web address that the user wants to start with. Norr's own pages are not
+/// allowed.
+pub fn start_address(text: str) -> str fails { Refused } {
+    let text = norr.text.trim(text)
+    if text.len() > MAX_START_URL { fail Refused { text: "Adressen är för lång." } }
+    if resolve(text, "") is .Some(found) {
+        if web_url(found) is .Some(url) {
+            if url.text.len() <= MAX_START_URL && !norr.text.without_end_dots(url.host).eq(b"norr.invalid") { return url.text.clone() }
+        }
+    }
+    fail Refused { text: "Ange en webbadress, till exempel svt.se." }
+}
+
+/// Puts names and addresses in their normal form, or says what is wrong.
+pub fn StartPage.check(mut page: StartPage) fails { Refused } {
+    let known = page.background == "sunset" || page.background == "aurora" || page.background == "moon" || page.background == "ink"
+    if !known && !is_color(page.background) { fail Refused { text: "Välj en bakgrund." } }
+    let .Some(links) = page.shortcuts.clone() else { return }
+    if links.len() > MAX_SHORTCUTS { fail Refused { text: "Du kan ha högst tio snabblänkar." } }
+    let good: Vec<Shortcut> = []
+    for link in links {
+        let title = norr.text.trim(link.title)
+        if title.is_empty() || title.char_count() > MAX_SHORTCUT_TITLE || norr.text.has_control(title) {
+            fail Refused { text: "Ange ett namn på högst 40 tecken." }
+        }
+        let url = start_address(link.url)?
+        for other in good {
+            if other.url == url { fail Refused { text: "Adressen finns redan bland snabblänkarna." } }
+        }
+        good.push(Shortcut { title, url })
+    }
+    page.shortcuts = .Some(good)
+}
+
+/// `#` and six hexadecimal digits.
+pub fn is_color(text: str) -> bool {
+    let t: [u8] = text
+    if t.len() != 7 || t[0] != '#' { return false }
+    for c in t[1..] {
+        if !std.text.is_ascii_hexdigit(c) { return false }
+    }
+    true
+}

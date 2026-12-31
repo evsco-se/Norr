@@ -1,0 +1,320 @@
+/// The profile on disk: one SQLite file with the same tables as the Rust version. What says where
+/// the user has been is sealed.
+namespace norr.user
+
+const STORE_FILE: str = "norr.sqlite3"
+
+/// Each step is run once, in order. The database remembers how many have been.
+const STEPS: [str; 2] = [
+    """
+    CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE folders (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+    CREATE TABLE bookmarks (position INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, folder_id INTEGER REFERENCES folders(id));
+    CREATE INDEX bookmarks_by_folder ON bookmarks(folder_id, position);
+    CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, visited INTEGER NOT NULL, payload BLOB NOT NULL);
+    CREATE INDEX history_by_time ON history(visited DESC);
+    CREATE TABLE session (id INTEGER PRIMARY KEY CHECK(id = 1), payload BLOB NOT NULL);
+    CREATE TABLE downloads (id INTEGER PRIMARY KEY, started INTEGER NOT NULL, payload BLOB NOT NULL);
+    CREATE INDEX downloads_by_time ON downloads(started DESC, id DESC);
+    """,
+    "CREATE TABLE recently_closed (id INTEGER PRIMARY KEY CHECK(id = 1), payload BLOB NOT NULL);",
+]
+
+/// The profile could not be read or saved. `at` says during what, for the error log.
+@derive(Show)
+pub struct StoreFailed {
+    at: str
+    code: str
+}
+
+pub linear struct Store {
+    db: bsqlite.Database
+    /// What the database holds now, so that only changes are written.
+    rows: Vec<(str, str)>
+    bookmarks: Bookmarks
+    /// Every visit in the database, opened, with the newest last as in the table.
+    visits: Vec<StoredVisit>
+}
+
+priv struct StoredVisit {
+    id: i64
+    visit: Visit
+}
+
+/// Opens the profile in `dir`, which is made when it does not exist. Fails while another program
+/// has it open.
+pub fn Store.open(dir: str) -> Store needs { std.sys.Fs, std.sys.Random } fails { StoreFailed } {
+    let db = open_database(dir)?
+    let ready = try prepare(mut db)
+    let s = Store { db, rows: [], bookmarks: Bookmarks.new(), visits: [] }
+    if ready is .Err(e) {
+        Store.close(move s)
+        fail failed("open", e)
+    }
+    s
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db, .. } = move s
+    bsqlite.Database.close(move db)
+}
+
+priv fn failed(at: str, e: bsqlite.Error) -> StoreFailed { StoreFailed { at: at.clone(), code: "$e" } }
+
+priv fn open_database(dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { StoreFailed } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        // With a key of its own, nobody can pick addresses that make its hash tables slow.
+        bsqlite.Database.open_rw_with_key(std.path.join(dir, STORE_FILE), std.crypto.SipKey.random()?)?
+    } catch {
+        std.sys.IoError { .. } => fail StoreFailed { at: "folder", code: "" }
+        std.os.Errno { .. } => fail StoreFailed { at: "random", code: "" }
+        e => fail failed("open", e)
+    }
+}
+
+priv fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.set_busy_timeout(std.time.seconds(3))
+    let _ = db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?
+    let version = number(db.query("PRAGMA user_version")?)
+    if version > STEPS.len() { fail .Unsupported }
+    for i in version..STEPS.len() {
+        db.transaction_immediate { mut db =>
+            let _ = db.exec(STEPS[i])?
+            let _ = db.exec("PRAGMA user_version=${i + 1}")?
+        }?
+    }
+}
+
+/// The number in the first cell of an answer. 0 when there is none.
+priv fn number(r: bsqlite.RowSet) -> u64 {
+    let .Some(cell) = r.cell(0, 0) else { return 0 }
+    (cell.as_i64() ?? 0).to_u64()
+}
+
+/// The text of a cell. A missing or damaged one is empty.
+priv fn text_at(r: bsqlite.RowSet, row: u64, column: u64) -> str {
+    let .Some(cell) = r.cell(row, column) else { return "" }
+    cell.as_str() ?? ""
+}
+
+/// Settings and bookmarks as they were last saved.
+pub fn Store.load(mut s: Store) -> (Settings, Bookmarks) needs { std.sys.Fs } fails { StoreFailed } {
+    let read = try s.db.query("SELECT key,value FROM preferences")
+    let table = match read {
+        .Ok(t) => t
+        .Err(e) => fail failed("settings", e)
+    }
+    let rows: Vec<(str, str)> = [(text_at(table, i, 0), text_at(table, i, 1)) for i in 0..table.len()]
+    let .Ok(settings) = try Settings.from_rows(rows) else { fail StoreFailed { at: "settings", code: "json" } }
+    let saved = s.saved_bookmarks()?
+    s.rows = rows
+    s.bookmarks = Bookmarks { items: saved.clone() }
+    (settings, Bookmarks.from_items(saved))
+}
+
+priv fn Store.saved_bookmarks(mut s: Store) -> Vec<Bookmark> needs { std.sys.Fs } fails { StoreFailed } {
+    let read = try s.db.query("SELECT b.title,b.url,COALESCE(f.name,'') FROM bookmarks b LEFT JOIN folders f ON f.id=b.folder_id ORDER BY b.position")
+    match read {
+        .Ok(t) => [Bookmark { title: text_at(t, i, 0), url: text_at(t, i, 1), folder: text_at(t, i, 2) } for i in 0..t.len()]
+        .Err(e) => fail failed("bookmarks", e)
+    }
+}
+
+/// Saves the settings that have changed.
+pub fn Store.save_settings(mut s: Store, settings: Settings) needs { std.sys.Fs } fails { StoreFailed } {
+    let rows = settings.rows()
+    let changed: Vec<(str, str)> = [(r.0.clone(), r.1.clone()) for r in rows if !s.holds(r)]
+    if changed.is_empty() { return }
+    let written = try write_settings(mut s.db, changed)
+    if written is .Err(e) { fail failed("settings", e) }
+    s.rows = rows
+}
+
+priv fn write_settings(mut db: bsqlite.Database, rows: [(str, str)]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut db =>
+        for r in rows {
+            let _ = db.exec_params("INSERT INTO preferences(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [bsqlite.OwnedVal.text(r.0), bsqlite.OwnedVal.text(r.1)])?
+        }
+    }?
+}
+
+priv fn Store.holds(s: Store, row: (str, str)) -> bool {
+    for r in s.rows {
+        if r.0 == row.0 { return r.1 == row.1 }
+    }
+    false
+}
+
+/// Saves all bookmarks when any of them has changed.
+pub fn Store.save_bookmarks(mut s: Store, bookmarks: Bookmarks) needs { std.sys.Fs } fails { StoreFailed } {
+    if s.bookmarks == bookmarks { return }
+    let written = try write_bookmarks(mut s.db, bookmarks.items)
+    if written is .Err(e) { fail failed("bookmarks", e) }
+    s.bookmarks = bookmarks.clone()
+}
+
+priv fn write_bookmarks(mut db: bsqlite.Database, items: [Bookmark]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut db => replace_bookmarks(mut db, items)? }?
+}
+
+/// Folders get their numbers in the order that they are first used.
+priv fn replace_bookmarks(mut db: bsqlite.Database, items: [Bookmark]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("DELETE FROM bookmarks; DELETE FROM folders;")?
+    let folders: Vec<str> = [b.folder.clone() for b in items]
+    let first = first_places(folders)
+    let ids: Vec<i64> = std.Vec.filled(items.len(), 0)
+    for i in 0..items.len() {
+        let b = items[i]
+        let folder: bsqlite.OwnedVal = .Null
+        if !b.folder.is_empty() {
+            if first[i] == i {
+                let _ = db.exec_params("INSERT INTO folders(name) VALUES(?1)", [bsqlite.OwnedVal.text(b.folder)])?
+                ids[i] = db.last_insert_rowid()
+            }
+            folder = .Int(ids[first[i]])
+        }
+        let _ = db.exec_params("INSERT INTO bookmarks(position,url,title,folder_id) VALUES(?1,?2,?3,?4)", [.Int(i.to_i64()), bsqlite.OwnedVal.text(b.url), bsqlite.OwnedVal.text(b.title), folder])?
+    }
+}
+
+/// The history, newest first.
+pub fn Store.history(mut s: Store) -> Vec<Visit> needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    if s.visits.is_empty() {
+        let read = try s.db.query("SELECT id,payload FROM history ORDER BY id")
+        let table = match read {
+            .Ok(t) => t
+            .Err(e) => fail failed("history", e)
+        }
+        for i in 0..table.len() {
+            let .Some(visit) = opened<Visit>(table, i, 1) else { fail StoreFailed { at: "history", code: "sealed" } }
+            let id = if table.cell(i, 0) is .Some(cell) { cell.as_i64() ?? 0 } else { 0 }
+            s.visits.push(StoredVisit { id, visit })
+        }
+    }
+    let n = s.visits.len()
+    [s.visits[n - 1 - i].visit.clone() for i in 0..n]
+}
+
+/// What a sealed cell holds. `.None` when it cannot be opened or read.
+priv fn opened<T: std.Json>(table: bsqlite.RowSet, row: u64, column: u64) -> Option<T> needs { Seal } {
+    let .Some(cell) = table.cell(row, column) else { return .None }
+    let .Some(sealed) = cell.as_blob() else { return .None }
+    (try open_json<T>(sealed)).ok()
+}
+
+/// Saves the history after a change. `visits` is the whole history, newest first.
+pub fn Store.save_history(mut s: Store, visits: [Visit]) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    // Both lists are in order of time, so one walk from the oldest visit finds what is new and what is gone.
+    let gone: Vec<i64> = []
+    let kept: Vec<StoredVisit> = []
+    let next = visits.len()
+    for old in s.visits {
+        if next > 0 && old.visit == visits[next - 1] {
+            kept.push(old.clone())
+            next -= 1
+        } else {
+            gone.push(old.id)
+        }
+    }
+    let new: Vec<StoredVisit> = []
+    while next > 0 {
+        next -= 1
+        new.push(StoredVisit { id: 0, visit: visits[next].clone() })
+    }
+    let sealed: Vec<Vec<u8>> = []
+    for v in new {
+        let .Ok(payload) = try seal_json<Visit>(v.visit) else { fail StoreFailed { at: "history", code: "seal" } }
+        sealed.push(payload)
+    }
+    let written = try write_history(mut s.db, mut new, sealed, gone)
+    if written is .Err(e) { fail failed("history", e) }
+    for v in move new { kept.push(v) }
+    s.visits = kept
+}
+
+/// Adds the new visits, whose numbers are filled in, and removes those that are gone.
+priv fn write_history(mut db: bsqlite.Database, mut new: [StoredVisit], sealed: [Vec<u8>], gone: [i64]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut db =>
+        for i in 0..new.len() {
+            let _ = db.exec_params("INSERT INTO history(visited,payload) VALUES(?1,?2)", [.Int(new[i].visit.visited.to_i64()), bsqlite.OwnedVal.blob(sealed[i])])?
+            new[i].id = db.last_insert_rowid()
+        }
+        for id in gone { let _ = db.exec_params("DELETE FROM history WHERE id=?1", [.Int(id)])? }
+    }?
+}
+
+/// The tabs from last time and the addresses of the tabs that were closed last.
+pub fn Store.session(mut s: Store) -> (Session, Vec<str>) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    (s.single<Session>("SELECT payload FROM session WHERE id=1")? ?? Session {}, s.single<Vec<str>>("SELECT payload FROM recently_closed WHERE id=1")? ?? [])
+}
+
+priv fn Store.single<T: std.Json>(mut s: Store, sql: str) -> Option<T> needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    let read = try s.db.query(sql)
+    match read {
+        .Ok(t) => {
+            if t.is_empty() { return .None }
+            let found = opened<T>(t, 0, 0)
+            if found is .None { fail StoreFailed { at: "session", code: "sealed" } }
+            found
+        }
+        .Err(e) => fail failed("session", e)
+    }
+}
+
+pub fn Store.save_session(mut s: Store, session: Session) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    if session.tabs.is_empty() { return s.run("DELETE FROM session", [])? }
+    let .Ok(sealed) = try seal_json<Session>(session) else { fail StoreFailed { at: "session", code: "seal" } }
+    s.run("REPLACE INTO session(id,payload) VALUES(1,?1)", [bsqlite.OwnedVal.blob(sealed)])?
+}
+
+pub fn Store.save_closed(mut s: Store, urls: Vec<str>) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    if urls.is_empty() { return s.run("DELETE FROM recently_closed", [])? }
+    let .Ok(sealed) = try seal_json<Vec<str>>(urls) else { fail StoreFailed { at: "session", code: "seal" } }
+    s.run("REPLACE INTO recently_closed(id,payload) VALUES(1,?1)", [bsqlite.OwnedVal.blob(sealed)])?
+}
+
+priv fn Store.run(mut s: Store, sql: str, values: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { StoreFailed } {
+    let written = try s.db.exec_params(sql, values)
+    if written is .Err(e) { fail failed("session", e) }
+}
+
+/// A file that was downloaded.
+@derive(std.Json, Eq)
+pub struct SavedDownload {
+    id: u64 = 0
+    path: str = ""
+    url: str = ""
+    size: i64 = 0
+    /// Milliseconds since 1970.
+    started: u64 = 0
+    /// `active`, `done` or `stopped`.
+    state: str = ""
+}
+
+pub const MAX_DOWNLOADS: u64 = 200
+
+/// The downloads, newest first.
+pub fn Store.downloads(mut s: Store) -> Vec<SavedDownload> needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    let read = try s.db.query_params("SELECT payload FROM downloads ORDER BY started DESC,id DESC LIMIT ?1", [.Int(MAX_DOWNLOADS.to_i64())])
+    let table = match read {
+        .Ok(t) => t
+        .Err(e) => fail failed("downloads", e)
+    }
+    let out: Vec<SavedDownload> = []
+    for i in 0..table.len() {
+        let .Some(item) = opened<SavedDownload>(table, i, 0) else { fail StoreFailed { at: "downloads", code: "sealed" } }
+        out.push(item)
+    }
+    out
+}
+
+pub fn Store.save_download(mut s: Store, item: SavedDownload) needs { std.sys.Fs, Seal } fails { StoreFailed } {
+    let .Ok(sealed) = try seal_json<SavedDownload>(item) else { fail StoreFailed { at: "downloads", code: "seal" } }
+    s.run("REPLACE INTO downloads(id,started,payload) VALUES(?1,?2,?3)", [.Int(item.id.to_i64()), .Int(item.started.to_i64()), bsqlite.OwnedVal.blob(sealed)])?
+    s.run("DELETE FROM downloads WHERE id IN (SELECT id FROM downloads ORDER BY started DESC,id DESC LIMIT -1 OFFSET ?1)", [.Int(MAX_DOWNLOADS.to_i64())])?
+}
+
+pub fn Store.remove_downloads(mut s: Store, ids: [u64]) needs { std.sys.Fs } fails { StoreFailed } {
+    for id in ids { s.run("DELETE FROM downloads WHERE id=?1", [.Int(id.to_i64())])? }
+}

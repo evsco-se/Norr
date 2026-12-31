@@ -1,0 +1,122 @@
+/// Norr's window and everything in it. The C++ layer in `../win` turns Windows messages and
+/// WebView2 calls into events, see `next_event`. What each of them leads to is decided here.
+namespace app
+
+/// One event from the C++ layer. `kind` is one of the constants in `event.blood`, which also
+/// tells what the numbers mean.
+@repr(C)
+@derive(Copy)
+struct Event {
+    kind: u32
+    /// The number of the page it is about.
+    page: u32
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+    text: u64
+    more: u64
+}
+
+/// The window, the drawing and the rest of Windows.
+extern service Win {
+    fn wait(mut e: Event) -> bool = "nw_wait"
+    fn answer(value: i64) = "nw_answer"
+    fn text(which: u32, mut out: [u8]) -> u64 = "nw_text"
+    fn later() = "nw_later"
+    fn timer(id: u32, ms: u32) = "nw_timer"
+
+    fn prepare(engine_folder: [u8], page: bool) = "nw_prepare"
+    fn open(title: [u8], x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_open"
+    fn show(maximized: bool) = "nw_show"
+    fn on_screen(x: i32, y: i32, w: i32) -> bool = "nw_on_screen"
+    fn size(mut w: i32, mut h: i32, mut dpi: u32, mut maximized: bool) = "nw_size"
+    fn placement(mut x: i32, mut y: i32, mut w: i32, mut h: i32, mut maximized: bool) -> bool = "nw_placement"
+    fn caption(text: [u8]) = "nw_caption"
+    fn page_area(x: i32, y: i32, w: i32, h: i32) = "nw_page"
+    fn redraw() = "nw_redraw"
+    fn act(what: u32) = "nw_window"
+    fn full_screen(on: bool) = "nw_full_screen"
+    fn theme(dark: bool, back: u32, ink: u32, behind_page: u32) = "nw_theme"
+    fn cursor(kind: u32) = "nw_cursor"
+    fn tip(id: u32, x: i32, y: i32, w: i32, h: i32, text: [u8]) = "nw_tip"
+
+    fn field_place(x: i32, y: i32, w: i32, h: i32) = "nw_field_place"
+    fn field_set(text: [u8]) = "nw_field_set"
+    fn field_get(mut out: [u8]) -> u64 = "nw_field_get"
+    fn field_select(from: i32, to: i32) = "nw_field_select"
+    fn field_focus() = "nw_field_focus"
+    fn field_focused() -> bool = "nw_field_focused"
+    fn field_cue(text: [u8]) = "nw_field_cue"
+
+    fn menu(x: i32, y: i32, mut w: i32, mut h: i32, least: i32) -> bool = "nw_menu"
+    fn menu_redraw() = "nw_menu_redraw"
+    fn menu_hide() = "nw_menu_hide"
+
+    fn draw(surface: u32, x: i32, y: i32, w: i32, h: i32, scale: f32, back: u32, shapes: [Shape], text: [u8]) = "nw_draw"
+    fn measure(text: [u8], style: u32) -> f32 = "nw_measure"
+    fn image(id: u32, rgba: [u8]) -> bool = "nw_image"
+
+    fn notice(id: u32, text: [u8], kind: u32) = "nw_notice"
+    fn pick(id: u32, kind: u32, path: [u8], endings: [u8]) = "nw_pick"
+    fn alert(text: [u8]) = "nw_alert"
+    fn copy(text: [u8]) -> bool = "nw_copy"
+    fn launch(file: [u8], args: [u8]) -> bool = "nw_launch"
+    fn mark(profile: u64) = "nw_mark"
+    fn hand_over(profile: u64, text: [u8]) -> bool = "nw_hand_over"
+
+    fn asset(name: [u8], mut out: [u8]) -> u64 = "nw_asset"
+    fn program(mut out: [u8]) -> u64 = "nw_program"
+    fn short_of_memory(watch: bool) -> bool = "nw_short_of_memory"
+    fn helper(args: [u8]) -> bool = "nw_helper"
+    fn seal(open: bool, text: [u8], mut out: [u8]) -> i64 = "nw_seal"
+    fn fetch(host: [u8], path: [u8], mut out: [u8]) -> i64 = "nw_fetch"
+    fn end() = "nw_end"
+}
+
+/// WebView2. Each page has a number that Blood gives it.
+extern service Web {
+    fn version(mut out: [u8]) -> u64 = "nw_engine_version"
+    fn open(page: u32, kind: u32) -> i32 = "nw_view"
+    fn close(page: u32) = "nw_close"
+    fn drop_spare() = "nw_drop_spare"
+    fn go(page: u32, url: [u8]) -> bool = "nw_go"
+    fn html(page: u32, html: [u8]) -> bool = "nw_html"
+    fn act(page: u32, what: u32) -> bool = "nw_act"
+    fn place(page: u32, x: i32, y: i32, w: i32, h: i32, corner: i32) -> bool = "nw_place"
+    fn visible(page: u32, on: bool) -> bool = "nw_visible"
+    fn source(page: u32, mut out: [u8]) -> u64 = "nw_source"
+    fn run(page: u32, frame: u32, tag: u32, script: [u8]) -> bool = "nw_run"
+    fn post(page: u32, json: [u8]) -> bool = "nw_post"
+    fn start_script(page: u32, slot: u32, tag: u32, script: [u8]) -> bool = "nw_start_script"
+    fn release(page: u32) = "nw_release"
+    fn own_page(html: [u8]) = "nw_own_page"
+    fn adopt(window: u32, page: u32) -> bool = "nw_adopt"
+    fn zoom(page: u32, value: f64) -> f64 = "nw_zoom"
+    fn mute(page: u32, on: bool) = "nw_mute"
+    fn low_memory(page: u32, on: bool) -> bool = "nw_low_memory"
+    fn sleep(page: u32, tag: u32) -> bool = "nw_sleep"
+    fn wake(page: u32) = "nw_wake"
+    fn sleeping(page: u32) -> bool = "nw_sleeping"
+    fn steps(page: u32, tag: u32) -> bool = "nw_steps"
+    fn icon(page: u32, tag: u32) -> bool = "nw_icon"
+    fn download(id: u32, what: u32, path: [u8]) -> bool = "nw_download"
+    fn download_size(id: u32, mut received: i64, mut total: i64) -> bool = "nw_download_size"
+    fn profile(page: u32, scheme: u32, folder: [u8]) = "nw_profile"
+    fn forget(page: u32, kinds: u32, from: f64, tag: u32) -> bool = "nw_forget"
+    fn rights(page: u32, tag: u32) -> bool = "nw_rights"
+    fn reset_right(page: u32, kind: u32, site: [u8], tag: u32) -> bool = "nw_reset_right"
+}
+
+/// The text that the C++ layer has for us. `fill` copies as much as there is room for and gives
+/// the whole length, so a text that grows in between is asked for again.
+fn read_text(first_try: u64, fill: (mut [u8]) -> u64) -> str {
+    let room: Vec<u8> = Vec.filled(first_try, 0)
+    loop {
+        let size = fill(mut room)
+        if size <= room.len() {
+            return (try std.bytes.to_str(room[..size])).ok() ?? ""
+        }
+        room = Vec.filled(size, 0)
+    }
+}

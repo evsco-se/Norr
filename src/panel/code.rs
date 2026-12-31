@@ -341,8 +341,10 @@ impl App {
         .map_err(|_| NOT_READY.to_owned())
     }
 
-    fn ai_allowed(&self, run: Option<u64>) -> bool {
-        self.panel.docked()
+    pub(super) fn ai_allowed(&self, run: Option<u64>) -> bool {
+        self.settings.borrow().browser_ai
+            && self.panel.docked()
+            && !self.panel.asked_by_page()
             && self
                 .current()
                 .is_some_and(|tab| tab.private == self.panel.ai_private.get())
@@ -356,6 +358,9 @@ impl App {
     }
 
     pub(super) fn ai_workspace(&self, data: &mut Value) -> Result<(), String> {
+        if !self.ai_allowed(None) {
+            return Err(CHANGED.into());
+        }
         let private = self.current().ok_or(CHANGED)?.private;
         if let Some(reply) = self.panel.ai_data(&self.profile, private, data)? {
             self.panel.send(reply);

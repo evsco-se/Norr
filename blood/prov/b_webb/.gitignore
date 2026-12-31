@@ -1,0 +1,9 @@
+.blood/
+vendor/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj

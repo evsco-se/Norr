@@ -1,0 +1,124 @@
+/// The same cases as the tests in `src/scripts.rs`, and what the port adds of its own.
+namespace norr.script
+
+const SITE: str = "https://example.test"
+
+priv fn example() -> Recipe {
+    Recipe { id: "test-1", name: "Visa rubrik", origin: SITE, steps: [Step { kind: "highlight", selector: "#header > h1" }] }
+}
+
+/// Short stand-ins for the files in `assets/`.
+priv fn templates() -> Templates {
+    Templates { tools: "TOOLS /*ELEMENTS*/", elements: "ELEMENTS", page: "PAGE /*ELEMENTS*/", overlay: "OVERLAY", run: "RUN", pick: "PICK" }
+}
+
+priv fn call(op: str, args: str) -> Result<str, Refused> {
+    let value = std.json.decode<std.json.Value>(args) catch { _ => return .Err(Refused { text: "test" }) }
+    try templates().call_page(SITE, "token", op, value)
+}
+
+test "scripts only save data files" {
+    assert file_name("rader.csv") == "rader.csv"
+    assert file_name("..\\..\\start.bat") == "start.bat.txt"
+    assert file_name("a.csv.exe") == "a.csv.exe.txt"
+    assert file_name("") == ".txt"
+    assert file_name("Åre: 2026?.JSON") == "Åre 2026.JSON"
+}
+
+test "JavaScript and steps are kept apart" {
+    let r = example()
+    r.code = .Some("for (let i=0; i<10; i++) log(i);")
+    assert (try r.check()) is .Err(_)
+    r.steps = []
+    assert (try r.check()) is .Ok(_)
+    assert (try templates().run_steps(SITE, r, "token")) is .Err(_)
+    for code in [" ", "x".repeat(131_073), "x\0"] {
+        r.code = .Some(code.clone())
+        assert (try r.check()) is .Err(_)
+    }
+}
+
+test "a worker only gets the calls that Norr knows" {
+    for css in ["h1, h2", "a[href]", "[id=\\\"7:menu.more\\\"]", "#city"] { assert call("all", "[\"$css\"]") is .Ok(_) }
+    for css in ["input[value=secret]", "h1, :has(input)", "a:visited", "#one,,#two"] { assert call("one", "[\"$css\"]") is .Err(_) }
+    for op in ["vaultList", "aiAsk", "eval", "scriptRun", "readFile"] { assert call(op, "[]") is .Err(_) }
+    assert call("poll", "[]") == .Ok("(OVERLAY)(...[\"https://example.test\",\"token\",\"poll\",[]])")
+    let data = "[\"#search\",\"x\\\");window.alert('test');//\"]"
+    assert call("fill", data) == .Ok("(PAGE ELEMENTS)(...[\"https://example.test\",\"token\",\"fill\",$data])")
+}
+
+test "scripts stay on their own site" {
+    assert origin("https://Example.TEST:443/a?q=1") == .Some(SITE)
+    assert origin("http://[::1]:8000/home") == .Some("http://[::1]:8000")
+    for site in ["file:///test", "about:blank", "https://norr.invalid/", "https://panel.invalid./", "https://norr.internal/", "https://user:pass@example.test", "https://example.\ntest"] {
+        assert (try templates().pick_element(site, "id", "click", "x")) is .Err(_)
+    }
+    for site in ["https://sub.example.test", "https://example.test:444", "http://example.test"] {
+        assert (try templates().run_steps(site, example(), "id")) is .Err(_)
+    }
+    assert (try templates().run_steps("https://example.test/page", example(), "id")) is .Ok(_)
+}
+
+test "selectors cannot ask about secrets" {
+    for css in ["#header", "main > article.feature p:nth-child(2)", "input[name=q]", "[aria-label=\"Sök på sidan\"]", "button[data-next]", "#app > div:nth-of-type(3) > h1:nth-of-type(1)"] {
+        assert is_selector(css)
+    }
+    for css in ["", "#", "#1", "#a > ", "#a,,#b", "#a>>p", "[name=", "a:not(", "a:visited", "[value=secret]", "*:has(input)", "div:nth-child(-1)", "script;alert(1)", "\\76 alue", "#a:checked"] {
+        assert !is_selector(css)
+    }
+}
+
+test "the picker answers with places and not with what the page says" {
+    assert is_pick("id", "123:a.b") && is_pick("id", "#open") && is_pick("name", "search[]") && is_pick("testid", "more-options")
+    assert is_pick("css", "section > button:nth-of-type(2)")
+    for (by, text) in [("css", "[value=secret]"), ("id", "#"), ("id", "# button"), ("name", "hidden\nfield"), ("testid", " padded "), ("label", "Sök"), ("button", "Mer"), ("text", "Hello")] {
+        assert !is_pick(by, text)
+    }
+    assert !is_pick("id", "x".repeat(161))
+    assert (try templates().pick_element(SITE, "id", "eval", "x")) is .Err(_)
+    assert (try templates().pick_element(SITE, "id", "select", "Välj")) == .Ok("(TOOLS ELEMENTS)(((PICK)(\"Välj\")), ...[\"https://example.test\",\"id\",[{\"kind\":\"select\"}]])")
+}
+
+test "values are data and never code" {
+    let r = example()
+    r.steps[0].kind = "eval"
+    assert (try templates().run_steps(SITE, r, "id")) is .Err(_)
+    r.steps = [Step { kind: "fill", by: "label", selector: "A \\\"quoted\\\" name'); alert(2) //", value: "\"); alert('text') //\n", timeout: .Some(4200), optional: true }]
+    let code = templates().run_steps(SITE, r, "a\"b")?
+    let start = "(TOOLS ELEMENTS)((RUN), ...["
+    assert code.starts_with(start)
+    let data = std.json.decode<std.json.Value>(code[start.len() - 1..code.len() - 1].clone())?
+    assert data.at(1)?.as_str() == .Some("a\"b")
+    let steps = std.json.decode<Vec<Step>>(std.json.encode(data.at(2)?))?
+    assert steps == r.steps
+}
+
+test "pages cannot choose what Norr hears" {
+    let value = page_value(b"{\"ok\":true,\"id\":99,\"event\":\"aiReply\",\"cmd\":\"vaultList\",\"value\":{\"n\":1}}")?
+    assert std.json.encode(value) == "{\"n\":1}"
+    assert page_value(b"{\"ok\":true,\"value\":null}")?.is_null()
+    assert (try page_value(b"{\"ok\":false,\"error\":\"Nej\"}")) is .Err(e) && e.text == "Nej"
+    for bad in ["null", "{\"ok\":true}", "{\"ok\":1,\"value\":\"not a bool\"}", "{\"ok\":true,\"value\":\"\\ud800\"}", " ".repeat(262_145)] { assert (try page_value(bad)) is .Err(_) }
+}
+
+test "a bad change leaves the saved scripts alone" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("norr")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        assert load(dir)?.is_empty()
+        let file = std.path.join(dir, "scripts.json")
+        std.sys.Fs.write(file, std.bytes.of_str("[{\"id\":\"old\",\"name\":\"Old\",\"origin\":\"https://example.test\",\"steps\":[{\"kind\":\"wait\",\"value\":\"500\"},{\"kind\":\"click\",\"selector\":\"#go\"}]}]"))?
+        let recipes = load(dir)?
+        assert recipes[0].steps[1].by == "css"
+        recipes[0].steps.push(Step { kind: "select", by: "name", selector: "sort", value: "Nyast", timeout: .Some(0), optional: true })
+        save(dir, recipes)?
+        assert load(dir)? == recipes
+        assert (try save(dir, [example(), example()])) is .Err(_)
+        assert load(dir)? == recipes
+        std.sys.Fs.write(file, std.bytes.of_str("[{}]"))?
+        assert (try load(dir)) is .Err(_)
+        save(dir, [])?
+        assert load(dir)?.is_empty()
+    }
+}

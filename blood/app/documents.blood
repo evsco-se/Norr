@@ -1,0 +1,122 @@
+/// Norr's own pages, put together from the files that Norr carries with it.
+namespace app
+
+/// The pages as they are for the chosen language and theme.
+struct Documents {
+    start: Option<str> = .None
+    private_start: Option<str> = .None
+    pages: Option<str> = .None
+}
+
+/// Which translations a page needs.
+@derive(Copy)
+enum Screen {
+    Start
+    Page
+    Panel
+}
+
+/// The page for one of Norr's own addresses.
+fn App.own_document(mut a: App, url: str, private: bool) -> Option<str> needs { Win } {
+    if url == HOME {
+        let ready = if private { a.documents.private_start } else { a.documents.start }
+        if ready is .Some(_) { return ready.clone() }
+        let html = a.dress(start_page(private), .Start)
+        if private { a.documents.private_start = .Some(html.clone()) } else { a.documents.start = .Some(html.clone()) }
+        return .Some(html)
+    }
+    if private || norr.user.page_name(url) is .None { return .None }
+    if a.documents.pages is .None { a.documents.pages = .Some(a.dress(pages_page(), .Page)) }
+    a.documents.pages.clone()
+}
+
+priv fn start_page(private: bool) -> str needs { Win } {
+    let html = asset("start.html").replace("/*START-CSS*/", asset("start.css")).replace("/*START-JS*/", asset("start.js"))
+    if !private { return html }
+    html.replace("<body>", "<body class=\"private\">").replace("<title>Ny flik</title>", "<title>Ny inkognitoflik</title>")
+}
+
+priv fn pages_page() -> str needs { Win } {
+    asset("pages.html").replace("/*BASE-CSS*/", base_css()).replace("<!--MENUS-->", asset("menus.js")).replace("<!--VAULT-->", asset("vault.js")).replace("<!--PAGES-->", asset("pages.js"))
+}
+
+/// The style of the panel, which the pages share.
+priv fn base_css() -> str needs { Win } {
+    let html = asset("panel.html")
+    let from = html.find("<style>") ?? 0
+    let to = html.find("/*CODE-CSS*/") ?? html.len()
+    html[from + 7..to].clone()
+}
+
+/// The page in the panel. Each mark in it is the place of a file.
+fn App.panel_page(a: App) -> str needs { Win } {
+    let html = asset("panel.html")
+    for (mark, file) in [
+        ("<!--MENUS-->", "menus.js"), ("<!--VAULT-->", "vault.js"), ("<!--CODE-HELP-->", "code-help.js"),
+        ("<!--CODE-FUNCTIONS-->", "code-functions.js"), ("<!--CODE-INSPECT-->", "code-inspect.js"),
+        ("<!--CODE-BLOCKS-->", "code-blocks.js"), ("<!--CODE-COMPLETE-->", "code-complete.js"),
+        ("<!--ASSISTANT-->", "assistant.js"), ("<!--CODE-AI-->", "code-ai.js"), ("<!--CHAT-MESSAGE-->", "chat-message.js"),
+        ("<!--CHAT-PROVIDERS-->", "chat-providers.js"), ("/*CHAT-CSS*/", "chat.css"), ("<!--LOCAL-MODELS-->", "local-models.js"),
+        ("/*LOCAL-CSS*/", "local-models.css"), ("<!--CODE-WORKER-->", "code-worker.js"), ("<!--CODE-->", "code.js"),
+        ("/*CODE-CSS*/", "code.css"), ("<!--SCRIPTS-->", "scripts.js"),
+    ] { html = html.replace(mark, asset(file)) }
+    // Only the assistant uses this, and that is not part of the port.
+    a.dress(html.replace("/*SCRIPT_SKILL*/", ""), .Panel)
+}
+
+priv fn replace_first(text: str, from: str, to: str) -> str {
+    let .Ok(at) = try text.find(from) else { return text.clone() }
+    "${text[..at]}$to${text[at + from.len()..]}"
+}
+
+/// Puts in the language, the theme and the translations.
+priv fn App.dress(a: App, html: str, screen: Screen) -> str needs { Win } {
+    let language = norr.user.languages()[a.words.language]
+    let theme = if a.theme.light { "light" } else { "dark" }
+    let files: Vec<str> = match screen {
+        .Start => ["start-i18n.json"]
+        .Page => ["menus-i18n.json", "pages-i18n.json"]
+        .Panel => ["menus-i18n.json", "studio-i18n.json", "chat-i18n.json", "blocks-i18n.json", "functions-i18n.json", "help-i18n.json"]
+    }
+    let strings = std.text.join([asset(f) for f in files], ",").replace("<", r"\u003c")
+    let script = asset("interface.js").replace("/*NORR_STRINGS*/", strings)
+    let out = replace_first(html, "<html lang=\"sv\">", "<html lang=\"$language\" data-theme=\"$theme\">")
+    out = replace_first(out, "name=\"color-scheme\" content=\"dark\"", "name=\"color-scheme\" content=\"$theme\"")
+    out = replace_first(out, "</style>", "${asset("light.css")}\n</style>")
+    replace_first(out, "<script>", "<script>$script</script>\n<script>")
+}
+
+@derive(std.Json)
+priv struct Appearance {
+    event: str = "norrAppearance"
+    language: str
+    accent: str
+    ui_theme: str
+}
+
+/// After a change of language, theme or color.
+fn App.refresh_appearance(mut a: App) needs { Desk } {
+    let theme = Theme.of(a.settings)
+    let language = norr.user.languages()[a.words.language]
+    let same = theme.light == a.theme.light && theme.accent == a.theme.accent && language == a.settings.language
+    if same { return }
+    if language != a.settings.language { a.words = Words.load(a.settings.language) }
+    a.theme = theme
+    a.documents = Documents {}
+    a.apply_theme()
+    a.resize()
+    a.sync(false)
+    let news = std.json.encode<Appearance>(Appearance { language: a.settings.language.clone(), accent: color_text(theme.accent), ui_theme: if theme.light { "light" } else { "dark" } })
+    a.tell_panel(news)
+    for t in a.tabs {
+        let page = t.actual_url() ?? ""
+        if page == HOME || norr.user.page_name(page) is .Some(_) { let _ = Web.post(t.id, news) }
+    }
+}
+
+/// Gives Windows the colors for what it draws itself.
+fn App.apply_theme(a: App) needs { Win } {
+    let t = a.theme
+    Win.theme(!t.light, t.well, t.writing, if t.light { 0xf1eff9 } else { 0x171821 })
+    Win.field_cue(a.words.fill("Sök med {} eller ange en webbadress", a.settings.search_name()))
+}

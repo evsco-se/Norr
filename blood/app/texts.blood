@@ -1,0 +1,39 @@
+/// The words that Norr shows, in five languages.
+namespace app
+
+/// Swedish texts and their translations to English, German, Spanish and French.
+struct Words {
+    /// 0 for Swedish.
+    language: u64 = 0
+    table: std.Map<str, str> = std.Map.new()
+}
+
+/// One of the files that Norr carries with it. Asking for one that is not there is a mistake in
+/// Norr, so it stops at once.
+fn asset(name: str) -> str needs { Win } ensures { text => !text.is_empty() } {
+    // Most of them are small. A longer one is asked for again with room for all of it.
+    read_text(32_768, { mut out => Win.asset(name, mut out) })
+}
+
+fn Words.load(language: str) -> Words needs { Win } ensures { w => w.language == 0 || !w.table.is_empty() } {
+    let at = norr.user.languages().index_of(language) ?? 0
+    let w = Words { language: at }
+    if at == 0 { return w }
+    for file in ["native.json", "errors-i18n.json"] {
+        let .Ok(all) = try std.json.decode<std.Map<str, Vec<str>>>(asset(file)) else { return Words { language: at } }
+        for (text, others) in all.entries() { w.table.insert(text.clone(), others[at - 1].clone()) }
+    }
+    w
+}
+
+fn Words.tr(w: Words, text: str) -> str { w.table.get(text) ?? text.clone() }
+
+/// Puts `value` in the place of `{}` in a translated text.
+fn Words.fill(w: Words, text: str, value: str) -> str { w.tr(text).replace("{}", value) }
+
+/// Text without control characters and with dots when it is longer than `most` characters.
+fn shorten(text: str, most: u64) -> str {
+    let clean = norr.text.printable(text, most + 1)
+    if clean.char_count() <= most { return clean }
+    "${norr.text.printable(clean, most - 1)}…"
+}

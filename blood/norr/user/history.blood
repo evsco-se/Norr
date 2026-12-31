@@ -1,0 +1,82 @@
+/// Which pages have been visited, the latest first. A page is there once, with a count.
+namespace norr.user
+
+@derive(std.Json, Eq)
+pub struct Visit {
+    url: str
+    title: str
+    /// Milliseconds since 1970.
+    visited: u64
+    count: u32 = 0
+}
+
+const MAX_VISITS: u64 = 1000
+/// The most bytes that all addresses and titles together may take.
+const MAX_HISTORY_TEXT: u64 = 1048576
+const MAX_VISIT_TITLE: u64 = 200
+
+/// The visit to save for a page. `.None` for pages that are not saved: Norr's own, very long
+/// addresses and those with a password or a key in them.
+pub fn Visit.new(url: str, title: str, now: u64) -> Option<Visit> {
+    let url = web_url(url)?
+    if url.text.starts_with(PAGE_ORIGIN) || url.text.len() > MAX_URL || has_secret(url) { return .None }
+    .Some(Visit { url: url.text, title: norr.text.printable(norr.text.trim(title), MAX_VISIT_TITLE), visited: now, count: 1 })
+}
+
+/// Whether the address carries a password or a key in one of its parameters.
+fn has_secret(url: std.url.Url) -> bool {
+    let .Some(query) = url.query else { return false }
+    let q: [u8] = query
+    let from: u64 = 0
+    while from < q.len() {
+        let end = q.find_byte(from, q.len(), '&')
+        if is_secret_name(q[from..q.find_byte(from, end, '=')]) { return true }
+        from = end + 1
+    }
+    false
+}
+
+priv fn is_secret_name(encoded: [u8]) -> bool {
+    let name = form_decoded(encoded)
+    norr.text.is_word(name, b"password") || norr.text.is_word(name, b"passwd") || norr.text.is_word(name, b"pwd") || norr.text.is_word(name, b"access_token") || norr.text.is_word(name, b"refresh_token")
+}
+
+/// Undoes the encoding of a form field. A `%` that is not followed by two digits stays.
+priv fn form_decoded(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if c == '%' && i + 2 < text.len() && std.text.is_ascii_hexdigit(text[i + 1]) && std.text.is_ascii_hexdigit(text[i + 2]) {
+            out.push(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]))
+            i += 3
+        } else {
+            out.push(if c == '+' { ' ' } else { c })
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn hex_digit(c: u8) -> u8 { if c <= '9' { c - '0' } else { (c | 0x20) - 'a' + 10 } }
+
+/// Puts a visit first, together with earlier ones to the same page, and drops the oldest when
+/// there is too much.
+pub fn add_visit(mut visits: Vec<Visit>, move new: Visit) {
+    for i in 0..visits.len() {
+        if visits[i].url == new.url {
+            new.count = new.count.saturating_add(std.num.max(visits[i].count, 1))
+            let _ = try visits.remove(i)
+            break
+        }
+    }
+    let _ = try visits.insert(0, new)
+    let size: u64 = 0
+    let keep: u64 = 0
+    while keep < visits.len() && keep < MAX_VISITS {
+        size += visits[keep].url.len() + visits[keep].title.len()
+        if size > MAX_HISTORY_TEXT { break }
+        keep += 1
+    }
+    visits.truncate(keep)
+}
