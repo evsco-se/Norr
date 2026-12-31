@@ -16,6 +16,8 @@ struct Event {
     d: i64
     text: u64
     more: u64
+    /// Originating window, zero for process-wide events.
+    frame: u32
 }
 
 /// The window, the drawing and the rest of Windows.
@@ -28,6 +30,21 @@ extern service Win {
 
     fn prepare(engine_folder: [u8], page: bool) = "nw_prepare"
     fn open(title: [u8], x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_open"
+    fn new_frame(id: u32, x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_new_frame"
+    fn use_frame(id: u32) -> bool = "nw_use_frame"
+    fn destroy_frame() = "nw_destroy_frame"
+    fn point(id: u32, mut x: i32, mut y: i32) -> bool = "nw_point"
+    fn screen(id: u32, mut x: i32, mut y: i32) -> bool = "nw_screen"
+    fn under(x: i32, y: i32) -> u32 = "nw_under"
+    fn foreground() -> u32 = "nw_foreground"
+    fn monitor(x: i32, y: i32, mut left: i32, mut top: i32, mut width: i32, mut height: i32) -> bool = "nw_monitor"
+    fn origin(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> bool = "nw_origin"
+    fn position(x: i32, y: i32, raise: bool) = "nw_position"
+    fn bounds(x: i32, y: i32, w: i32, h: i32) = "nw_bounds"
+    fn restore(x: i32, y: i32, w: i32, h: i32, maximized: bool) = "nw_restore"
+    fn reveal() = "nw_reveal"
+    fn front() = "nw_front"
+    fn capture_end() = "nw_capture_end"
     fn show(maximized: bool) = "nw_show"
     fn on_screen(x: i32, y: i32, w: i32) -> bool = "nw_on_screen"
     fn size(mut w: i32, mut h: i32, mut dpi: u32, mut maximized: bool) = "nw_size"
@@ -63,7 +80,8 @@ extern service Win {
     fn copy(text: [u8]) -> bool = "nw_copy"
     fn launch(file: [u8], args: [u8]) -> bool = "nw_launch"
     fn mark(profile: u64) = "nw_mark"
-    fn hand_over(profile: u64, text: [u8]) -> bool = "nw_hand_over"
+    fn claim(profile: u64) -> bool = "nw_claim"
+    fn hand_over_mode(profile: u64, text: [u8], mode: u32) -> bool = "nw_hand_over_mode"
 
     fn asset(name: [u8], mut out: [u8]) -> u64 = "nw_asset"
     fn program(mut out: [u8]) -> u64 = "nw_program"
@@ -76,6 +94,7 @@ extern service Win {
 
 /// WebView2. Each page has a number that Blood gives it.
 extern service Web {
+    fn reparent(page: u32, frame: u32) -> bool = "nw_reparent"
     fn version(mut out: [u8]) -> u64 = "nw_engine_version"
     fn open(page: u32, kind: u32) -> i32 = "nw_view"
     fn close(page: u32) = "nw_close"

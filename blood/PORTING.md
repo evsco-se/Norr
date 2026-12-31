@@ -11,7 +11,7 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 | Filtermotor (`norr/filter`) | Portad | Med alla sex listorna gav både det gamla och det nya indexet samma svar som Rust på 120 000 adresser och 17 697 sidor. Även 144 slumpade listor med 216 000 adresser gav samma svar. [Mätning av indexformat 2](bench/RESULTAT.md#ett-mindre-och-snabbare-filterindex). |
 | Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
 | Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
-| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Genomgången, och bild mot bild med Rust-versionen |
+| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Ctrl+N, privat fönster, flytt till nytt fönster, Esc, stängning och återställning efter avbrott är provade. Återdockning behöver en synlig flikrad. |
 | Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
 | Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
 | Hämtning av nya filterlistor (`app/update.blood`) | Portad | En hämtning på riktigt av EasyList och EasyPrivacy |
@@ -31,6 +31,14 @@ Windows vill ha svar direkt, även mitt i en egen slinga, till exempel när fön
 
 Webbmotorn behöver ungefär 0,4 sekunder för att starta. Därför ber programmet om den och en första sida direkt, innan profilen är läst. Ska den första fliken vara i inkognito stängs den sidan oanvänd. Rust-versionen gör på liknande sätt.
 
+### Flera fönster
+
+Alla fönster för samma profil delar process, databas, filter och webbmiljö. Varje fönster har sina egna flikar och sitt eget adressfält. `Ctrl+N` öppnar ett fönster och `--incognito` öppnar ett privat fönster. `Ctrl+Skift+N` öppnar fortfarande en privat flik. En adress som lämnas över vid en andra start kontrolleras på nytt av mottagaren.
+
+När du drar ut en flik flyttar Norr dess WebView2-kontroll. `Esc` ångrar flytten. Sessionen omfattar de vanliga flikarna i alla fönster i den ordning fönstren öppnades. En flytt som pågår lämnar den senast sparade sessionen orörd.
+
+I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
+
 ### Så bygger och startar du
 
 ```powershell
@@ -46,8 +54,8 @@ Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\bloo
 
 | Vad | Kommando |
 |---|---|
-| Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
-| Hela webbläsaren, 31 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Bloods egna tester | `blood test`, `blood test --guard` och `blood test --release` i `blood\norr`, efter `. ..\miljo.ps1`. Kör även `blood test --all-errors` i `blood\app`. |
+| Hela webbläsaren, 35 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
 | Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
@@ -73,7 +81,6 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
 9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte. Ett program läser inte heller det andras krypterade historik.
 10. **Halva tecken i sparade skript.** Ett ensamt surrogatpar i JSON (`\ud800`) blir `�` i Blood. Rust vägrar hela skriptet.
-11. **Ett fönster per profil.** `Ctrl+N` och att dra ut en flik till ett eget fönster finns inte. Startas programmet igen öppnas adressen i fönstret som redan finns.
 12. **Granska öppnas i ett eget fönster** i stället för inuti Norr.
 13. **Inga animationer** när flikar och paneler öppnas.
 14. **Fel när något rensas visas.** Går det inte att ta bort den sparade sessionen eller hämtningslistan får du veta det. Rust säger inget.
@@ -83,7 +90,6 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 - AI-assistenten och de lokala modellerna
 - Lösenordsvalvet och Windows Hello. Listan ”Alltid inkognito” följs, men går därför inte att ändra.
 - Skicka till tv (Chromecast)
-- Flera fönster
 - Snabblistan på ikonen i aktivitetsfältet
 
 Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.

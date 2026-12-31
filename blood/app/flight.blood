@@ -1,0 +1,389 @@
+/// The window where a drag started owns mouse capture. A lifted tab keeps its WebView2 controller
+/// throughout, so cancel, dock and release never navigate the page.
+namespace app
+
+@derive(Copy)
+struct Flight {
+    owner: u32
+    frame: u32
+    id: u32
+    active: u32
+    index: u64
+    pinned: bool
+    grip: f32
+    docking: bool = false
+    /// The only tab moves its own frame. Esc restores its previous position and zoom state.
+    restore: Option<(norr.user.FrameRect, bool)> = .None
+}
+
+@derive(Copy)
+priv struct Point {
+    x: i32
+    y: i32
+}
+
+@derive(Copy)
+priv struct Dock {
+    frame: u32
+    slot: u64
+}
+
+@derive(Copy)
+priv enum Transfer {
+    Open
+    Lift
+    Dock
+    Undo(u32)
+}
+
+priv const CANNOT_DETACH: str = "Det gick inte att flytta fliken. Den finns kvar i sitt ursprungliga fönster. Försök igen när fliken har laddats."
+
+priv fn App.screen_point(a: App, at: Spot) -> Option<Point> needs { Win } {
+    let x = pixels(at.x, a.window.scale)
+    let y = pixels(at.y, a.window.scale)
+    if !Win.screen(a.frame, mut x, mut y) { return .None }
+    .Some(Point { x, y })
+}
+
+priv fn work_area(p: Point) -> Option<norr.user.FrameRect> needs { Win } {
+    let (x, y, w, h) = (0i32, 0i32, 0i32, 0i32)
+    if !Win.monitor(p.x, p.y, mut x, mut y, mut w, mut h) || w < 1 || h < 1 { return .None }
+    .Some(norr.user.FrameRect { x, y, w, h })
+}
+
+priv fn frame_rect() -> Option<norr.user.FrameRect> needs { Win } {
+    let (x, y, w, h) = (0i32, 0i32, 0i32, 0i32)
+    if !Win.origin(mut x, mut y, mut w, mut h) || w < 1 || h < 1 { return .None }
+    .Some(norr.user.FrameRect { x, y, w, h })
+}
+
+priv fn room_to_dock(p: Point, work: norr.user.FrameRect, source: norr.user.FrameRect, scale: f32, minimum: i32) -> norr.user.FrameRect {
+    if source.x.to_i64() >= work.x.to_i64() + work.w.to_i64() || source.x.to_i64() + source.w.to_i64() <= work.x.to_i64() { return work }
+    if p.y.to_i64() < source.y.to_i64() + pixels(TAB_ROW, scale).to_i64() { return work }
+    norr.user.expose_strip(work, std.num.max(source.y, work.y), pixels(52.0, scale), minimum)
+}
+
+priv fn App.should_detach(a: App, at: Spot, target: Option<Target>) -> bool {
+    if a.window.full_screen { return false }
+    let scale = a.window.scale
+    let strip = norr.user.TabStrip { scale, w: a.window.w, h: a.window.h, side: a.layout.side }
+    strip.detach(pixels(at.x, scale), pixels(at.y, scale), target is .Some(_) && target != .Some(.Address))
+}
+
+/// The selected tab in the previous frame keeps its identity even when a tab before it is removed.
+priv fn App.after_transfer(mut a: App, from: u64, was: u64, quiet: bool) needs { Desk } {
+    a.active = if a.tabs.is_empty() { 0 } else if from < was { was - 1 } else { std.num.min(was, a.tabs.len() - 1) }
+    if a.tabs.is_empty() { return }
+    if from != was { return a.relayout() }
+    if quiet { a.select_quiet(a.active) } else { a.select(a.active) }
+}
+
+/// The destination can be a new, still hidden frame. The source keeps ownership until COM has
+/// agreed to the move. A restored tab that has never been opened has no controller to reparent.
+priv fn App.transfer(mut a: App, id: u32, dest: Dock, how: Transfer) -> bool needs { Desk } {
+    let source = a.frame
+    if source == dest.frame || a.closing || a.window.full_screen { return false }
+    if a.tabs.len() < 2 && (how is .Lift | .Open) { return false }
+    let .Some(from) = a.place_of(id) else { return false }
+    if !a.switch_to(dest.frame) { return false }
+    let allowed = !a.closing && !a.window.full_screen && !a.window.minimized
+    if !a.switch_to(source) || !allowed { return false }
+    if !a.tabs[from].waiting && !Web.reparent(id, dest.frame) { return false }
+
+    // Job cleanup still needs the originating tab and the original selection.
+    a.hide_menu()
+    a.hide_panel()
+    let was = a.active
+    let .Some(t) = a.tabs.try_remove(from) else { return false }
+    let exceptions: Vec<str> = if t.private { a.private_exceptions.clone() } else { [] }
+    if t.private && !a.tabs.any({ other => other.private }) { a.private_exceptions = [] }
+    a.after_transfer(from, was, how is .Lift)
+    let empty = a.tabs.is_empty()
+    if !a.switch_to(dest.frame) {
+        // A disappearing destination must never consume the tab.
+        if t.private { a.private_exceptions = exceptions }
+        if !t.waiting { let _ = Web.reparent(id, source) }
+        let _ = a.tabs.insert(from, t) ?? ()
+        a.select(was)
+        return false
+    }
+    if t.private {
+        if !a.tabs.any({ other => other.private }) { a.private_exceptions = exceptions }
+        t.forget_rules()
+    }
+    let to = norr.user.tab_slot(dest.slot, t.pinned, a.pins(), a.tabs.len())
+    if !a.tabs.is_empty() && to <= a.active { a.active += 1 }
+    let _ = a.tabs.insert(to, t) ?? ()
+    if how is .Lift {
+        a.select_quiet(to)
+        a.resize()
+        Win.reveal()
+        return true
+    }
+    if how is .Open {
+        a.resize()
+        Win.mark(a.profile_id)
+    }
+    Win.front()
+    let selected = if how is .Undo(active) { a.place_of(active) ?? to } else { to }
+    if selected != to { a.show_page(to, false) }
+    a.select(selected)
+    if selected == to && a.tabs[to].is_home() { a.focus_address() }
+    if empty && a.switch_to(source) {
+        if a.tabs.is_empty() { a.discard_empty() }
+        let _ = a.switch_to(dest.frame)
+    }
+    a.save_session()
+    true
+}
+
+/// On failure destroy only the new empty draft.
+priv fn App.split_to(mut a: App, id: u32, r: norr.user.FrameRect, how: Transfer) -> bool needs { Desk } {
+    let owner = a.frame
+    if !a.empty_frame(r.x, r.y, r.w, r.h) { return false }
+    let frame = a.frame
+    if a.switch_to(owner) && a.transfer(id, Dock { frame, slot: 0 }, how) { return true }
+    if a.switch_to(frame) && a.tabs.is_empty() { a.discard_empty() }
+    let _ = a.switch_to(owner)
+    false
+}
+
+priv fn App.split_size(a: App, r: norr.user.FrameRect) -> (i32, i32) {
+    if a.window.maximized { (pixels(1280.0, a.window.scale), pixels(840.0, a.window.scale)) } else { (r.w, r.h) }
+}
+
+/// The tab menu and a fast mouse-up both open the destination directly.
+fn App.detach_tab(mut a: App, id: u32) needs { Desk } {
+    if a.tabs.len() > 1 && a.flight is .None {
+        if a.screen_point(Spot { x: 160.0, y: 64.0 }) is .Some(p) { a.detach_at(id, p) }
+    }
+}
+
+priv fn App.detach_at(mut a: App, id: u32, p: Point) needs { Desk } {
+    if a.closing || a.window.full_screen || a.place_of(id) is .None { return }
+    let .Some(work) = work_area(p) else { return a.notice(CANNOT_DETACH) }
+    let single = a.tabs.len() == 1
+    if single && a.window.maximized {
+        Win.act(TOGGLE_MAXIMIZE)
+        a.measure_window()
+    }
+    let .Some(r) = frame_rect() else { return a.notice(CANNOT_DETACH) }
+    let scale = a.window.scale
+    let room = if single { work } else { room_to_dock(p, work, r, scale, pixels(440.0, scale)) }
+    let (w, h) = a.split_size(r)
+    let at = norr.user.window_at(p.x, p.y, room, w, h, pixels(120.0, scale), pixels(24.0, scale))
+    if single { return Win.bounds(at.x, at.y, at.w, at.h) }
+    if !a.split_to(id, at, .Open) { a.notice(CANNOT_DETACH) }
+}
+
+priv fn App.tab_grip(a: App, index: u64) -> f32 {
+    for t in a.layout.tabs {
+        if t.index == index { return norr.user.tab_grip(a.window.pressed_at.x, t.area.x, t.area.w) }
+    }
+    92.0
+}
+
+priv fn App.lift(mut a: App, id: u32, p: Point) needs { Desk } {
+    if a.flight is .Some(_) || a.window.full_screen || a.closing { return }
+    let .Some(index) = a.place_of(id) else { return }
+    let grip = a.tab_grip(index)
+    let owner = a.frame
+    let f = Flight { owner, frame: owner, id, index, active: a.tabs[a.active].id, pinned: a.tabs[index].pinned, grip }
+    if a.tabs.len() == 1 {
+        let (x, y, w, h, maximized) = (0i32, 0i32, 0i32, 0i32, false)
+        if !Win.placement(mut x, mut y, mut w, mut h, mut maximized) { return }
+        f.restore = .Some((norr.user.FrameRect { x, y, w, h }, maximized))
+        if maximized {
+            Win.restore(x, y, w, h, false)
+            a.measure_window()
+        }
+    } else {
+        // A lazy tab loads at drop, never just to show a preview.
+        if !a.tabs[index].ready { return }
+        let .Some(work) = work_area(p) else { return }
+        let .Some(r) = frame_rect() else { return }
+        let scale = a.window.scale
+        let (w, h) = a.split_size(r)
+        let (x, y) = norr.user.follow_tab(p.x, p.y, scale, grip, false)
+        let height = std.num.max(work.h - pixels(54.0, scale), pixels(440.0, scale))
+        let rect = norr.user.FrameRect { x, y, w: std.num.min(w, work.w), h: std.num.min(h, height) }
+        if !a.split_to(id, rect, .Lift) { return }
+        f.frame = a.frame
+        let _ = a.switch_to(owner)
+    }
+    a.flight = .Some(f)
+}
+
+/// Look through the moving frame and check the receiver again on release. The active frame can
+/// differ from both the captured window and the one under the mouse.
+priv fn App.dock_at(mut a: App, p: Point, excluded: u32, pinned: bool) -> Option<Dock> needs { Win } {
+    if a.closing || a.window.full_screen { return .None }
+    let frame = Win.under(p.x, p.y)
+    if frame == 0 || frame == excluded { return .None }
+    let (x, y) = (p.x, p.y)
+    if !Win.point(frame, mut x, mut y) { return .None }
+    let previous = a.frame
+    if !a.switch_to(frame) { return .None }
+    let target: Option<Dock> = .None
+    if !a.window.full_screen && !a.window.minimized && !a.closing {
+        let scale = a.window.scale
+        if a.layout.slot(x.to_f32() / scale, y.to_f32() / scale) is .Some(requested) {
+            target = .Some(Dock { frame, slot: norr.user.tab_slot(requested, pinned, a.pins(), a.tabs.len()) })
+        }
+    }
+    let _ = a.switch_to(previous)
+    target
+}
+
+priv fn App.mark_dock(mut a: App, old: u32, next: Option<Dock>) -> u32 needs { Win } {
+    let owner = a.frame
+    let frame: u32 = if next is .Some(d) { d.frame } else { 0 }
+    if old != 0 && old != frame && a.switch_to(old) { a.mark_target(.None) }
+    if next is .Some(d) && a.switch_to(d.frame) { a.mark_target(.Some(.Tabs(d.slot))) }
+    if a.frame != owner { let _ = a.switch_to(owner) }
+    frame
+}
+
+priv fn App.follow(mut a: App, f: Flight, p: Point, docking: bool) needs { Win } {
+    if !a.switch_to(f.frame) { return }
+    let (x, y) = norr.user.follow_tab(p.x, p.y, a.window.scale, f.grip, docking)
+    Win.position(x, y, true)
+    let _ = a.switch_to(f.owner)
+}
+
+fn App.track_tab(mut a: App, id: u32, mark: u32, at: Spot, local: Option<Target>) -> bool needs { Desk } {
+    let .Some(p) = a.screen_point(at) else { return false }
+    let dock: Option<Dock> = .None
+    if a.flight is .None {
+        let .Some(i) = a.place_of(id) else { return false }
+        let pinned = a.tabs[i].pinned
+        dock = a.dock_at(p, a.frame, pinned)
+        if dock is .None && !a.should_detach(at, local) {
+            let _ = a.mark_dock(mark, .None)
+            a.drag = .Tab { id, mark: 0 }
+            return false
+        }
+        a.mark_target(.None)
+        if dock is .None { a.lift(id, p) }
+    }
+    if a.flight is .Some(f) {
+        // Move before looking up the destination, so the preview cannot hide another frame.
+        a.follow(f, p, f.docking)
+        dock = a.dock_at(p, f.frame, f.pinned)
+        let docking = dock is .Some(_)
+        if f.docking != docking {
+            a.follow(f, p, docking)
+            a.flight = .Some(Flight { docking, ..f })
+        }
+    }
+    let next = a.mark_dock(mark, dock)
+    a.drag = .Tab { id, mark: next }
+    Win.cursor(if next != 0 { 1 } else { 3 })
+    true
+}
+
+priv fn App.land(mut a: App, f: Flight, p: Point) needs { Win } {
+    let .Some(work) = work_area(p) else { return }
+    let .Some(r) = frame_rect() else { return }
+    let scale = a.window.scale
+    let room = work
+    if f.owner != f.frame && a.switch_to(f.owner) {
+        if frame_rect() is .Some(source) {
+            room = room_to_dock(p, work, source, a.window.scale, pixels(440.0, scale))
+        }
+        let _ = a.switch_to(f.frame)
+    }
+    let pos = norr.user.window_at(p.x, p.y, room, r.w, r.h, pixels(f.grip, scale), 0)
+    Win.bounds(pos.x, pos.y, pos.w, pos.h)
+}
+
+/// Ends the gesture in a permanent window. A failed return leaves the live document in its own
+/// frame instead of closing it. The caller can only bookmark after a successful return.
+priv fn App.finish_flight(mut a: App, f: Flight, at: Option<Point>, dest: Option<Dock>) -> bool needs { Desk } {
+    a.flight = .None
+    if !a.switch_to(f.frame) { return false }
+    let split = f.frame != f.owner
+    if at is .None && f.restore is .Some((r, maximized)) {
+        Win.restore(r.x, r.y, r.w, r.h, maximized)
+        a.redraw()
+        return true
+    }
+    let undo = at is .None && split
+    let receiver = if undo { Option.Some(Dock { frame: f.owner, slot: f.index }) } else { dest }
+    if receiver is .Some(d) {
+        let how = if undo { Transfer.Undo(f.active) } else { Transfer.Dock }
+        if a.transfer(f.id, d, how) { return true }
+        a.notice("Fliken gick inte att flytta tillbaka. Den är kvar i sitt eget fönster.")
+    }
+    if split { Win.mark(a.profile_id) }
+    if at is .Some(p) { a.land(f, p) }
+    Win.front()
+    if a.place_of(f.id) is .Some(i) && i == a.active {
+        if a.tabs[i].is_home() { a.focus_address() } else { let _ = Web.act(f.id, FOCUS_PAGE) }
+    }
+    a.redraw()
+    a.save_session()
+    false
+}
+
+fn App.drop_tab(mut a: App, id: u32, mark: u32, at: Option<Spot>) needs { Desk } {
+    let _ = a.mark_dock(mark, .None)
+    let point: Option<Point> = if at is .Some(end) { a.screen_point(end) } else { .None }
+    let target: Option<Target> = if at is .Some(end) { a.target_at(end.x, end.y) } else { .None }
+    Win.capture_end()
+    if a.flight is .Some(f) {
+        let dock: Option<Dock> = .None
+        if point is .Some(p) {
+            a.follow(f, p, f.docking)
+            dock = a.dock_at(p, f.frame, f.pinned)
+        }
+        let bookmark = f.frame != f.owner && (target is .Some(.Bar(_)) | .Some(.Folder(_))) && dock is .None
+        if !bookmark {
+            let _ = a.finish_flight(f, point, dock)
+            return
+        }
+        if !a.finish_flight(f, .None, .None) { return }
+    } else if point is .Some(p) {
+        let .Some(i) = a.place_of(id) else { return }
+        let pinned = a.tabs[i].pinned
+        if a.dock_at(p, a.frame, pinned) is .Some(d) {
+            if !a.transfer(id, d, .Dock) { a.notice("Det gick inte att flytta fliken. Försök igen när fliken har laddats.") }
+            return
+        }
+        if at is .Some(end) && a.should_detach(end, target) { return a.detach_at(id, p) }
+    }
+    let .Some(place) = target else { return }
+    if place is .Tabs(slot) {
+        a.move_tab(id, slot)
+        a.save_session()
+    } else if place != .Address && a.place_of(id) is .Some(i) {
+        let t = a.tabs[i]
+        if !t.private && t.is_web() && !t.source.is_shown() {
+            let (url, title) = (t.url.clone(), t.title.clone())
+            a.save_dropped(place, url, title)
+        }
+    }
+}
+
+/// Esc may arrive from a page after focus moved to another frame. Take the gesture back to the
+/// window that owns capture. Leave the caller there only if its own frame was just discarded.
+fn App.cancel_drag(mut a: App) -> bool needs { Desk } {
+    let caller = a.frame
+    if a.flight is .Some(f) {
+        if !a.switch_to(f.owner) { return false }
+    } else if a.drag is .None && a.window.pressed is .None {
+        let frames = a.frames()
+        for id in frames {
+            if id != caller && a.switch_to(id) && !(a.drag is .None) { break }
+        }
+        if a.drag is .None {
+            let _ = a.switch_to(caller)
+            return false
+        }
+    }
+    a.window.pressed = .None
+    if !(a.drag is .Tab { .. }) { Win.capture_end() }
+    let _ = a.end_drag(.None)
+    let _ = a.switch_to(caller)
+    true
+}

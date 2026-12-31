@@ -32,7 +32,15 @@ fn Filter.new(move map: std.ReadMap) -> Filter needs { Win } {
 fn App.change_filter(mut a: App, move map: std.ReadMap) {
     let old = std.mem.replace(mut a.filter.map, map)
     let _ = try old.close()
+    a.forget_rules()
+}
+
+/// The cached offsets in every window belong to the same mapping.
+fn App.forget_rules(mut a: App) {
     for t in mut a.tabs { t.forget_rules() }
+    for f in mut a.others {
+        for t in mut f.tabs { t.forget_rules() }
+    }
 }
 
 /// What to do with something that a page wants to load.

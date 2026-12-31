@@ -14,6 +14,7 @@ enum Act {
     Bar(u64)
     Add
     AddPrivate
+    NewWindow
     Tabs
     SiteIcon
     Minimize
@@ -304,9 +305,4 @@ fn Layout.slot_at(l: Layout, slot: u64) -> f32 {
     }
     if l.vertical { return l.start + l.tabs.len().to_f32() * SIDE_ROW }
     l.add.x - 3.0
-}
-
-/// Pinned tabs stay before the others.
-fn allowed_slot(slot: u64, pinned: bool, pins: u64, count: u64) -> u64 {
-    if pinned { std.num.min(slot, pins) } else { std.num.min(std.num.max(slot, pins), count) }
 }

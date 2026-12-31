@@ -6,7 +6,8 @@ priv const KEY_ESCAPE: i64 = 0x1B
 /// Takes care of one event. The events that ask something are answered before this returns, since
 /// the engine waits for that.
 fn App.handle(mut a: App, e: Event) needs { Desk } {
-    if a.closing || a.tabs.is_empty() { return }
+    if a.closing || !a.route(e) { return }
+    if a.tabs.is_empty() && e.kind != ASK_CLOSE && e.kind != ENGINE { return }
     match e.kind {
         SIZED => a.sized(e)
         ASK_CAPTION => Win.answer(if a.hit(a.spot(e)) == .Caption { 1 } else { 0 })
@@ -37,10 +38,16 @@ fn App.handle(mut a: App, e: Event) needs { Desk } {
             a.dropped(spot.x, spot.y, e.c, e.words())
         }
         IN_MENU => a.menu_pointer(e)
-        HANDED => a.handed(e.words())
+        HANDED => a.handed(e.a, e.words())
         PAINT => a.paint(e.page)
         CHOSEN => a.chosen(e.a.to_u32(), e.b != 0, e.words())
-        PRESSURE => { if Win.short_of_memory(true) { a.rest_tabs() } }
+        PRESSURE => {
+            if Win.short_of_memory(true) {
+                for id in a.frames() {
+                    if a.switch_to(id) { a.rest_tabs() }
+                }
+            }
+        }
         ENGINE => a.engine_ready(e.a)
         HELPER => a.filters_built(e.a == 0)
         // A download goes on after its tab has been closed.
@@ -203,6 +210,7 @@ priv fn App.released(mut a: App, e: Event, at: Act, place: Spot) needs { Desk } 
         _ => {
             let .Some((button, what)) = a.window.pressed else { return }
             if button != e.c { return }
+            if button == 0 && what is .Tab(_) { a.quick_drag(place) }
             a.window.pressed = .None
             if a.end_drag(.Some(place)) || at != what { return }
             // A click on the button of an open menu only closes that menu.
@@ -231,6 +239,9 @@ priv fn App.wheel(mut a: App, px: i64, turned: i64) needs { Win } {
 
 /// A key. `place` is 0 for the window, 1 for the address field and 2 for a page.
 priv fn App.key(mut a: App, key: i64, mods: i64, place: i64) -> bool needs { Desk } {
+    if key == KEY_ESCAPE && (a.flight is .Some(_) || !(a.drag is .None)) {
+        return a.cancel_drag()
+    }
     if place == 2 {
         let what = shortcut(key, mods, a.tabs.len(), a.active, a.layout.vertical)
         if what == .None { return false }
@@ -239,10 +250,6 @@ priv fn App.key(mut a: App, key: i64, mods: i64, place: i64) -> bool needs { Des
     }
     // Backspace and Delete.
     a.erased = key == 0x08 || key == 0x2E
-    if key == KEY_ESCAPE && !(a.drag is .None) {
-        a.window.pressed = .None
-        return a.end_drag(.None)
-    }
     if a.menu.kind != .Closed && mods & 1 == 0 && a.menu_key(key, mods) { return true }
     if key == KEY_ESCAPE && a.window.full_screen {
         a.set_full_screen(false)
@@ -269,13 +276,29 @@ priv fn App.field_focus(mut a: App, on: bool) needs { Desk } {
     }
 }
 
-/// Another Norr was started with an address, or with none.
-priv fn App.handed(mut a: App, text: str) needs { Desk } {
+/// A separate launch requesting a new window. Commands without a URL may never
+/// carry an address. The two forms with an address pass the normal checks below.
+fn hand_mode(mode: i64, text: str) -> Option<bool> {
+    match mode {
+        1 | 2 if text.is_empty() => .Some(mode == 2)
+        3 | 4 if !text.is_empty() => .Some(mode == 4)
+        _ => .None
+    }
+}
+
+priv fn App.handed(mut a: App, mode: i64, text: str) needs { Desk } {
+    let window = hand_mode(mode, text)
+    if mode != 0 && window is .None { return Win.answer(0) }
+    if text.is_empty() && window is .Some(private) {
+        Win.answer(1)
+        return a.post(.NewWindow { url: .None, private })
+    }
     let url: Option<str> = if norr.user.web_url(text) is .Some(page) { .Some(page.text) } else { norr.user.local_file(text) }
     let .Some(address) = url else { return Win.answer(0) }
     Win.answer(1)
+    if window is .Some(private) { return a.post(.NewWindow { url: .Some(address), private }) }
     a.post(.Open { url: address, front: true, private: false })
-    Win.act(TO_FRONT)
+    Win.front()
 }
 
 /// A dialog has been answered.
@@ -284,7 +307,7 @@ priv fn App.chosen(mut a: App, id: u32, yes: bool, path: str) needs { Desk } {
         ASKS_TO_QUIT => { if yes { a.close_window() } }
         PICKS_FOLDER => { if yes { a.folder_chosen(path) } }
         PICKS_SCRIPT_FILE => a.script_file_chosen(if yes { path } else { "" })
-        SAYS_FAREWELL => a.close_window()
+        SAYS_FAREWELL => a.close_all()
         _ => { if id >= PICKS_DOWNLOAD { a.save_chosen(id - PICKS_DOWNLOAD, if yes { path } else { "" }) } }
     }
 }
@@ -297,6 +320,7 @@ priv fn App.run_task(mut a: App) needs { Desk } {
     let .Some(task) = a.tasks.try_remove(0) else { return }
     match task {
         .Do(what) => a.act(what)
+        .NewWindow { url, private } => a.new_window(url, private)
         .Open { url, front, private } => a.open(url, front, private)
         .Adopt { url, window, front, private } => a.open_window(url, window, front, private)
         .Go(id, url) => { if a.place_of(id) == .Some(a.active) { a.navigate(url) } }

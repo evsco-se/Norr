@@ -35,7 +35,10 @@ fn json_text(text: str) -> str { std.json.encode<str>(text) }
 fn App.engine_ready(mut a: App, result: i64) needs { Desk } {
     if result < 0 { return a.post(.Fatal("Kunde inte starta WebView2. Kontrollera installationen och profilmappen.")) }
     a.ready = true
-    for i in 0..a.tabs.len() { a.connect(i) }
+    for frame in a.frames() {
+        if !a.switch_to(frame) { continue }
+        for i in 0..a.tabs.len() { a.connect(i) }
+    }
     // One page was made before it was known which tabs there are.
     Web.drop_spare()
 }

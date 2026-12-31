@@ -4,6 +4,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <cmath>
+#include <array>
 
 // The same layout as `Shape` in paint.blood.
 struct Shape {
@@ -30,7 +31,10 @@ struct List {
 constexpr UINT SIDE = 32;
 constexpr size_t ICON_BYTES = SIDE * SIDE * 4;
 
-static List lists[3]; // the top, the menu and the side
+// The last paint of each window must survive nested paints of other windows.
+using Surfaces = std::array<List, 3>; // top, menu and side
+static std::map<uint32_t, Surfaces> drawings;
+void forget_drawings(uint32_t id) { drawings.erase(id); }
 static ComPtr<ID2D1Factory> factory;
 static ComPtr<ID2D1DCRenderTarget> target;
 static ComPtr<ID2D1SolidColorBrush> brush;
@@ -173,8 +177,9 @@ static void draw_shape(const List &list, const Shape &s) {
 }
 
 void draw_saved(uint32_t surface, HDC dc) {
-    if (surface >= ARRAYSIZE(lists)) return;
-    const List &list = lists[surface];
+    auto at = drawings.find(frame_id());
+    if (at == drawings.end() || surface >= at->second.size()) return;
+    const List &list = at->second[surface];
     RECT bounds{list.x, list.y, list.x + list.w, list.y + list.h};
     if (list.w <= 0 || list.h <= 0 || FAILED(prepare()) || FAILED(target->BindDC(dc, &bounds))) return;
     target->SetDpi(96 * list.scale, 96 * list.scale);
@@ -191,8 +196,8 @@ void draw_saved(uint32_t surface, HDC dc) {
 // Replaces what a surface shows. Inside a PAINT event it is drawn at once.
 extern "C" void nw_draw(uint32_t surface, int32_t x, int32_t y, int32_t w, int32_t h, float scale, uint32_t back, const Shape *shapes, size_t count,
                         const uint8_t *text, size_t len) {
-    if (surface >= ARRAYSIZE(lists) || !(scale > 0)) return;
-    lists[surface] = {back, x, y, w, h, scale, std::vector<Shape>(shapes, shapes + count), std::string((const char *)text, len)};
+    if (!frame_id() || surface >= std::tuple_size_v<Surfaces> || !(scale > 0)) return;
+    drawings[frame_id()][surface] = {back, x, y, w, h, scale, std::vector<Shape>(shapes, shapes + count), std::string((const char *)text, len)};
     if (HDC dc = painting()) draw_saved(surface, dc);
 }
 

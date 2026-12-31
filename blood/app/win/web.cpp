@@ -8,7 +8,7 @@ using namespace Microsoft::WRL;
 enum ViewKind : uint32_t { NORMAL, PRIVATE, PANEL };
 
 struct View {
-    uint32_t id = 0, kind = NORMAL;
+    uint32_t id = 0, owner = 0, kind = NORMAL;
     HWND host = nullptr; // the panel has a window of its own
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
@@ -38,6 +38,7 @@ static std::string own_page; // what the last ASK_LOAD should be answered with
 // The page that is made before anybody knows what it is for. It has not been anywhere.
 static struct {
     bool wanted, there; // `there` when the engine has answered
+    uint32_t owner;     // the frame that asked for the early page
     uint32_t id;        // the tab that has asked for it, or 0
     HRESULT hr;
     ComPtr<ICoreWebView2Controller> controller;
@@ -72,6 +73,11 @@ template <class T, class M> static bool flag_of(T *from, M get) {
 static View *find(uint32_t id) {
     auto at = views.find(id);
     return at == views.end() ? nullptr : at->second.get();
+}
+
+uint32_t owner_of_view(uint32_t id) {
+    auto *view = find(id);
+    return view ? view->owner : 0;
 }
 
 static ICoreWebView2 *page_of(uint32_t id) {
@@ -393,6 +399,7 @@ static HRESULT attach(View *view, ICoreWebView2Controller *controller) {
         if (!flag_of(profile.Get(), &ICoreWebView2Profile::get_IsInPrivateModeEnabled)) return E_ACCESSDENIED;
     }
     if (auto more = as<ICoreWebView2Controller2>(view->controller)) {
+        uint32_t page_color = background_of(view->owner);
         more->put_DefaultBackgroundColor({255, BYTE(page_color >> 16), BYTE(page_color >> 8), BYTE(page_color)});
     }
     ComPtr<ICoreWebView2Settings> settings;
@@ -426,7 +433,7 @@ static void made(uint32_t id, HRESULT hr, ICoreWebView2Controller *controller) {
 }
 
 static void make_spare() {
-    HRESULT hr = engine->CreateCoreWebView2Controller(frame_window, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT hr, ICoreWebView2Controller *controller) {
+    HRESULT hr = engine->CreateCoreWebView2Controller(frame_for(spare.owner), Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT hr, ICoreWebView2Controller *controller) {
         spare.there = true;
         if (spare.id || !spare.wanted) {
             made(spare.id, hr, controller);
@@ -441,6 +448,7 @@ static void make_spare() {
 
 // Starts WebView2 with a profile folder. An ENGINE event tells how it went.
 void start_engine(const std::wstring &folder, bool page) {
+    spare.owner = frame_id();
     spare.wanted = page;
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, folder.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT hr, ICoreWebView2Environment *made) {
@@ -467,18 +475,19 @@ extern "C" uint64_t nw_engine_version(uint8_t *out, size_t len) {
 // Asks for a new page with the number that Blood gives it. A VIEW event tells how it went.
 extern "C" int32_t nw_view(uint32_t id, uint32_t kind) {
     if (!engine) return E_PENDING;
-    if (find(id)) return E_INVALIDARG;
+    if (!id || find(id) || !frame_hwnd()) return E_INVALIDARG;
     auto view = std::make_unique<View>();
     view->id = id;
     view->kind = kind;
-    HWND parent = frame_window;
+    view->owner = frame_id();
+    HWND parent = frame_hwnd();
     if (kind == PANEL) {
-        parent = view->host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 400, 450, frame_window, nullptr, nullptr, nullptr);
+        parent = view->host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 400, 450, frame_hwnd(), nullptr, nullptr, nullptr);
         if (!parent) return HRESULT_FROM_WIN32(GetLastError());
     }
     HWND host = view->host;
     views[id] = std::move(view);
-    if (kind == NORMAL && spare.wanted && !spare.id) {
+    if (kind == NORMAL && spare.wanted && !spare.id && frame_id() == spare.owner) {
         spare.id = id;
         if (spare.there) made(id, spare.hr, std::exchange(spare.controller, nullptr).Get());
         return S_OK;
@@ -513,6 +522,31 @@ extern "C" void nw_close(uint32_t id) {
     release_held(view.get());
     if (view->controller) view->controller->Close();
     if (view->host) DestroyWindow(view->host);
+}
+
+void close_frame_views(uint32_t owner) {
+    if (spare.owner == owner) nw_drop_spare();
+    std::vector<uint32_t> ids;
+    for (auto &[id, view] : views)
+        if (view->owner == owner) ids.push_back(id);
+    for (uint32_t id : ids)
+        if (owner_of_view(id) == owner) nw_close(id);
+}
+
+// Keep the same controller, navigation and profile. A pending creation still belongs
+// to the original HWND. Blood can wait for its VIEW event and try again.
+extern "C" bool nw_reparent(uint32_t id, uint32_t owner) {
+    HWND window = frame_for(owner);
+    auto *view = find(id);
+    if (!window || !view || view->host || !view->controller) return false;
+    if (view->owner == owner) return true;
+    auto controller = view->controller;
+    if (FAILED(controller->put_ParentWindow(window))) return false;
+    view = find(id);
+    if (!view || view->controller.Get() != controller.Get()) return false;
+    view->owner = owner;
+    controller->NotifyParentWindowPositionChanged();
+    return true;
 }
 
 // ── What Blood can do with a page ───────────────────────────────────────────────────────────
@@ -574,9 +608,11 @@ extern "C" bool nw_visible(uint32_t id, bool on) {
 }
 
 void views_moved() {
-    for (auto &[id, view] : views) {
-        if (view->controller) view->controller->NotifyParentWindowPositionChanged();
-    }
+    // A COM call may dispatch another window message. Keep no iterators across it.
+    std::vector<ComPtr<ICoreWebView2Controller>> moved;
+    for (auto &[id, view] : views)
+        if (view->owner == frame_id() && view->controller) moved.push_back(view->controller);
+    for (auto &controller : moved) controller->NotifyParentWindowPositionChanged();
 }
 
 extern "C" uint64_t nw_source(uint32_t id, uint8_t *out, size_t len) { return copy_out(text_of(page_of(id), &ICoreWebView2::get_Source), out, len); }

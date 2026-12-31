@@ -1,7 +1,7 @@
 // Startar Norr-Blood med en egen testprofil, använder det som en människa skulle göra och
 // kontrollerar resultatet. Allt sker mot en server på den här datorn. Körs av Genomgang.ps1:
-//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-5, eller en del av ett provs namn]
-// Delarna har var sin profil och var sin port, så de kan köras samtidigt.
+//   node genomgang.mjs PROGRAM FÖNSTERHJÄLP ARBETSMAPP [del 1-7, eller en del av ett provs namn]
+// Delarna har var sin profil och var sin port. Fönsterproven körs sist för att få fri sikt.
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 
 const [, , program, helper, folder, only = ''] = process.argv;
-const chosen = /^[1-5]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
+const chosen = /^[1-7]$/.test(only) ? Number(only) : 0, work = chosen ? join(folder, 'del' + chosen) : folder;
 const PORT = 8127 + chosen, DEBUG = 9447 + chosen, SITE = `http://127.0.0.1:${PORT}`;
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
@@ -25,6 +25,7 @@ const PAGES = {
     '/tva.html': page('Sida två', '<h1>Sida två</h1>'),
     '/tre.html': page('Sida tre', '<h1>Sida tre</h1>'),
     '/hemlig.html': page('Hemlig sida', '<h1>Hemlig</h1>'),
+    '/flytt.html': page('Anteckningar', '<main style="position:fixed;left:40px;top:15px"><h1>Reseanteckningar</h1><label for="ort">Resmål</label></main><input id="ort" style="position:fixed;left:40px;top:130px;width:300px;height:36px;font:20px sans-serif"><div style="height:3000px"></div>'),
     '/annonser.html': page('Annonssida', `<script src="http://acdn.adnxs.com/ast/ast.js"></script><script src="${SITE}/legitim.js"></script><img src="http://ib.adnxs.com/ttj?id=1&size=300x250">
         <div id=reklam class="adsbygoogle-box">Annons</div><div id=innehall>Riktigt innehåll</div>`),
     '/kontroll.html': page('Kontroll', `<h1>Rubrik</h1><label for=city>Din ort</label><input id=city placeholder="Sök ort" name=place>
@@ -63,8 +64,11 @@ createInterface({ input: hand.stdout }).on('line', l => answers.shift()?.(l));
 const does = (...a) => new Promise(r => { answers.push(r); hand.stdin.write(a.join('\t') + '\n'); });
 let app, profile;
 
+function testEnvironment() {
+    return { ...process.env, NORR_PROFILE: profile, LOCALAPPDATA: join(work, 'appdata'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG} --host-resolver-rules="MAP * 127.0.0.1:${PORT}, EXCLUDE 127.0.0.1"` };
+}
 function start(...args) {
-    app = spawn(program, args, { env: { ...process.env, NORR_PROFILE: profile, LOCALAPPDATA: join(work, 'appdata'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG} --host-resolver-rules="MAP * 127.0.0.1:${PORT}, EXCLUDE 127.0.0.1"` } });
+    app = spawn(program, args, { env: testEnvironment() });
     app.done = new Promise(r => app.on('exit', code => { app.code = code; r(code); }));
     app.stderr.on('data', d => process.stderr.write(d));
     return app;
@@ -141,6 +145,9 @@ async function quit() {
     await Promise.race([app.done, pause(6000)]);
     holds('programmet avslutades inte', app.exitCode !== null);
     same('avslutningskod', app.exitCode, 0);
+    await portFree();
+}
+async function portFree() {
     // WebView2 kan äga porten en stund efter att fönsterprocessen har slutat.
     // Nästa start behöver kunna öppna den, även när profilen återanvänds.
     await until('WebView2 släpper testporten', () => new Promise((ok, no) => {
@@ -439,7 +446,11 @@ test('flikar: flytta, fästa, tysta, stänga andra', async () => {
     const x = i => 10 + 245 * i + 100;
     await does('dra', x(3), 24, 20, 24); await title('Spelar'); await does('tangent', '31', 1); await title('Spelar');
     await does('tangent', '32', 1); await title('Testsida ett');
-    await does('klick', x(2), 24, 2); await letter('46'); await title('Testsida ett'); await picture('fast');
+    await does('klick', x(2), 24, 2);
+    // Första F väljer ”Flytta flik till eget fönster”, andra F väljer ”Fäst fliken”.
+    await until('flikmenyn för att fästa', async () => await does('meny') === 'öppen');
+    await does('tangent', '46', 0); await letter('46');
+    await title('Testsida ett'); same('ingen flik flyttades ut', (await frames()).length, 1); await picture('fast');
     await does('klick', 30, 24); await title('Sida två');
     await does('klick', 30, 24, 2); await letter('4C'); await does('tangent', '31', 1); await title('Sida två');
     await run('spela.html', `document.querySelector('#ljud').click()`); await pause(700);
@@ -546,6 +557,162 @@ test('vid minnesbrist laddas vilande flikar ur', async () => {
     await does('tangent', '31', 1); await title('Testsida ett'); await until('sidan läses om', () => run('en.html', `!!document.querySelector('h1')`));
 });
 
+// ── Flera fönster ──
+part = 6;
+const frames = async () => (await does('fonster')).split(' ').filter(Boolean);
+const choose = async id => same('välj fönster', await does('valj', id), 'ok');
+const oneLeft = async id => {
+    await until('bara det väntade fönstret är kvar', async () => (await frames()).join(' ') === id);
+    await choose(id);
+};
+async function addedWindow(action) {
+    const before = await frames();
+    await action();
+    const id = await until('ett nytt fönster i samma process', async () => {
+        const now = await frames();
+        return now.length === before.length + 1 && before.every(w => now.includes(w)) && now.find(w => !before.includes(w));
+    });
+    await choose(id);
+    return id;
+}
+async function closeExtraWindows() {
+    // Städning efter avbrutet prov. Fönsterhjälpen ser bara vår egen process.
+    const windows = await frames();
+    for (const id of windows.slice(1)) {
+        await choose(id); await does('stang');
+        await until('fönstret stängdes', async () => !(await frames()).includes(id));
+    }
+    if (windows.length) await choose(windows[0]);
+}
+async function firstWindow(name) {
+    if (app?.exitCode === null) { await closeExtraWindows(); await quit(); }
+    await fresh(name, { startup: 'restore' });
+    await open(SITE + '/en.html'); await title('Testsida ett');
+    const ids = await frames();
+    same('antal fönster vid start', ids.length, 1);
+    await choose(ids[0]); return ids[0];
+}
+async function handOver(flag) {
+    // En andra start ska lämna över kommandot och själv avslutas.
+    const next = spawn(program, [flag], { env: testEnvironment(), stdio: 'ignore' });
+    try {
+        const ended = new Promise((ok, no) => { next.once('exit', ok); next.once('error', no); });
+        same('den andra processen avslutades med ' + flag, await Promise.race([ended, pause(6000)]), 0);
+    } finally { if (next.exitCode === null) next.kill(); }
+}
+
+test('Ctrl+N delar profilen men har egna flikar, sista fönstret sparas vid avslut', async () => {
+    const first = await firstWindow('fonster');
+    await run('en.html', "localStorage.prov = 'vanlig'");
+    const second = await addedWindow(() => does('tangent', '4E', 1));
+    await title('Ny flik'); await go(SITE + '/tva.html'); await title('Sida två');
+    same('samma webbprofil', await run('tva.html', 'localStorage.prov'), 'vanlig');
+    await choose(first); await title('Testsida ett');
+    same('ursprungsfönstrets adressfält', await does('falt'), SITE + '/en.html');
+    await does('tangent', '39', 1); await pause(180); await title('Testsida ett');
+    await does('stang'); await oneLeft(second); await title('Sida två');
+    same('andra fönstrets adressfält', await does('falt'), SITE + '/tva.html');
+    await does('tangent', '54', 1); await title('Ny flik');
+    await does('tangent', '57', 1); await title('Sida två');
+    await quit(); await open(); await title('Sida två');
+    await does('tangent', '31', 1); await pause(180); await title('Sida två');
+    same('den stängda sidan kom inte tillbaka', await count('en.html'), 0);
+});
+
+test('--new-window och --incognito når samma process, bara vanliga sidor återställs efter avbrott', async () => {
+    const first = await firstWindow('overlamning');
+    await run('en.html', "localStorage.prov = 'vanlig'");
+    await addedWindow(() => handOver('--new-window')); await title('Ny flik');
+    await go(SITE + '/tva.html'); await title('Sida två');
+    await addedWindow(() => handOver('--incognito')); await title('Inkognito');
+    await go(SITE + '/hemlig.html'); await until('hemliga sidan', () => run('hemlig.html', 'document.title'));
+    await title('Inkognito');
+    same('privat webbprofil', await run('hemlig.html', "localStorage.getItem('prov')"), null);
+    await run('hemlig.html', "localStorage.prov = 'hemlig'");
+    await picture('inkognitofonster');
+    await choose(first); await title('Testsida ett');
+    same('oförändrad vanlig profil', await run('en.html', 'localStorage.prov'), 'vanlig');
+
+    // Låt femsekunderstimern spara en bild med alla fönster öppna. Simulera
+    // strömavbrott enbart i den egna testprocessen, utan ordinarie stängning.
+    await pause(6200);
+    holds('testprocessen gick inte att avbryta', app.exitCode === null && app.kill());
+    await Promise.race([app.done, pause(6000)]);
+    holds('testprocessen stannade inte', app.exitCode !== null || app.signalCode !== null);
+    await portFree();
+    const restart = log.length;
+    await open(); await until('först laddas en sida', async () => await count(SITE) === 1);
+    same('ett gemensamt fönster', (await frames()).length, 1);
+    await does('tangent', '31', 1); await title('Testsida ett');
+    await does('tangent', '32', 1); await title('Sida två');
+    await does('tangent', '39', 1); await pause(180); await title('Sida två');
+    same('ingen privat omladdning', log.slice(restart).some(u => u.endsWith('/hemlig.html')), false);
+    await does('tangent', '48', 1); await title('Historik');
+    await until('vanliga sidor i historiken', () => run('historik', "document.body.innerText.includes('Testsida ett') && document.body.innerText.includes('Sida två')"));
+    same('ingen hemlig sida i historiken', await run('historik', "document.body.innerText.includes('Hemlig')"), false);
+    await quit();
+});
+
+async function detach() {
+    const first = await firstWindow('flytt');
+    await does('tangent', '54', 1); await title('Ny flik');
+    await go(SITE + '/tva.html'); await title('Sida två');
+    const start = log.length;
+    await go(SITE + '/flytt.html'); await title('Anteckningar');
+    await mouse('flytt.html', 85, 145);
+    const client = await connect('flytt.html');
+    try { await client.ask('Input.insertText', { text: 'Kiruna' }); } finally { client.close(); }
+    await run('flytt.html', 'scrollTo(0,320)');
+    const state = () => run('flytt.html', "[document.getElementById('ort').value,scrollY,history.length,performance.timeOrigin]");
+    const initial = await state();
+    same('text och rullning före flytt', initial.slice(0, 2), ['Kiruna', 320]);
+    const intact = async () => {
+        await title('Anteckningar');
+        same('samma dokument, formulär, rullning och historik', await state(), initial);
+        same('bara en hämtning av sidan', log.slice(start).filter(u => u === SITE + '/flytt.html').length, 1);
+    };
+    const drag = async (...args) => same('dra flik', await does(...args), 'ok');
+    const lift = async () => {
+        await drag('tryck', 330, 24); await drag('flytta', 338, 48);
+        same('ännu ingen lös flik', await frames(), [first]);
+        const id = await addedWindow(() => drag('flytta', 400, 240));
+        await intact(); return id;
+    };
+
+    await does('tangent', '31', 1); await title('Testsida ett');
+    await lift(); await choose(first);
+    await does('tangent', '1B', 0); await drag('slapp', 400, 240);
+    await oneLeft(first); await title('Testsida ett');
+    await does('tangent', '32', 1); await intact();
+
+    const floating = await lift(), position = await does('lage');
+    await choose(first); await drag('flytta', 545, 300); await choose(floating);
+    await until('fönstret följer musen medan knappen hålls nere', async () => await does('lage') !== position);
+    await choose(first); await drag('slapp', 545, 300); await title('Testsida ett');
+    await choose(floating); await intact(); await picture('utdragen-flik');
+    return { first, floating, drag, intact };
+}
+
+test('dra ut en levande flik, ångra med Esc och släpp utan omladdning', async () => {
+    const { first, floating } = await detach();
+    await choose(floating); await does('tangent', '25', 4); await title('Sida två');
+    await does('stang'); await oneLeft(first); await title('Testsida ett');
+});
+
+// WindowFromPoint måste kunna se det andra fönstret, även i programmet.
+part = 7;
+test('docka i en synlig flikrad utan omladdning', async () => {
+    const { first, drag, intact } = await detach();
+    same('flikraden är synlig, utan låsskärm eller andra fönster framför', await does('synlig', first, 20, 24), 'ja');
+
+    // Dra det nya fönstrets enda flik till vänster om fliken i det första.
+    await drag('tryck', 85, 24); await drag('flytta', 20, 24, first); await drag('slapp', 20, 24, first);
+    await oneLeft(first); await intact();
+    await does('tangent', '32', 1); await title('Testsida ett');
+    await does('tangent', '31', 1); await intact();
+    await does('tangent', '25', 4); await title('Sida två');
+});
+
 // ── Kör ──
 rmSync(join(work, 'appdata'), { recursive: true, force: true }); mkdirSync(join(work, 'appdata'), { recursive: true });
 await new Promise(r => server.listen(PORT, '127.0.0.1', r));
@@ -560,7 +727,7 @@ for (const [name, body, where] of tests) {
         if (app.exitCode !== null) { console.log(`     programmet har avslutats med kod ${app.exitCode}`); break; }
     }
 }
-if (app?.exitCode === null) { try { await quit(); } catch (e) { failed++; console.log('FEL  avsluta: ' + e.message); app.kill(); } }
+if (app?.exitCode === null) { try { await closeExtraWindows(); await quit(); } catch (e) { failed++; console.log('FEL  avsluta: ' + e.message); app.kill(); } }
 hand.kill(); server.close(); server.closeAllConnections();
 console.log(failed ? `${failed} prov misslyckades` : 'Alla prov gick bra');
 process.exit(failed ? 1 : 0);

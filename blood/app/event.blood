@@ -28,7 +28,8 @@ const DROP_LEFT: u32 = 14
 const DROPPED: u32 = 15
 /// The mouse in the menu, as in `POINTER`.
 const IN_MENU: u32 = 16
-/// Another Norr with the same profile was asked to open an address.
+/// Another Norr with this profile requested an address (0), a normal or private window
+/// (1 or 2), or a normal or private window with an address (3 or 4) in `a`.
 const HANDED: u32 = 17
 /// `page` is the surface to draw: 0 the top, 1 the menu, 2 the side.
 const PAINT: u32 = 18

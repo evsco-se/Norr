@@ -12,6 +12,8 @@ struct Downloads {
 struct Download {
     saved: norr.user.SavedDownload
     private: bool = false
+    /// Only while the file dialog in this window is pending.
+    waiting_in: u32 = 0
     /// Its number in the engine while that knows about it, otherwise 0.
     number: u32 = 0
 }
@@ -42,6 +44,7 @@ fn App.ask_save(mut a: App, i: u64, number: u32, path: str, url: str) -> bool ne
     let _ = a.downloads.items.insert(0, Download { saved, private: a.tabs[i].private, number }) ?? ()
     a.redraw_soon()
     if a.settings.download_ask {
+        a.downloads.items[0].waiting_in = a.frame
         a.post(.SaveAs(number))
         return true
     }
@@ -82,6 +85,8 @@ fn App.save_as(a: App, number: u32) needs { Win } {
 /// The user chose a file, or did not want to.
 fn App.save_chosen(mut a: App, number: u32, path: str) needs { Win, Web, std.sys.Fs, norr.user.Seal } {
     let .Some(at) = a.downloads.place_of(number) else { return }
+    if a.downloads.items[at].waiting_in != a.frame { return }
+    a.downloads.items[at].waiting_in = 0
     if path.is_empty() || !Web.download(number, SAVE_AT, path) {
         let _ = Web.download(number, REFUSE, "")
         let _ = a.downloads.items.try_remove(at)
@@ -90,6 +95,16 @@ fn App.save_chosen(mut a: App, number: u32, path: str) needs { Win, Web, std.sys
         a.save_download(at)
     }
     a.redraw_soon()
+}
+
+/// A pending Save As dialog belongs to its owner. Downloads with an accepted
+/// destination continue even after the owner has gone away.
+fn App.cancel_pickers(mut a: App) needs { Web } {
+    let id = a.frame
+    for d in a.downloads.items {
+        if d.waiting_in == id { let _ = Web.download(d.number, REFUSE, "") }
+    }
+    a.downloads.items.retain { d => d.waiting_in != id }
 }
 
 @derive(std.Json)

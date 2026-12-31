@@ -70,7 +70,15 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
         if start is .None && !arg.starts_with("--") { start = address_of(arg) }
     }
     let number = profile_number(profile)
-    if !private && Win.hand_over(number, start ?? HOME) { return }
+    if !Win.claim(number) {
+        let mode: u32 = if !alone { 0 } else if private { 2 } else { 1 }
+        if alone && start is .Some(_) { mode += 2 }
+        let address = start ?? (if alone { "" } else { HOME })
+        if !Win.hand_over_mode(number, address, mode) {
+            Win.alert("Norr kunde inte nå det andra fönstret. Försök igen.")
+        }
+        return
+    }
 
     if (try std.sys.Fs.make_dir_all(profile)) is .Err(_) { return Win.alert("Norr kunde inte skapa profilmappen $profile.") }
     // The engine takes the longest to start, so it does that while the profile is read. A private
@@ -100,12 +108,12 @@ priv fn run(profile: str, args: [str]) needs { Desk } {
     }
     Win.mark(number)
     let a = App {
-        profile: profile.clone(), store, domains: norr.user.PrivateDomains.load(profile), history: [], closed: [], previous: []
+        profile: profile.clone(), profile_id: number, store, domains: norr.user.PrivateDomains.load(profile), history: [], closed: [], previous: []
         words: Words.load(settings.language), theme, filter: Filter.new(map), updating: Updating { status }
         layout: Layout.new(Room { w: 1280.0, h: 840.0 }), settings, bookmarks
     }
     a.begin(start, private, alone)
-    let e = Event { kind: 0, page: 0, a: 0, b: 0, c: 0, d: 0, text: 0, more: 0 }
+    let e = Event { kind: 0, page: 0, a: 0, b: 0, c: 0, d: 0, text: 0, more: 0, frame: 0 }
     while Win.wait(mut e) { a.handle(e) }
     a.end()
 }

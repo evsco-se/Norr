@@ -21,6 +21,10 @@ static class Fonster {
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Box box);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point p);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref Point p);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr a, StringBuilder b, uint flags, uint wait, out IntPtr reply);
@@ -31,6 +35,7 @@ static class Fonster {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
 
     static uint process;
+    static IntPtr selected;
 
     static string Class(IntPtr w) { var s = new StringBuilder(200); GetClassName(w, s, 200); return s.ToString(); }
     static string Title(IntPtr w) { var s = new StringBuilder(500); GetWindowText(w, s, 500); return s.ToString(); }
@@ -42,6 +47,7 @@ static class Fonster {
     }
 
     static IntPtr Named(string name) { foreach (var w in Windows()) if (Class(w) == name) return w; return IntPtr.Zero; }
+    static List<IntPtr> Frames() { return Windows().FindAll(w => Class(w) == "NorrBloodWindow"); }
     static IntPtr Field(IntPtr frame) { var found = IntPtr.Zero; EnumChildWindows(frame, (w, d) => { if (Class(w) == "Edit") found = w; return true; }, IntPtr.Zero); return found; }
     static IntPtr Place(double x, double y, double scale) { return (IntPtr)(((int)Math.Round(y * scale) << 16) | ((int)Math.Round(x * scale) & 0xffff)); }
 
@@ -70,8 +76,22 @@ static class Fonster {
     }
 
     static string Do(string[] a) {
-        var frame = Named("NorrBloodWindow");
-        if (a[0] == "process") { process = uint.Parse(a[1]); return "ok"; }
+        if (a[0] == "process") { process = uint.Parse(a[1]); selected = IntPtr.Zero; return "ok"; }
+        if (a[0] == "fonster") return string.Join(" ", Frames().ConvertAll(w => w.ToInt64().ToString()));
+        if (a[0] == "synlig") {
+            var target = new IntPtr(long.Parse(a[1]));
+            if (!Frames().Contains(target)) return "inget mål";
+            double dpi = GetDpiForWindow(target) / 96.0;
+            var p = new Point((int)Math.Round(double.Parse(a[2]) * dpi), (int)Math.Round(double.Parse(a[3]) * dpi));
+            return ClientToScreen(target, ref p) && GetAncestor(WindowFromPoint(p), 2) == target ? "ja" : "nej";
+        }
+        if (a[0] == "valj") {
+            var wanted = new IntPtr(long.Parse(a[1]));
+            if (!Frames().Contains(wanted)) return "inget fönster";
+            selected = wanted; return "ok";
+        }
+        // Ett gammalt fönsternummer får aldrig styra något utanför provets process.
+        var frame = selected == IntPtr.Zero ? Named("NorrBloodWindow") : Frames().Contains(selected) ? selected : IntPtr.Zero;
         if (a[0] == "finns") return frame != IntPtr.Zero ? "ja" : "nej";
         if (a[0] == "ruta") foreach (var w in Windows()) if (Class(w) == "#32770") {
             var text = ""; EnumChildWindows(w, (c, d) => { text += Title(c) + " "; return true; }, IntPtr.Zero); return text.Trim().Replace("\n", " ").Replace("\r", ""); }
@@ -82,8 +102,25 @@ static class Fonster {
         Box box;
         switch (a[0]) {
             case "titel": return Title(frame);
+            case "lage": GetWindowRect(frame, out box); return box.L + " " + box.T;
             case "storlek": GetClientRect(frame, out box); return Math.Round(box.R / scale) + " " + Math.Round(box.B / scale) + " " + (IsZoomed(frame) ? 1 : 0);
             case "klick": Click(frame, double.Parse(a[1]), double.Parse(a[2]), a.Length > 3 ? int.Parse(a[3]) : 0); return "ok";
+            // Mellan stegen går det att kontrollera var en lös flik är, eller trycka på Esc.
+            case "tryck": case "flytta": case "slapp": {
+                var target = frame;
+                if (a.Length == 4) {
+                    target = new IntPtr(long.Parse(a[3]));
+                    if (!Frames().Contains(target)) return "inget mål";
+                }
+                double s = GetDpiForWindow(target) / 96.0;
+                var pt = new Point((int)Math.Round(double.Parse(a[1]) * s), (int)Math.Round(double.Parse(a[2]) * s));
+                if (target != frame && (!ClientToScreen(target, ref pt) || !ScreenToClient(frame, ref pt))) return "ingen position";
+                var place = Place(pt.X, pt.Y, 1);
+                if (a[0] == "tryck") PostMessage(frame, 0x200, IntPtr.Zero, place);
+                uint message = a[0] == "tryck" ? 0x201u : a[0] == "flytta" ? 0x200u : 0x202u;
+                if (!PostMessage(frame, message, (IntPtr)(message == 0x202u ? 0 : 1), place)) return "kunde inte dra";
+                Thread.Sleep(40); return "ok";
+            }
             case "dra": {
                 double x = double.Parse(a[1]), y = double.Parse(a[2]), u = double.Parse(a[3]), v = double.Parse(a[4]);
                 PostMessage(frame, 0x200, IntPtr.Zero, Place(x, y, scale)); PostMessage(frame, 0x201, (IntPtr)1, Place(x, y, scale));

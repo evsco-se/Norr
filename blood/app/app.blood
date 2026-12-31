@@ -3,6 +3,12 @@ namespace app
 
 linear struct App {
     profile: str
+    profile_id: u64
+    /// Frame numbers are never reused, even if a callback outlives its window.
+    frame: u32 = 1
+    last_frame: u32 = 1
+    others: Vec<Parked> = []
+    flight: Option<Flight> = .None
     store: norr.user.Store
     settings: norr.user.Settings
     bookmarks: norr.user.Bookmarks
@@ -17,6 +23,8 @@ linear struct App {
     private_exceptions: Vec<str> = []
     unsaved: Unsaved = Unsaved {}
     saved_session: norr.user.Session = norr.user.Session {}
+    /// A purely private launch never writes over the last ordinary session.
+    holds_session: bool = false
 
     words: Words = Words {}
     theme: Theme
@@ -107,6 +115,7 @@ struct Unsaved {
 /// Something to do when the engine is not in the middle of something else.
 enum Task {
     Do(Act)
+    NewWindow { url: Option<str>, private: bool }
     Open { url: str, front: bool, private: bool }
     /// Opens the window that a page asked for.
     Adopt { url: str, window: u32, front: bool, private: bool }
@@ -193,6 +202,7 @@ fn App.open(mut a: App, url: str, front: bool, private: bool) needs { Desk } { a
 
 fn App.open_window(mut a: App, url: str, window: u32, front: bool, private: bool) needs { Desk } {
     let private = norr.user.page_name(url) is .None && (private || a.needs_private(url))
+    if !private { a.holds_session = true }
     a.start_private(private)
     let id = a.new_id()
     let label = a.label(url)
@@ -241,6 +251,14 @@ fn App.page_failed(mut a: App, i: u64) needs { Win } {
 /// Shows a tab.
 fn App.select(mut a: App, i: u64) needs { Desk } {
     if i >= a.tabs.len() { return }
+    a.select_quiet(i)
+    Win.act(FOCUS_WINDOW)
+    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
+}
+
+/// During a drag, focus and mouse capture stay in the original window.
+fn App.select_quiet(mut a: App, i: u64) needs { Desk } {
+    if i >= a.tabs.len() { return }
     a.hide_menu()
     a.hide_panel()
     a.set_full_screen(false)
@@ -257,9 +275,7 @@ fn App.select(mut a: App, i: u64) needs { Desk } {
     }
     a.relayout()
     a.show_page(i, !a.window.minimized)
-    Win.act(FOCUS_WINDOW)
     a.sync(true)
-    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
 }
 
 /// What `Win.act` can do.
@@ -473,6 +489,7 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         .Bar(at) => a.bar_click(at, true)
         .Add => a.open(HOME, true, false)
         .AddPrivate => a.open(HOME, true, true)
+        .NewWindow => a.new_window(.None, false)
         .Restore => {
             if a.closed.is_empty() { return }
             let url = a.closed.remove(0) ?? HOME
@@ -499,14 +516,12 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
             let wide = a.is_wide()
             a.window.keep_wide = !wide && a.window.w.to_f32() < 860.0 * a.window.scale
             a.settings.sidebar = !wide
-            a.unsaved.settings = true
             a.window.follow = true
-            a.resize()
+            a.settings_changed("sidebar")
         }
         .ToggleBar => {
             a.settings.bookmark_bar = !a.settings.bookmark_bar
-            a.unsaved.settings = true
-            a.resize()
+            a.settings_changed("bookmark_bar")
         }
         .SiteIcon => a.site_menu()
         .FullScreen => {
@@ -538,9 +553,7 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         }
         .SaveMemory => {
             a.settings.sleep_tabs = !a.settings.sleep_tabs
-            a.unsaved.settings = true
-            if !a.settings.sleep_tabs { a.wake_all() }
-            a.redraw()
+            a.settings_changed("sleep_tabs")
         }
         .Menu => a.main_menu()
         .Tabs => a.show_panel("tabs")
@@ -597,6 +610,7 @@ priv fn App.toggle_shield(mut a: App) needs { Desk } {
         a.private_exceptions = s.exceptions.clone()
     } else {
         a.settings.toggle_protection(url)
+        a.forget_rules()
         a.unsaved.settings = true
     }
     let video = has_video_filter(url)
@@ -694,6 +708,7 @@ fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act 
         'L' | 'K' | 'E' => .Address
         0xBC => .Settings // ,
         'T' => .Add
+        'N' => .NewWindow
         'H' => .History
         'W' | 0x73 => .CloseTab(active)
         'D' => .Star

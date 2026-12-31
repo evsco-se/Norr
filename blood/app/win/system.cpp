@@ -94,14 +94,23 @@ struct Child {
     HANDLE process, wait;
 };
 
+// Only the UI thread owns and removes registrations. Drain callbacks before
+// closing the process queue so a late worker cannot outlive it.
+static std::map<Child *, std::unique_ptr<Child>> children;
+
+static void release_child(Child *child) {
+    if (child->wait) UnregisterWaitEx(child->wait, INVALID_HANDLE_VALUE);
+    CloseHandle(child->process);
+    children.erase(child);
+}
+
 static void CALLBACK child_done(void *context, BOOLEAN) {
     auto *child = (Child *)context;
     on_loop([child] {
+        if (!children.count(child)) return;
         DWORD code = 1;
         GetExitCodeProcess(child->process, &code);
-        UnregisterWait(child->wait);
-        CloseHandle(child->process);
-        delete child;
+        release_child(child);
         ask({.kind = ON_CHILD, .a = (int64_t)code});
     });
 }
@@ -126,10 +135,10 @@ extern "C" bool nw_helper(const uint8_t *args, size_t len) {
     ResumeThread(made.hThread);
     CloseHandle(made.hThread);
     auto *child = new Child{made.hProcess, nullptr};
+    children[child].reset(child);
     if (RegisterWaitForSingleObject(&child->wait, child->process, child_done, child, INFINITE, WT_EXECUTEONLYONCE)) return true;
     TerminateProcess(child->process, 1);
-    CloseHandle(child->process);
-    delete child;
+    release_child(child);
     return false;
 }
 
@@ -141,7 +150,10 @@ extern "C" void nw_end(void) {
     if (memory_wait) {
         SetThreadpoolWait(memory_wait, nullptr, nullptr);
         WaitForThreadpoolWaitCallbacks(memory_wait, TRUE);
+        CloseThreadpoolWait(memory_wait);
     }
+    while (!children.empty()) release_child(children.begin()->first);
     stop_warming();
     close_everything();
+    end_windows();
 }

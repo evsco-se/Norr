@@ -28,6 +28,7 @@ struct Event {
     uint32_t kind, view;
     int64_t a, b, c, d;
     uint64_t text, more; // the lengths of the texts that nw_text gives
+    uint32_t frame;      // zero for the whole process
 };
 
 enum Kind : uint32_t {
@@ -58,19 +59,24 @@ uint64_t copy_out(const std::string &text, uint8_t *out, size_t len);
 
 COLORREF bgr(uint32_t rgb);
 
-extern HWND frame_window, menu_window;
-extern uint32_t page_color; // behind a page that has not been drawn yet
-
-// window.cpp
+// window.cpp. The frame selected by Blood or by a Windows callback (UI thread only).
+uint32_t frame_id();
+HWND frame_hwnd();
+HWND frame_for(uint32_t id);
+uint32_t background_of(uint32_t id);
+void end_windows();
 HDC painting(); // what is being painted right now, or null
 
 // draw.cpp
+void forget_drawings(uint32_t id);
 void draw_saved(uint32_t surface, HDC dc);
 void start_warming();
 void stop_warming();
 
 // web.cpp
 void start_engine(const std::wstring &folder, bool page);
+uint32_t owner_of_view(uint32_t id);
+void close_frame_views(uint32_t owner);
 void views_moved();
 void close_everything();
 bool decode_icon(IStream *stream, uint8_t *rgba);

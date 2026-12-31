@@ -52,8 +52,14 @@ fn App.lay_bar(mut a: App) needs { Win } {
 fn App.bookmarks_changed(mut a: App) needs { Desk } {
     a.unsaved.bookmarks = true
     a.keep_bookmarked()
-    a.lay_bar()
-    a.redraw()
+    let original = a.frame
+    for id in a.frames() {
+        if !a.switch_to(id) { continue }
+        a.hide_menu()
+        a.lay_bar()
+        a.redraw()
+    }
+    let _ = a.switch_to(original)
 }
 
 /// What is in the bar at a place, or `.None` outside it.
@@ -122,8 +128,8 @@ fn App.open_folder(mut a: App, name: str) needs { Desk } {
 /// What is being dragged in the window.
 enum Drag {
     None
-    /// A tab, by its number.
-    Tab(u32)
+    /// The tab and the frame that currently shows its insertion marker.
+    Tab { id: u32, mark: u32 }
     /// A bookmark in the bar, by its address.
     Bookmark(str)
     /// The page's address, from the symbol beside it.
@@ -267,24 +273,32 @@ fn App.move_tab(mut a: App, id: u32, slot: u64) needs { Win } {
     let .Some(from) = a.place_of(id) else { return }
     let current = a.tabs[a.active].id
     let .Some(t) = a.tabs.try_remove(from) else { return }
-    let to = allowed_slot(if slot > from { slot - 1 } else { slot }, t.pinned, a.pins(), a.tabs.len())
+    let to = norr.user.tab_slot(if slot > from { slot - 1 } else { slot }, t.pinned, a.pins(), a.tabs.len())
     let _ = a.tabs.insert(to, t) ?? ()
     a.active = a.place_of(current) ?? 0
     a.window.follow = true
     a.relayout()
 }
 
+/// A quick drag may have no mouse move between down and up. Recognize it on release, without
+/// opening an intermediate frame.
+fn App.quick_drag(mut a: App, at: Spot) needs { Desk } {
+    if !(a.drag is .None) || a.flight is .Some(_) { return }
+    let .Some((0, what)) = a.window.pressed else { return }
+    let from = a.window.pressed_at
+    let scale = a.window.scale
+    let limit = pixels(6.0, scale)
+    if pixels(std.f32.abs(at.x - from.x), scale) < limit && pixels(std.f32.abs(at.y - from.y), scale) < limit { return }
+    a.drag = a.dragged_by(what)
+    if !(a.drag is .None) { a.hide_menu() }
+}
+
 /// The mouse moves with a button down. Answers whether something is being dragged.
 fn App.drag_to(mut a: App, at: Spot) -> bool needs { Desk } {
-    if a.drag is .None {
-        let .Some((0, what)) = a.window.pressed else { return false }
-        let from = a.window.pressed_at
-        if std.f32.abs(at.x - from.x) < 6.0 && std.f32.abs(at.y - from.y) < 6.0 { return false }
-        a.drag = a.dragged_by(what)
-        if a.drag is .None { return false }
-        a.hide_menu()
-    }
+    a.quick_drag(at)
+    if a.drag is .None { return false }
     let target = a.target_at(at.x, at.y)
+    if a.drag is .Tab { id, mark } && a.track_tab(id, mark, at, target) { return true }
     if target == .Some(.Address) { target = .None }
     a.mark_target(target)
     Win.cursor(if target is .Some(_) { 1 } else { 2 })
@@ -294,8 +308,8 @@ fn App.drag_to(mut a: App, at: Spot) -> bool needs { Desk } {
 /// What moves when the mouse is dragged from here.
 priv fn App.dragged_by(a: App, what: Act) -> Drag {
     match what {
-        .Tab(i) => if i < a.tabs.len() { .Tab(a.tabs[i].id) } else { .None }
-        .Bar(i) => if a.bar[i].what is .Page(n) { .Bookmark(a.bookmarks.items[n].url.clone()) } else { .None }
+        .Tab(i) => if i < a.tabs.len() { .Tab { id: a.tabs[i].id, mark: 0 } } else { .None }
+        .Bar(i) => if i < a.bar.len() && a.bar[i].what is .Page(n) && n < a.bookmarks.items.len() { .Bookmark(a.bookmarks.items[n].url.clone()) } else { .None }
         .SiteIcon => {
             let t = a.tabs[a.active]
             if t.is_web() && !t.private { .Link { url: t.url.clone(), title: t.title.clone() } } else { .None }
@@ -311,19 +325,15 @@ fn App.end_drag(mut a: App, at: Option<Spot>) -> bool needs { Desk } {
     if drag is .None { return false }
     a.mark_target(.None)
     Win.cursor(0)
+    if drag is .Tab { id, mark } {
+        a.drop_tab(id, mark, at)
+        return true
+    }
     let .Some(end) = at else { return true }
     let .Some(target) = a.target_at(end.x, end.y) else { return true }
     if target == .Address { return true }
     match drag {
-        .None => {}
-        .Tab(id) => {
-            if target is .Tabs(slot) {
-                a.move_tab(id, slot)
-            } else if a.place_of(id) is .Some(i) {
-                let t = a.tabs[i].clone()
-                if !t.private && t.is_web() && !t.source.is_shown() { a.save_dropped(target, t.url, t.title) }
-            }
-        }
+        .None | .Tab { .. } => {}
         .Link { url, title } => if target is .Tabs(_) { a.open_beside(url, false) } else { a.save_dropped(target, url, title) }
         .Bookmark(url) => {
             if target is .Tabs(_) { return a.open_dragged(url) }

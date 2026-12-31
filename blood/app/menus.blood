@@ -6,6 +6,7 @@ fn App.main_menu(mut a: App) needs { Desk } {
     let web = t.is_web()
     let w = a.words
     let rows: Vec<Row> = [row(0xe710, w.tr("Ny flik"), w.tr("Ctrl+T"), .Do(.Add))]
+    rows.push(row(0xe78b, w.tr("Nytt fönster"), w.tr("Ctrl+N"), .Do(.NewWindow)))
     if a.settings.vertical_tabs { rows.push(row(0xe700, w.tr("Sidofält"), "Alt+Shift+B", .Do(.ToggleSidebar))) }
     rows.push(row(0xe72e, w.tr("Ny inkognitoflik"), w.tr("Ctrl+Skift+N"), .Do(.AddPrivate)))
     rows.push(row_if(!a.closed.is_empty(), 0xe7a7, w.tr("Öppna stängd flik"), w.tr("Ctrl+Skift+T"), .Do(.Restore)))
@@ -48,6 +49,7 @@ fn App.tab_menu(mut a: App, i: u64, x: f32) needs { Desk } {
         Row.Line
         row(0xe72c, w.tr("Läs in igen"), "", .ForTab(.Reload, id))
         row(0xe8c8, w.tr("Duplicera"), "", .ForTab(.Duplicate, id))
+        row_if(a.tabs.len() > 1, 0xe8a7, w.tr("Flytta flik till eget fönster"), "", .ForTab(.Detach, id))
         row(if t.pinned { 0xe77a } else { 0xe718 }, w.tr(if t.pinned { "Lossa fliken" } else { "Fäst fliken" }), "", .ForTab(.Pin, id))
         row(if t.muted { 0xe767 } else { 0xe74f }, w.tr(if t.muted { "Sätt på ljudet" } else { "Stäng av ljudet" }), "", .ForTab(.Mute, id))
         Row.Line
@@ -63,6 +65,7 @@ fn App.tab_menu(mut a: App, i: u64, x: f32) needs { Desk } {
 fn App.tab_act(mut a: App, what: TabAct, i: u64) needs { Desk } {
     let id = a.tabs[i].id
     match what {
+        .Detach => a.detach_tab(id)
         .Reload => {
             if a.tabs[i].waiting {
                 a.tabs[i].waiting = false

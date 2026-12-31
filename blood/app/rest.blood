@@ -27,7 +27,7 @@ fn App.save_memory_of(mut a: App, i: u64) needs { Web, std.sys.Clock } {
 /// are taken away and fetched again when the user returns, if the settings say so. When Windows is
 /// short of memory it takes only half a minute.
 fn App.rest_tabs(mut a: App) needs { Desk } {
-    if a.tabs.len() <= 1 || a.drag is .Tab(_) || !a.settings.sleep_tabs { return }
+    if a.tabs.len() <= 1 || a.drag is .Tab { .. } || !a.settings.sleep_tabs { return }
     let now = std.sys.Clock.now()
     let (after, drop_after) = a.rest_times()
     let changed = false
