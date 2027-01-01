@@ -1,5 +1,79 @@
 # Prestandatest: Chrome, Brave, Norr och Norr-Blood
 
+## Snabbare arbete i Blood den 1 januari 2027
+
+**Adressförslagen tog 44–62 % kortare tid, omritningen vid musrörelser 37–70 % kortare tid och filtermotorn 7 % kortare tid per adress.** Vi kunde inte mäta någon säker ökning av RAM.
+
+**Start och sidladdning blev oavgjorda.** Medianen för första starten steg med 7 ms och det reserverade minnet med tio flikar steg med 4 MB. Båda ändringarna låg inom spridningen. Tung JavaScript tog fortfarande cirka 277 ms med blockering och missade målet 255 ms.
+
+### Hela webbläsaren
+
+Vi jämförde det sparade releasebygget före ändringarna (`13b39d7`) med det nya (`002982b`) i 20 varv i blandad ordning. Båda byggdes med `blood/bygg.ps1`. Samma dator, nya testprofiler, samma sex lokala filterlistor och blockering på om inget annat anges. Skärmen var låst och vi använde `-TillatLast`. Under ett av de sista varven noterade mätaren 12 % processorlast från andra program. Alla varv finns kvar.
+
+Varje ruta visar median och första till tredje kvartilen. Överlappande intervall räknas som oavgjort. Start och sidor hade ett uppvärmningsvarv som inte räknas. Varje version fick 20 första starter, 60 upprepade starter, 20 minnesprov och 60 laddningar per sida och läge. Vi använde själva mätkoden i `Matare.cs`. Minnesprovet slutade efter tio flikar före femminutersvilan. Det säger inget om minnet efter vila.
+
+| Mått | Före | Nu |
+|---|---:|---:|
+| Första starten, ms | 558,86 (531,46–570,91) | 566,13 (548,66–574,02) |
+| Upprepad start, ms | 516,46 (499,34–535,24) | 515,44 (501,14–532,30) |
+| RAM med en flik, MB | 95,15 (94,86–95,57) | 94,99 (94,83–95,68) |
+| Reserverat med en flik, MB | 161,53 (161,12–162,42) | 161,30 (161,01–162,10) |
+| RAM med tio flikar, MB | 230,71 (229,14–267,92) | 230,17 (228,94–241,82) |
+| Reserverat med tio flikar, MB | 789,07 (730,17–794,44) | 793,06 (771,77–795,33) |
+| Enkel text, ms | 31,80 (25,45–35,93) | 28,90 (26,93–35,43) |
+| Många bilder, ms | 189,20 (172,95–194,47) | 185,60 (166,68–191,38) |
+| Tung JavaScript, ms | 276,75 (269,50–285,03) | 276,85 (270,55–288,25) |
+| Många annonsanrop, ms | 145,95 (141,98–150,93) | 147,40 (143,28–152,35) |
+| Tung JavaScript utan blockering, ms | 243,25 (236,53–251,75) | 242,90 (235,70–248,55) |
+
+Båda versionerna stoppade 98,5 % av annonsanropen och dolde 55 % av annonsytorna. Ingen stoppade riktiga anrop eller dolde riktigt innehåll på testsidan. [Rådata för hela webbläsaren](radata/fart/webblasare.csv). Denna jämförelse gäller de två Blood-versionerna. Den nya mätningen med alla fyra webbläsarna återstår.
+
+Vi prövade också att begära WebView2 innan Direct2D började värmas. I [ett separat startprov](radata/fart/startordning.csv) blev första starten 548 (539–562) ms före och 552 (537–571) ms med bytet. Upprepad start tog 510 (501–537) respektive 519 (497–529) ms. Båda blev oavgjorda. Den gamla startordningen är kvar.
+
+### Pekaren över flikar och knappar
+
+Vid en förflyttning behöver fönstret bara rita om den gamla och den nya markeringen. Om till exempel en sidtitel samtidigt har ändrats ritas hela fältet om. Windows kan hoppa över text och symboler utanför det synliga området.
+
+| Tid per rörelse, ms | Före | Nu |
+|---|---:|---:|
+| Vågrätt, över verktygsfältet | 3,247 (3,170–3,356) | 2,037 (1,985–2,095) |
+| Vågrätt, över flikarna | 3,400 (3,277–3,528) | 2,112 (2,061–2,121) |
+| Sidofält, över verktygsfältet | 5,739 (5,666–5,884) | 1,742 (1,706–1,803) |
+| Sidofält, över flikarna | 6,017 (5,808–6,123) | 2,558 (2,514–2,632) |
+
+Varje läge fick 20 par med växlande ordning och ny profil per start. En av tio flikar var inläst, övriga väntade i fliklistan. Efter uppvärmning skickade ett hjälpprogram 180 musrörelser över verktygsfältet och därefter 180 över flikarna och deras stängknappar. Det läste `GetUpdateRect` och anropade `UpdateWindow` efter varje rörelse. Vi delade tiden per serie med 180. Skärmen var låst. Siffrorna gäller arbetet med meddelanden och omritning. Vi kunde inte se när bilden nådde skärmen.
+
+Av 14 400 rörelser per bygge hade 13 928 respektive 14 011 en väntande omritning under pekaren. Alla dessa omritningar var begränsade i nya bygget. 400 jämförelser av syntetiska bilder i minnet gav samma pixlar med hel och begränsad omritning vid fem skalor från 100 till 200 %. [Rådata för pekaren](radata/fart/pekare.csv).
+
+### Förslagen i adressfältet
+
+Vi jämförde fyra releasebyggen av samma provprogram i växlande ordning. Ett uppvärmningsvarv följdes av 20 räknade varv. Underlaget var 1 000 besök och 250 bokmärken med påhittade adresser och rubriker. Varje mätvärde är medeltiden för fem upprepningar av samma åtta inmatningar. Tiden gäller filtrering och rangordning i Blood. Windows, kontroll av filens ändringstid och visning av menyn ligger utanför provet.
+
+| Tid per inmatning, µs | Många träffar | Blandade sökningar | Blandade med tre privata domäner |
+|---|---:|---:|---:|
+| Före | 396,61 (392,35–404,74) | 278,86 (273,60–285,51) | 335,46 (329,86–340,03) |
+| Läs historiken på plats och kopiera bara visade träffar | 291,69 (284,96–295,82) | 168,62 (164,56–172,26) | 174,30 (169,63–178,08) |
+| Även snabbare gemener för ASCII | 241,56 (233,34–245,51) | 124,17 (120,62–125,89) | 129,50 (126,20–132,10) |
+| Även välj bara de sju bästa efter sammanslagning | 222,52 (217,23–227,04) | 122,70 (119,45–125,72) | 129,10 (126,32–132,91) |
+
+Vi provade växande början av ett värdnamn och en blandning av svenska tecken, delar av adresser, flera sökord och sökningar utan träff. Det sista steget gav en säker vinst bara med många träffar. Vi sparar inget extra sökregister mellan tangenttryckningarna. [Rådata för förslagen](radata/fart/forslag.csv).
+
+### Annonsblockeringen
+
+I 20 omkastade varv med sex listor och 120 000 adresser per genomgång mätte vi två ändringar var för sig. Vi räknade den tredje genomgången i varje varv, på samma sätt som i `Matare.cs`. Indexet var 7 907 771 byte i alla tre varianterna. Alla stoppade 47 263 anrop och gav samma svar som Rust.
+
+| Variant | µs per adress |
+|---|---:|
+| Före | 1,840 (1,814–1,872) |
+| Kontrollera först om värdnamnet slutar med sidans domän | 1,714 (1,688–1,748) |
+| Kontrollera i stället minsta längd för reguljära uttryck | 1,850 (1,818–1,895) |
+
+Vi behöll bara domänkontrollen. Om ändelsen kan passa görs fortfarande hela domänuppslaget, inklusive undantag i suffixlistan. Motorns privata minne låg kvar på 4 096 000 byte i median. [Rådata för filtermotorn](radata/fart/filter.csv).
+
+Ett separat prov mätte tiden från sidans adress till en färdig stilmall i en JSON-sträng. I 20 växelvisa par med 17 697 adresser per varv sjönk mediantiden från 46,73 µs (46,42–47,13) till 28,52 µs (28,31–28,70) per sida. Det här mäter förberedelsen i Blood. WebView2:s arbete med att tillämpa CSS på sidan ingår i sidprovet ovan.
+
+Alla regler och undantag väljs på nytt för varje sida. När den slutliga listan är identisk kan vanliga flikar återanvända den senast förberedda texten. Vi sparar högst 128 KiB text och 2 048 regelnummer i det gemensamma minnet. Inga adresser sparas där. Ett nytt filterindex tömmer minnet. Inkognitoflikar använder aldrig denna genväg. [Rådata för stilmallar](radata/fart/css.csv).
+
 ## Andra etappen med alla fem funktionerna
 
 **Filterindexet klarade båda målen.** På disk minskade det från 10,58 MB till 7,54 MB. I [en direkt jämförelse med gamla Blood](#ett-mindre-och-snabbare-filterindex) sjönk tiden per adress från 2,08 till 1,83 µs. Alla 120 000 svar stämde med Rust. Av adresserna blockerades 47 263.

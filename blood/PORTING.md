@@ -1,6 +1,6 @@
 # Norr i Blood – analys och plan
 
-**Status för andra etappen av portningen**
+**Status efter tredje etappen av portningen**
 
 Alla fem delarna har kod i webbläsaren. Prov med låtsasservrar och en lokal mottagare beskrivs nedan. Återdockning med synlig flikrad, Windows Hello och riktig Chromecast återstår att kontrollera. [`bench/RESULTAT.md`](bench/RESULTAT.md) skiljer den tidigare jämförelsen av fyra webbläsare från de nya delmätningarna. Rust-versionens 145 ordinarie tester går igenom. Ytterligare 11 körs bara på begäran och är inte körda.
 
@@ -85,6 +85,17 @@ När man öppnar Casta söker Windows efter enheter i det lokala nätverket unde
 Cast använder Schannel med stöd för mottagarens självsignerade certifikat, som i Rust. Det identifierar inte tv:n. Välj bara en känd enhet på ett nätverk som du litar på. Vanliga HTTPS-anrop inklusive YouTube använder WinHTTP med ordinarie certifikatkontroll.
 
 Prov 11 bygger en separat kopia med en egen enhetslista. I det bygget kan Cast och YouTube bara gå till låtsasmottagaren på `127.0.0.1` port 8009 och 8010. Den riktiga körbara filen har inget sådant läge.
+
+### Fart och minne i tredje etappen
+
+- När pekaren rör sig över fönstret räknar Blood ut vilka markeringar som kan ha ändrats. Windows ritar om dem. Vid andra väntande ändringar ritas hela fältet som tidigare. I C++-provet jämför vi även pixlar inom och utanför två omritade områden vid fem skalor.
+- Adressförslagen använder referenser till historiken, slår ihop dubbletter med `std.SecureMap` och väljer de sju bästa när alla poäng är kända. Domänlistan kontrolleras även under inmatning. Ctrl+L markerar adressen också efter Esc. Programprov 8 skriver samma början av adressen före, under och efter ett fel i listan Alltid inkognito.
+- Filtermotorn undviker onödiga uppslag i suffixlistan. När alla valda regler för en sida stämmer överens med föregående urval kan en vanlig flik återanvända den färdiga stilmallen. Inkognitoflikar går förbi det gemensamma minnet, som töms vid byte av filterindex.
+- [Jämförelser med föregående releasebygge](bench/RESULTAT.md#snabbare-arbete-i-blood-den-1-januari-2027) visar tiden för varje del, start, sidladdning och minne. Vi mätte med låst skärm och `-TillatLast`. Att se musmarkeringen på en fysisk skärm återstår.
+
+Samtliga 122 Blood-tester klarade ordinarie prov, `--guard` och release. De 46 automatiska programproven och de två tv-proven gick igenom i release och med AddressSanitizer. Vi prövade även det särskilda bygget för minnesbrist. Det skärpta adressprovet med End och Ctrl+L kördes separat i båda lägena. C++-skalet klarade 8 828 slumprundor fördelade på fyra frön, inklusive 400 pixeljämförelser. Proven för snabblista, Hello, HTTP och Cast gick igenom. Rust fick 145 godkända och 11 överhoppade tester. Alla nio skripttester och de äldre WebView2-proven gick igenom.
+
+Rust och Blood gav identiska svar på 120 000 adresser och 17 697 sidkontroller. Av adresserna blockerades 47 263. Vi fick också samma resultat på 204 000 adresser med 136 slumpade listor, 20 000 profilfrågor och 20 000 skriptfrågor. Inget riktigt Hello-godkännande eller någon fysisk tv ingick.
 
 ### Senaste provningen av andra etappen
 
