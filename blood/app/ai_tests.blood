@@ -1,0 +1,97 @@
+namespace app
+
+test "AI is opt in and stays in the same editor, privacy mode and script" {
+    assert !norr.user.Settings.new().browser_ai
+    assert shortcut('A', 3, 3, 0, false) == .Assistant
+    assert shortcut('A', 1, 3, 0, false) != .Assistant
+    for private in [true, false] {
+        assert ai_access(true, true, private, private, .None, false)
+        assert !ai_access(false, true, private, private, .None, false)
+        assert !ai_access(true, true, private, !private, .None, false)
+        assert !ai_access(true, false, private, private, .None, false)
+        assert !ai_access(true, true, private, private, .Some(1), false)
+        assert ai_access(true, true, private, private, .Some(1), true)
+    }
+}
+
+test "private AI panels never save, replace or clear an existing key" {
+    assert (try ai_edit_allowed("aiSave", true, false, false)) is .Err(_)
+    assert (try ai_edit_allowed("aiKey", true, true, false)) is .Err(_)
+    assert (try ai_edit_allowed("aiKey", true, false, true)) is .Err(_)
+    ai_edit_allowed("aiKey", true, false, false)?
+    ai_edit_allowed("aiKey", false, true, true)?
+    ai_edit_allowed("aiSave", false, false, false)?
+    assert !ai_valid_key("secret\r\nInjected: no")
+    assert !ai_valid_key("two words")
+}
+
+test "only aiSave may exceed one MiB and escaped key names do not expose credentials" {
+    assert panel_fields(r#"{"cmd":"aiSave","workspace":{}}"#)?.save
+    assert (try panel_fields(r#"{"cmd":"aiSave","cmd":"aiKey"}"#)) is .Err(_)
+    let msg: [u8] = r#"{"k\u0065y":"test-token","cmd":"aiKey"}"#
+    let parsed = panel_fields(msg)?
+    assert parsed.key && parsed.secret is .Some(_)
+    assert panel_fields(r#"{"cmd":"settingsSet","key":"browser_ai","value":true}"#)?.secret is .None
+    assert (try panel_fields(r#"{"cmd":"aiKey","key":"a","key":"b"}"#)) is .Err(_)
+    assert (try panel_fields(r#"{"cmd":"aiKey","password":"x","key":"b"}"#)) is .Err(_)
+    for i in 0..msg.len() {
+        for n in 0..64 {
+            let bytes = std.slice.to_vec(msg)
+            bytes[i] = ((i + n * 79) & 255).to_u8()
+            let _ = try panel_fields(bytes)
+        }
+    }
+}
+
+test "a rejected API key releases its own settings request and cannot clear an existing key" {
+    provide { Win } {
+        let body: [u8] = r#"{"k\u0065y":"two words","id":42,"cmd":"aiKey","remember":true}"#
+        let raw = std.slice.to_vec(body)
+        let .KeyError(id, text) = read_incoming(mut raw, true)? else {
+            assert false
+            return
+        }
+        assert id == 42 && !text.contains("two words")
+        assert std.bytes.find(raw, 0, raw.len(), b"two words") == raw.len()
+        let empty = std.slice.to_vec(b"{\"cmd\":\"aiKey\",\"id\":43,\"key\":\"\"}")
+        let .Command(next) = read_incoming(mut empty, true)? else {
+            assert false
+            return
+        }
+        assert next.envelope.is_empty() && number_in(message(next.text)?, "id")? == 43
+        let page = std.slice.to_vec(body)
+        assert (try read_incoming(mut page, false)) is .Err(_)
+    }
+}
+
+test "assistant keeps structural targets only and never trusts a page command" {
+    let bad = r#"{"result":{"value":{"steps":[{"kind":"fill","by":"id","selector":"q","value":"secret","cmd":"aiAsk"}],"active":true,"event":"aiReply"}}}"#
+    let .Some((clean, active)) = assistant_data("stop", bad) else {
+        assert false
+        return
+    }
+    assert !active && !clean.contains("secret") && !clean.contains("cmd") && !clean.contains("aiReply")
+    assert clean.contains(r#""selector":"q""#)
+    assert assistant_data("targets", r#"{"result":{"value":{"targets":[{"kind":"click","by":"css","selector":"input[value=secret]","label":""}]}}}"#) is .None
+    assert assistant_data("summary", r#"{"result":{"value":{"text":"a\u0000b"}}}"#) is .None
+    assert assistant_data("summary", r#"{"result":{"value":{"text":"a"}},"exceptionDetails":{}}"#) is .None
+    let bytes: [u8] = bad
+    for i in 0..bytes.len() {
+        for n in 0..16 {
+            let copy = std.slice.to_vec(bytes)
+            copy[i] = ((i + n * 113) & 255).to_u8()
+            if std.bytes.is_valid_utf8(copy) { let _ = assistant_data("poll", std.text.from_utf8_lossy(copy)) }
+        }
+    }
+}
+
+test "local model setup can only open official pages" {
+    assert setup_address("ollama") == .Some("https://ollama.com/download/windows")
+    assert setup_address("lmstudio") == .Some("https://lmstudio.ai/download")
+    assert setup_address("file:///C:/test") is .None
+    assert setup_address("custom") is .None
+    assert !install_allowed(false, "ollama", "local:7b")
+    assert install_allowed(true, "ollama", "local:7b")
+    assert !install_allowed(true, "ollama", "foo:cloud")
+    assert !install_allowed(true, "custom", "demo")
+}

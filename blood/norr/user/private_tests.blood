@@ -1,0 +1,94 @@
+/// Rust privacy.rs. A list open in two windows must not lose additions made from the other one.
+namespace norr.user
+
+test "private addresses keep the host and refuse ambiguous input" {
+    for (input, expected) in [
+        (" HTTPS://BÜCHER.test.:8443/a?x=@ ", "xn--bcher-kva.test"), ("example.test:80/private", "example.test"),
+        ("localhost:8080", "localhost"), ("http://127.0.0.1:8080/", "127.0.0.1"), ("[0:0:0:0:0:0:0:1]", "[::1]"),
+    ] { assert domain_of(input) == .Some(expected.clone()) }
+    for bad in [
+        "", "https://", "https:///site.test", "ftp://site.test", "javascript:alert(1)", "user:pass@site.test",
+        "https://@other.test", "site.test\\other.test", "a..test", "*.test", "-site.test", "bad host", "site.test:65536",
+    ] { assert domain_of(bad) is .None }
+    let rules = PrivateDomains { names: .Some(["127.0.0.1", "[::1]", "example.test", "xn--bcher-kva.test"]) }
+    for url in [
+        "https://example.test/", "http://www.EXAMPLE.test.:1234/", "view-source:https://x.y.example.test/",
+        "https://test@bücher.test/", "http://127.0.0.1:1234/", "http://[::1]:8080/",
+    ] { assert rules.covers(url) }
+    for url in [
+        "https://notexample.test", "https://example.test.other/", "https://example.test@other.test/",
+        "https://other.test/?url=https://example.test/", "http://127.0.0.2/", "http://[::2]/", "file:///example.test/", "about:blank",
+    ] { assert !rules.covers(url) }
+}
+
+test "private domains refresh on change, never reuse damaged rules and do not reopen unchanged data" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("norr-domains")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let path = std.path.join(dir, "private-domains.dpapi")
+        let reader = PrivateDomains { names: .None }
+        let writer = PrivateDomains { names: .None }
+        provide { Turned } {
+            reader = PrivateDomains.load(dir)
+            writer = PrivateDomains.load(dir)
+            assert !reader.refresh(dir)
+            writer.add(dir, "private.test")?
+            assert reader.refresh(dir) && reader.covers("https://sub.private.test")
+            assert !reader.refresh(dir)
+        }
+        provide { Locked } {
+            // Either copy would fail to read a sealed list under this account. Both have a stamp.
+            assert !reader.refresh(dir) && !writer.refresh(dir)
+            assert reader.names == .Some(["private.test"]) && writer.names == reader.names
+        }
+        provide { Turned } {
+            writer.add(dir, "another-long-domain.test")?
+            assert reader.refresh(dir) && reader.names == writer.names
+            writer.remove(dir, "private.test")?
+            assert reader.refresh(dir) && !reader.covers("https://private.test/")
+            // Same rules, different bytes. Updating the stamp alone is not a rules change.
+            std.sys.Fs.write(path, Seal.seal(r#"{"domains": ["another-long-domain.test"]}"#)?)?
+            assert !reader.refresh(dir)
+            std.sys.Fs.write(path, std.bytes.of_str("broken"))?
+            assert reader.refresh(dir) && reader.names is .None
+            assert !reader.refresh(dir) && reader.covers("https://unrelated.test/")
+            std.sys.Fs.write(path, Seal.seal(r#"{"domains":["repaired.test"]}"#)?)?
+            assert reader.refresh(dir) && reader.names == .Some(["repaired.test"])
+            std.sys.Fs.remove(path)?
+            assert reader.refresh(dir) && reader.names == .Some([])
+            assert !reader.refresh(dir)
+        }
+    }
+}
+
+test "private domains reload under the writer lock and refuse to replace a damaged list" {
+    provide { std.sys.Host, Turned } {
+        let temp = std.test.TempDir.with_prefix("norr-domains")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let path = std.path.join(dir, "private-domains.dpapi")
+        let one = PrivateDomains.load(dir)
+        let two = PrivateDomains.load(dir)
+        one.add(dir, "https://Private.test/path")?
+        assert (try one.add(dir, "private.test.")) is .Err(_)
+        let sealed = std.sys.Fs.read(path)?
+        assert std.bytes.find(sealed, 0, sealed.len(), b"private.test") == sealed.len()
+        two.add(dir, "another-long-domain.test")?
+        assert two.names == .Some(["another-long-domain.test", "private.test"])
+        std.sys.Fs.with_lock(std.path.join(dir, "private-domains.lock"), .ExclusiveNonBlocking) {
+            assert (try one.remove(dir, "private.test")) is .Err(_)
+        }?
+        one.remove(dir, "private.test")?
+        assert one.names == .Some(["another-long-domain.test"])
+        assert (try two.remove(dir, "private.test")) is .Err(_)
+        assert two.names == one.names
+        for broken in [std.bytes.of_str("broken"), Seal.seal(r#"{"domains":["not a host"]}"#)?, []] {
+            std.sys.Fs.write(path, broken)?
+            assert (try two.add(dir, "new.test")) is .Err(_)
+            assert two.names is .None && two.covers("https://unrelated.test/")
+            assert (try one.remove(dir, "another-long-domain.test")) is .Err(_)
+            assert std.sys.Fs.read(path)? == broken
+        }
+    }
+}

@@ -8,18 +8,18 @@ Package {
     name: "app"
     version: "0.8.1"
     entry: "main.blood"
-    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
     deps: [Dep { name: "norr", source: .Path { path: "../norr" }, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }]
     windows: Windows { icon: "win/norr.ico", product: "Norr-Blood", description: "Norr-Blood", copyright: "Copyright (c) 2026. All rights reserved for Norr's original code. See LICENSE and THIRD-PARTY.txt." }
     ffi: Ffi {
         symbols: ["nw_*"]
         windows: Link {
-            c_sources: ["win/window.cpp", "win/draw.cpp", "win/web.cpp", "win/system.cpp", "win/assets.cpp"]
+            c_sources: ["win/window.cpp", "win/draw.cpp", "win/web.cpp", "win/system.cpp", "win/assets.cpp", "win/tasks.cpp", "win/hello.cpp", "win/http.cpp", "win/cast.cpp"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/x64"]
             c_flags: ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-missing-designated-field-initializers", "-fno-exceptions", "-fno-rtti", "-DUNICODE", "-D_UNICODE"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:d2d1.dll", "-Wl,/DELAYLOAD:dwrite.dll", "-Wl,/DELAYLOAD:windowscodecs.dll", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:crypt32.dll", "-Wl,/DELAYLOAD:comctl32.dll", "-Wl,/DELAYLOAD:comdlg32.dll", "-Wl,/DELAYLOAD:shlwapi.dll", "-Wl,/DELAYLOAD:version.dll", "-Wl,/DELAYLOAD:dwmapi.dll", "-Wl,/DELAYLOAD:oleaut32.dll"]
-            libs: ["WebView2LoaderStatic", "delayimp", "user32", "gdi32", "ole32", "oleaut32", "advapi32", "shell32", "version", "d2d1", "dwrite", "windowscodecs", "dwmapi", "comctl32", "comdlg32", "shlwapi", "crypt32", "winhttp", "uuid"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:d2d1.dll", "-Wl,/DELAYLOAD:dwrite.dll", "-Wl,/DELAYLOAD:windowscodecs.dll", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:crypt32.dll", "-Wl,/DELAYLOAD:comctl32.dll", "-Wl,/DELAYLOAD:comdlg32.dll", "-Wl,/DELAYLOAD:shlwapi.dll", "-Wl,/DELAYLOAD:version.dll", "-Wl,/DELAYLOAD:dwmapi.dll", "-Wl,/DELAYLOAD:oleaut32.dll", "-Wl,/DELAYLOAD:bcrypt.dll", "-Wl,/DELAYLOAD:api-ms-win-core-winrt-l1-1-0.dll", "-Wl,/DELAYLOAD:api-ms-win-core-winrt-string-l1-1-0.dll", "-Wl,/DELAYLOAD:ws2_32.dll", "-Wl,/DELAYLOAD:secur32.dll", "-Wl,/DELAYLOAD:dnsapi.dll"]
+            libs: ["WebView2LoaderStatic", "delayimp", "user32", "gdi32", "ole32", "oleaut32", "advapi32", "shell32", "version", "d2d1", "dwrite", "windowscodecs", "dwmapi", "comctl32", "comdlg32", "shlwapi", "crypt32", "winhttp", "uuid", "runtimeobject", "bcrypt", "ws2_32", "secur32", "dnsapi"]
         }
     }
 }

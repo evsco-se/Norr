@@ -1,0 +1,108 @@
+namespace app
+
+test "a Hello answer belongs to one window, page, document and request" {
+    let owner = VaultOwner { frame: 2, to: 4, tab: 5, trip: 6 }
+    let ask = Verification { owner: owner.clone(), token: 7, at: 100, login: .Some("a") }
+    assert ask.valid(owner, 2, 7, 101, true)
+    assert !ask.valid(owner, 2, 7, 101, false)
+    assert !ask.valid(owner, 1, 7, 101, true)
+    assert !ask.valid(owner, 2, 8, 101, true)
+    assert !ask.valid(owner, 2, 7, 99, true)
+    assert !ask.valid(owner, 2, 7, 90_000_000_101, true)
+    for old in [
+        VaultOwner { frame: 1, to: 4, tab: 5, trip: 6 },
+        VaultOwner { frame: 2, to: 3, tab: 5, trip: 6 },
+        VaultOwner { frame: 2, to: 4, tab: 8, trip: 6 },
+        VaultOwner { frame: 2, to: 4, tab: 5, trip: 9 },
+    ] { assert !ask.valid(old, 2, 7, 101, true) }
+    let vault = VaultAccess { pending: .Some(ask) }
+    assert vault.consume(8) is .None
+    assert vault.consume(7) is .Some(_)
+    assert vault.consume(7) is .None
+    assert shortcut('P', 3, 3, 0, false) == .Vault
+    assert shortcut('P', 1, 3, 0, false) != .Vault
+    assert domain_access(200, 201)
+    assert !domain_access(200, 60_000_000_201)
+    assert !domain_access(200, 0)
+}
+
+test "a live WebView source must match exactly, including its whole path" {
+    let url = "https://norr.invalid/losenord"
+    assert matches_source(url, url, url.len())
+    assert !matches_source(url, "https://norr.invalid/historik", url.len())
+    assert !matches_source(url, url, url.len() + 1)
+    assert !matches_source(url, url, url.len() - 1)
+    assert !matches_source("", "", 0)
+    assert !matches_source("about:blank", "about:blank", 0)
+    assert matches_source("about:blank", "about:blank", 11)
+}
+
+test "pending verification and a queued panel action stay with the page that asked" {
+    let owner = VaultOwner { frame: 2, to: 4, tab: 5, trip: 6, url: "https://norr-login.test/sign-in" }
+    let ask = Verification { owner: owner.clone(), token: 9, at: 100, login: .Some("a"), revision: 3 }
+    assert ask.valid(owner, 2, 9, 101, true)
+    assert ask.fresh(3)
+    assert !ask.fresh(4)
+    let queued = Incoming { text: "{}", sender: .Some(owner.clone()) }
+    assert queued.matches(.Some(owner.clone()))
+    assert !queued.matches(.None)
+    let changed = owner.clone()
+    changed.trip += 1
+    assert !queued.matches(.Some(changed.clone()))
+    assert !ask.valid(changed, 2, 9, 101, true)
+    changed = owner.clone()
+    changed.url = "https://norr-login.test/another"
+    assert !queued.matches(.Some(changed.clone()))
+    assert !ask.valid(changed, 2, 9, 101, true)
+    let missing = Incoming { text: "{}" }
+    assert !missing.matches(.None)
+}
+
+test "only one top-level password may reach DPAPI" {
+    let text = r#"{"cmd":"vaultSave","pass\u0077ord" : "Å\u00e4\"\\\ud83e\udd8a", "username":"user"}"#
+    let .Some((lo, hi)) = password_span(text)? else { assert false
+        return }
+    let scratch = std.bytes.Bytes.with_capacity(text.len())
+    let src: [u8] = text
+    let p = std.json.Pull.with_surrogates(src[lo..hi], .Reject)
+    let pass = password_bytes(mut p, mut scratch)?
+    assert std.bytes.eq(pass, "Åä\"\\🦊")
+    let json = secret_json("[", pass, "]")
+    assert std.bytes.eq(json, r#"["Åä\"\\🦊"]"#)
+    scratch.zeroize()
+    assert scratch.is_empty()
+    assert password_span(r#"{"one":{"password":"x"},"two":"password"}"#)? is .None
+    for bad in [
+        r#"{"password":"x","password":"y"}"#, r#"{"password":"x","pass\u0077ord":"y"}"#,
+        r#"{"password":null}"#, r#"{"password":"\ud800"}"#, r#"{"password":"a"}{}"#,
+        r#"{"password":"bad\escape"}"#,
+    ] { assert (try password_span(bad)) is .Err(_) }
+}
+
+test "24 generated characters span all four classes" {
+    let buf: Vec<u8> = Vec.filled(24, 0)
+    assert !password_symbols(mut buf)
+    for k in 0..256 {
+        for i in 0..24 { buf[i] = ((k + i * 7) & 255).to_u8() }
+        assert password_symbols(mut buf)
+        for b in buf { assert b >= 33 && b <= 122 && b != 'I' && b != 'O' && b != 'l' }
+    }
+}
+
+test "damaged password messages are refused without reading past an escape" {
+    let msg: [u8] = r#"{"password":"\u0000\ud83e\udd8a","cmd":"vaultSave"}"#
+    for i in 0..msg.len() {
+        let _ = try password_span(msg[..i])
+        for b in 0..256 {
+            let bytes = std.slice.to_vec(msg)
+            bytes[i] = b.to_u8()
+            if (try password_span(bytes)) is .Ok(.Some((lo, hi))) {
+                assert lo < hi && hi <= bytes.len()
+                let work = std.bytes.Bytes.with_capacity(bytes.len())
+                let p = std.json.Pull.with_surrogates(bytes[lo..hi], .Reject)
+                let _ = try password_bytes(mut p, mut work)
+                work.zeroize()
+            }
+        }
+    }
+}

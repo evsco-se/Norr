@@ -37,7 +37,7 @@ priv struct ScriptFile {
     text: str
 }
 
-priv const CHANGED: str = "Sidan eller skriptet har ändrats. Kör skriptet igen."
+const CHANGED: str = "Sidan eller skriptet har ändrats. Kör skriptet igen."
 /// A script may take 30 seconds. After that the page has stopped answering.
 priv const PATIENCE: u64 = 35 * SECOND
 /// Which kind of answer it is, in the number of a tag.
@@ -53,13 +53,13 @@ priv fn templates() -> norr.script.Templates needs { Win } {
 }
 
 /// A secret that tells the answers from Norr's own code from what the page may send.
-priv fn new_token() -> str needs { std.sys.Random } fails { norr.user.Refused } {
+fn new_token() -> str needs { std.sys.Random } fails { norr.user.Refused } {
     let .Ok(bytes) = try std.sys.Random.bytes(24) else { fail norr.user.Refused { text: "Det gick inte att starta skriptet." } }
     std.enc.base64_str(bytes, .UrlNoPad)
 }
 
 /// The page that a script is to run on. It must be loaded and be the one in the address field.
-priv fn App.target(a: App) -> str fails { norr.user.Refused } {
+fn App.target(a: App) -> str fails { norr.user.Refused } {
     let t = a.tabs[a.active]
     if !t.loading && t.actual_url() is .Some(url) && url == t.url { return url }
     fail norr.user.Refused { text: NOT_READY }
@@ -172,7 +172,7 @@ fn App.script_says(mut a: App, i: u64, from: str, text: str) needs { Desk } {
 }
 
 /// Whether the code still belongs to the page that is shown.
-priv fn App.code_is_valid(a: App, run: u64) -> bool {
+fn App.code_is_valid(a: App, run: u64) -> bool {
     let .Some(c) = a.scripts.code else { return false }
     let t = a.tabs[a.active]
     let .Ok(url) = try a.target() else { return false }
@@ -247,6 +247,7 @@ fn App.job_done(mut a: App, i: u64, number: u32, well: bool, reply: str) needs {
 /// The code has ended. `clear` takes away what it has put on the page.
 fn App.end_code(mut a: App, clear: bool) needs { Desk } {
     let .Some(code) = a.scripts.code.clone() else { return }
+    if a.panel.editor.pending is .Some(q) && q.run == .Some(code.run) { a.cancel_ai() }
     let valid = a.code_is_valid(code.run)
     a.scripts.code = .None
     a.scripts.file = .None

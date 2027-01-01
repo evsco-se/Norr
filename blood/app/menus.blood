@@ -6,6 +6,7 @@ fn App.main_menu(mut a: App) needs { Desk } {
     let web = t.is_web()
     let w = a.words
     let rows: Vec<Row> = [row(0xe710, w.tr("Ny flik"), w.tr("Ctrl+T"), .Do(.Add))]
+    rows.push(row(0xe78b, w.tr("Nytt fönster"), w.tr("Ctrl+N"), .Do(.NewWindow)))
     if a.settings.vertical_tabs { rows.push(row(0xe700, w.tr("Sidofält"), "Alt+Shift+B", .Do(.ToggleSidebar))) }
     rows.push(row(0xe72e, w.tr("Ny inkognitoflik"), w.tr("Ctrl+Skift+N"), .Do(.AddPrivate)))
     rows.push(row_if(!a.closed.is_empty(), 0xe7a7, w.tr("Öppna stängd flik"), w.tr("Ctrl+Skift+T"), .Do(.Restore)))
@@ -14,13 +15,16 @@ fn App.main_menu(mut a: App) needs { Desk } {
     rows.push(row(0xe734, w.tr("Bokmärken"), w.tr("Ctrl+Skift+O"), .Do(.Bookmarks)))
     rows.push(row(0xe81c, w.tr("Historik"), w.tr("Ctrl+H"), .Do(.History)))
     rows.push(row(0xe896, w.tr("Hämtade filer"), w.tr("Ctrl+J"), .Do(.Downloads)))
+    rows.push(row(0xe8d7, w.tr("Lösenord"), w.tr("Ctrl+Skift+P"), .Do(.Vault)))
     rows.push(row(0xe943, w.tr("Webbskript"), w.tr("Ctrl+Skift+K"), .Do(.Scripts)))
+    if a.settings.browser_ai { rows.push(row(0xe8bd, w.tr("AI-assistent"), w.tr("Ctrl+Skift+A"), .Do(.Assistant))) }
     rows.push(.Line)
     rows.push(.Zoom(a.zoom_percent()))
     rows.push(.Line)
     rows.push(row_if(web, 0xe721, w.tr("Sök på sidan"), w.tr("Ctrl+F"), .Do(.Find)))
     rows.push(row_if(web, 0xe749, w.tr("Skriv ut"), w.tr("Ctrl+P"), .Do(.Print)))
     rows.push(row_if(web, 0xe8a7, w.tr(if t.is_floating() { "Stäng bild-i-bild" } else { "Bild-i-bild" }), "Alt+P", .Do(.PictureInPicture)))
+    rows.push(row(0xec15, w.tr("Casta"), "", .Do(.Cast)))
     rows.push(row_if(web && !t.source.is_shown(), 0xe8a5, w.tr("Visa sidans källkod"), w.tr("Ctrl+U"), .Do(.ViewSource)))
     rows.push(row(0xec7a, w.tr("Granska"), "F12", .Do(.DevTools)))
     rows.push(.Line)
@@ -48,6 +52,7 @@ fn App.tab_menu(mut a: App, i: u64, x: f32) needs { Desk } {
         Row.Line
         row(0xe72c, w.tr("Läs in igen"), "", .ForTab(.Reload, id))
         row(0xe8c8, w.tr("Duplicera"), "", .ForTab(.Duplicate, id))
+        row_if(a.tabs.len() > 1, 0xe8a7, w.tr("Flytta flik till eget fönster"), "", .ForTab(.Detach, id))
         row(if t.pinned { 0xe77a } else { 0xe718 }, w.tr(if t.pinned { "Lossa fliken" } else { "Fäst fliken" }), "", .ForTab(.Pin, id))
         row(if t.muted { 0xe767 } else { 0xe74f }, w.tr(if t.muted { "Sätt på ljudet" } else { "Stäng av ljudet" }), "", .ForTab(.Mute, id))
         Row.Line
@@ -63,6 +68,7 @@ fn App.tab_menu(mut a: App, i: u64, x: f32) needs { Desk } {
 fn App.tab_act(mut a: App, what: TabAct, i: u64) needs { Desk } {
     let id = a.tabs[i].id
     match what {
+        .Detach => a.detach_tab(id)
         .Reload => {
             if a.tabs[i].waiting {
                 a.tabs[i].waiting = false
@@ -184,9 +190,12 @@ fn App.suggest(mut a: App, complete: bool) needs { Desk } {
     let words = norr.text.trim(text)
     a.completed = .None
     if words.is_empty() || !a.settings.suggestions { return a.hide_menu() }
-    let visits: Vec<norr.user.Visit> = [v.clone() for v in a.history if !a.domains.covers(v.url)]
+    a.refresh_domains()
     let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
-    let hits = norr.user.suggest(words, visits, a.bookmarks.items, now)
+    let .Ok(hits) = try norr.user.suggest(words, a.history, a.bookmarks.items, now, { url => !a.domains.covers(url) }) else {
+        a.hide_menu()
+        return a.notice("Det gick inte att läsa adressförslagen.")
+    }
     let typed = words
     if complete && !hits.is_empty() {
         if norr.user.complete(text, norr.user.bare(hits[0].url)) is .Some(full) {

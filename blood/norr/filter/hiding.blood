@@ -330,18 +330,18 @@ priv fn add_name(data: [u8], name: [u8], mut out: Vec<u32>) {
 /// The record for a host or a name, or 0.
 priv fn find_record(data: [u8], header: u64, name: [u8]) -> u64 {
     let table = place(data, header)
-    let mask = word(data, header + 4)
+    let size = word(data, header + 4)
     let key = hash(name, 0, name.len())
-    let i = key & mask
+    let i = first_slot(key, size)
     loop {
-        let slot = table + i.to_u64() * 8
+        let slot = table + i * 8
         let at = place(data, slot + 4)
         if at == 0 { return 0 }
         if word(data, slot) == key && place(data, at) == name.len() {
             let from = at + 12 + (place(data, at + 4) + place(data, at + 8)) * 4
             if data[from..from + name.len()].eq(name) { return at }
         }
-        i = (i + 1) & mask
+        i = next_slot(i, size)
     }
 }
 
@@ -366,6 +366,30 @@ priv fn has(places: [u32], at: u32) -> bool {
         if p == at { return true }
     }
     false
+}
+
+/// One JSON literal for the current filter file. Many sites use the same general rules.
+/// Compare every offset after exceptions have been applied. No address or page text is kept.
+pub struct Sheet {
+    offsets: Vec<u32>
+    quoted: str
+}
+
+pub fn Sheet.new() -> Sheet { Sheet { offsets: [], quoted: "" } }
+
+/// The caller owns the filter mapping and discards the sheet when that mapping changes.
+/// An empty result means that the page needs no style sheet.
+pub fn Sheet.script(mut s: Sheet, data: [u8], style: PageStyle, remember: bool) -> str {
+    if style.selectors.is_empty() { return "" }
+    if remember && style.selectors == s.offsets { return s.quoted.clone() }
+    let css = style.css(data)
+    if css.is_empty() { return "" }
+    let quoted = std.json.encode<str>(css)
+    if remember && style.selectors.len() <= 2048 && quoted.len() <= 131072 {
+        s.offsets = style.selectors.clone()
+        s.quoted = quoted.clone()
+    }
+    quoted
 }
 
 /// The style sheet to put in the page before it is shown.

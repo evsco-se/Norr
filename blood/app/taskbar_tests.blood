@@ -1,0 +1,43 @@
+/// What can leave Norr for the Windows Jump List.
+namespace app
+
+test "only fixed task names reach the command line, even with translated titles" {
+    let words = Words {}
+    let titles = ["Nytt fönster", "Nytt inkognitofönster", "Bokmärken", "Historik", "Inställningar"]
+    let args = ["--new-window", "--incognito", "--bookmarks", "--history", "--settings"]
+    let tasks = jump_entries(words)
+    assert tasks.len() == 5
+    for i in 0..tasks.len() {
+        assert tasks[i].title == titles[i]
+        assert tasks[i].arg == args[i]
+        words.table.insert(titles[i].clone(), "Test $i")
+    }
+    let translated = jump_entries(words)
+    for i in 0..translated.len() {
+        assert translated[i].title == "Test $i"
+        assert translated[i].arg == args[i]
+    }
+    assert frame_launch([], false)
+    assert !frame_launch(["--bookmarks"], false)
+    assert !frame_launch(["https://example.test/"], false)
+    assert frame_launch(["--incognito"], true)
+}
+
+test "a portable copy cannot take over a managed shortcut" {
+    let current = r"C:\Program\Norr-Blood\norr-blood.exe"
+    let old = r"C:\Test\NORR-BLOOD.EXE"
+    assert link_choice(current, current, false) == .Keep
+    assert link_choice(current, current, true) == .Keep
+    assert link_choice(old, current, false) == .Leave
+    assert link_choice(old, current, true) == .Replace
+    assert link_choice(r"C:\Test\other-norr-blood.exe", current, true) == .Skip
+    assert link_choice(r"C:\Test\norr.exe", current, true) == .Skip
+    assert link_choice("", current, false) == .Skip
+}
+
+test "only a separate explicit argument registers the Start menu" {
+    assert register_only(["--register-start-menu"])
+    assert !register_only(["--register-start-menu", "https://example.test/"])
+    assert !register_only(["--register-start-menu=x"])
+    assert !register_only([])
+}

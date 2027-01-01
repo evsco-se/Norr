@@ -16,10 +16,15 @@ struct Event {
     d: i64
     text: u64
     more: u64
+    /// Originating window, zero for process-wide events.
+    frame: u32
 }
 
 /// The window, the drawing and the rest of Windows.
 extern service Win {
+    fn task_identify(id: [u8]) -> bool = "nw_task_identify"
+    fn task_window(id: [u8], name: [u8]) -> bool = "nw_task_window"
+    fn task_clear() = "nw_task_clear"
     fn wait(mut e: Event) -> bool = "nw_wait"
     fn answer(value: i64) = "nw_answer"
     fn text(which: u32, mut out: [u8]) -> u64 = "nw_text"
@@ -28,6 +33,21 @@ extern service Win {
 
     fn prepare(engine_folder: [u8], page: bool) = "nw_prepare"
     fn open(title: [u8], x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_open"
+    fn new_frame(id: u32, x: i32, y: i32, w: i32, h: i32, dark: bool) -> i32 = "nw_new_frame"
+    fn use_frame(id: u32) -> bool = "nw_use_frame"
+    fn destroy_frame() = "nw_destroy_frame"
+    fn point(id: u32, mut x: i32, mut y: i32) -> bool = "nw_point"
+    fn screen(id: u32, mut x: i32, mut y: i32) -> bool = "nw_screen"
+    fn under(x: i32, y: i32) -> u32 = "nw_under"
+    fn foreground() -> u32 = "nw_foreground"
+    fn monitor(x: i32, y: i32, mut left: i32, mut top: i32, mut width: i32, mut height: i32) -> bool = "nw_monitor"
+    fn origin(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> bool = "nw_origin"
+    fn position(x: i32, y: i32, raise: bool) = "nw_position"
+    fn bounds(x: i32, y: i32, w: i32, h: i32) = "nw_bounds"
+    fn restore(x: i32, y: i32, w: i32, h: i32, maximized: bool) = "nw_restore"
+    fn reveal() = "nw_reveal"
+    fn front() = "nw_front"
+    fn capture_end() = "nw_capture_end"
     fn show(maximized: bool) = "nw_show"
     fn on_screen(x: i32, y: i32, w: i32) -> bool = "nw_on_screen"
     fn size(mut w: i32, mut h: i32, mut dpi: u32, mut maximized: bool) = "nw_size"
@@ -35,6 +55,7 @@ extern service Win {
     fn caption(text: [u8]) = "nw_caption"
     fn page_area(x: i32, y: i32, w: i32, h: i32) = "nw_page"
     fn redraw() = "nw_redraw"
+    fn invalidate(left: i32, top: i32, right: i32, bottom: i32) = "nw_invalidate"
     fn act(what: u32) = "nw_window"
     fn full_screen(on: bool) = "nw_full_screen"
     fn theme(dark: bool, back: u32, ink: u32, behind_page: u32) = "nw_theme"
@@ -63,19 +84,35 @@ extern service Win {
     fn copy(text: [u8]) -> bool = "nw_copy"
     fn launch(file: [u8], args: [u8]) -> bool = "nw_launch"
     fn mark(profile: u64) = "nw_mark"
-    fn hand_over(profile: u64, text: [u8]) -> bool = "nw_hand_over"
+    fn claim(profile: u64) -> bool = "nw_claim"
+    fn hand_over_mode(profile: u64, text: [u8], mode: u32) -> bool = "nw_hand_over_mode"
 
     fn asset(name: [u8], mut out: [u8]) -> u64 = "nw_asset"
     fn program(mut out: [u8]) -> u64 = "nw_program"
     fn short_of_memory(watch: bool) -> bool = "nw_short_of_memory"
     fn helper(args: [u8]) -> bool = "nw_helper"
     fn seal(open: bool, text: [u8], mut out: [u8]) -> i64 = "nw_seal"
+    fn random(mut out: [u8]) -> bool = "nw_random"
+    fn wipe(mut out: [u8]) = "nw_wipe"
+    fn hello(request: u64, message: [u8]) -> bool = "nw_hello"
+    fn hello_cancel(frame: u32) = "nw_hello_cancel"
+    fn cast_discover(id: u32) -> bool = "nw_cast_discover"
+    fn cast_open(id: u32, ip: u32, port: u32) -> bool = "nw_cast_open"
+    fn cast_send(id: u32, frame: [u8]) -> bool = "nw_cast_send"
+    fn cast_more(id: u32) = "nw_cast_more"
+    fn cast_close(id: u32) = "nw_cast_close"
+
+    fn http(id: u32, host: [u8], port: u32, path: [u8], secure: bool, headers: [u8], body: [u8], timeout_ms: u32) -> bool = "nw_http"
+    fn http_active(id: u32) -> bool = "nw_http_active"
+    fn http_more(id: u32) = "nw_http_more"
+    fn http_cancel(id: u32) = "nw_http_cancel"
     fn fetch(host: [u8], path: [u8], mut out: [u8]) -> i64 = "nw_fetch"
     fn end() = "nw_end"
 }
 
 /// WebView2. Each page has a number that Blood gives it.
 extern service Web {
+    fn reparent(page: u32, frame: u32) -> bool = "nw_reparent"
     fn version(mut out: [u8]) -> u64 = "nw_engine_version"
     fn open(page: u32, kind: u32) -> i32 = "nw_view"
     fn close(page: u32) = "nw_close"
@@ -88,6 +125,7 @@ extern service Web {
     fn source(page: u32, mut out: [u8]) -> u64 = "nw_source"
     fn run(page: u32, frame: u32, tag: u32, script: [u8]) -> bool = "nw_run"
     fn post(page: u32, json: [u8]) -> bool = "nw_post"
+    fn call(page: u32, tag: u32, method: [u8], params: [u8]) -> bool = "nw_call"
     fn start_script(page: u32, slot: u32, tag: u32, script: [u8]) -> bool = "nw_start_script"
     fn release(page: u32) = "nw_release"
     fn own_page(html: [u8]) = "nw_own_page"

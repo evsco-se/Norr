@@ -1,0 +1,74 @@
+/// Geometry for dragging a tab, independent of the window system. Screen positions are signed
+/// pixels, since a monitor can be left of or above the primary display.
+namespace norr.user
+
+@derive(Copy, Eq)
+pub struct FrameRect {
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+}
+
+priv fn coordinate(value: i64) -> i32 { std.num.clamp(value, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32() }
+
+/// Keep the entire frame on the target monitor. Only clamp the position on release.
+pub fn window_at(x: i32, y: i32, work: FrameRect, w: i32, h: i32, offset_x: i32, offset_y: i32) -> FrameRect {
+    let width = std.num.max(work.w, 1)
+    let height = std.num.max(work.h, 1)
+    let w = std.num.clamp(w, 1, width)
+    let h = std.num.clamp(h, 1, height)
+    let left = work.x.to_i64()
+    let top = work.y.to_i64()
+    FrameRect {
+        x: coordinate(std.num.clamp(x.to_i64() - offset_x.to_i64(), left, left + (width - w).to_i64()))
+        y: coordinate(std.num.clamp(y.to_i64() - offset_y.to_i64(), top, top + (height - h).to_i64()))
+        w, h
+    }
+}
+
+/// Make room for docking back into the original window, if that still leaves a usable page.
+pub fn expose_strip(work: FrameRect, strip_top: i32, gap: i32, minimum: i32) -> FrameRect {
+    let edge = strip_top.to_i64() + gap.to_i64()
+    let room = work.y.to_i64() + work.h.to_i64() - edge
+    if strip_top < work.y || room < minimum.to_i64() { return work }
+    FrameRect { y: coordinate(edge), h: coordinate(room), ..work }
+}
+
+pub fn tab_slot(requested: u64, pinned: bool, pins: u64, count: u64) -> u64 {
+    let boundary = std.num.min(pins, count)
+    if pinned { std.num.min(requested, boundary) } else { std.num.clamp(requested, boundary, count) }
+}
+
+/// The mouse grip is in 96-dpi units, so it remains stable when crossing between displays.
+pub fn tab_grip(pressed: f32, left: f32, width: f32) -> f32 { 10.0 + std.f32.clamp(pressed - left, 0.0, std.f32.max(width, 0.0)) }
+
+/// Leave the pointer exposed so the window underneath it can still be found.
+pub fn follow_tab(x: i32, y: i32, scale: f32, grip: f32, docking: bool) -> (i32, i32) {
+    let gap: f32 = if docking { 45.0 } else { 10.0 }
+    (coordinate(x.to_i64() - std.f32.round(grip * scale).to_i64()), coordinate(y.to_i64() + std.f32.round(gap * scale).to_i64()))
+}
+
+@derive(Copy)
+pub struct TabStrip {
+    scale: f32
+    /// Client size in pixels.
+    w: i32
+    h: i32
+    /// Width of the vertical strip in 96-dpi units, or zero for horizontal tabs.
+    side: f32
+}
+
+/// Leave a 16-unit margin for a slightly diagonal reorder. The bookmark bar and folders always
+/// take priority, even though the pointer has crossed that margin.
+pub fn TabStrip.detach(s: TabStrip, x: i32, y: i32, over_target: bool) -> bool {
+    if over_target { return false }
+    if s.side > 0.0 {
+        let margin = std.f32.round(16.0 * s.scale).to_i64()
+        return x.to_i64() < -margin || x.to_i64() > std.f32.round((s.side + 16.0) * s.scale).to_i64() ||
+            y.to_i64() < -margin || y.to_i64() > s.h.to_i64() + margin
+    }
+    let margin = 16.0 * s.scale
+    x.to_f32() <= -margin || x.to_f32() >= s.w.to_f32() + margin ||
+        y.to_f32() <= -margin || y.to_f32() >= 42.0 * s.scale + margin
+}

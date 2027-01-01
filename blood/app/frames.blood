@@ -1,0 +1,137 @@
+/// One message loop, profile, filter and WebView2 environment. Only the window that
+/// owns the current event has its controls and tabs in App. The rest wait here.
+namespace app
+
+struct Parked {
+    frame: u32
+    private_exceptions: Vec<str> = []
+    panel: Panel = Panel {}
+    vault: VaultAccess = VaultAccess {}
+    cast: Casting = Casting {}
+    install: Option<Install> = .None
+    scripts: Scripts = Scripts {}
+    tabs: Vec<Tab> = []
+    active: u64 = 0
+    tasks: Vec<Task> = []
+    window: Window = Window {}
+    layout: Layout
+    bar: Vec<BarPlace> = []
+    menu: Menu = Menu {}
+    drag: Drag = .None
+    mark: Option<(bool, f32)> = .None
+    completed: Option<(str, str)> = .None
+    erased: bool = false
+    filling: bool = false
+    video_search: VideoSearch = VideoSearch {}
+    ticks: u64 = 0
+    asks_folder: u32 = 0
+    asks_clear: u32 = 0
+    asks_rights: u32 = 0
+}
+
+/// Change the window that receives the next operation, without copying any tabs.
+fn App.switch_to(mut a: App, id: u32) -> bool needs { Win } {
+    if id == a.frame { return true }
+    let .Some(i) = a.others.find_index({ f => f.frame == id }) else { return false }
+    if !Win.use_frame(id) { return false }
+    std.mem.swap(mut a.frame, mut a.others[i].frame)
+    std.mem.swap(mut a.private_exceptions, mut a.others[i].private_exceptions)
+    std.mem.swap(mut a.cast, mut a.others[i].cast)
+    std.mem.swap(mut a.install, mut a.others[i].install)
+    std.mem.swap(mut a.vault, mut a.others[i].vault)
+    std.mem.swap(mut a.panel, mut a.others[i].panel)
+    std.mem.swap(mut a.scripts, mut a.others[i].scripts)
+    std.mem.swap(mut a.tabs, mut a.others[i].tabs)
+    std.mem.swap(mut a.active, mut a.others[i].active)
+    std.mem.swap(mut a.tasks, mut a.others[i].tasks)
+    std.mem.swap(mut a.window, mut a.others[i].window)
+    std.mem.swap(mut a.layout, mut a.others[i].layout)
+    std.mem.swap(mut a.bar, mut a.others[i].bar)
+    std.mem.swap(mut a.menu, mut a.others[i].menu)
+    std.mem.swap(mut a.drag, mut a.others[i].drag)
+    std.mem.swap(mut a.mark, mut a.others[i].mark)
+    std.mem.swap(mut a.completed, mut a.others[i].completed)
+    std.mem.swap(mut a.erased, mut a.others[i].erased)
+    std.mem.swap(mut a.filling, mut a.others[i].filling)
+    std.mem.swap(mut a.video_search, mut a.others[i].video_search)
+    std.mem.swap(mut a.ticks, mut a.others[i].ticks)
+    std.mem.swap(mut a.asks_folder, mut a.others[i].asks_folder)
+    std.mem.swap(mut a.asks_clear, mut a.others[i].asks_clear)
+    std.mem.swap(mut a.asks_rights, mut a.others[i].asks_rights)
+    true
+}
+
+/// Creation order, independent of which window last received a message.
+fn App.frames(a: App) -> Vec<u32> {
+    let ids = [f.frame for f in a.others]
+    ids.push(a.frame)
+    ids.sort()
+    ids
+}
+
+/// Win.wait identifies a page's current parent even for a queued callback.
+/// Process-wide events do not change which window is active.
+fn App.route(mut a: App, e: Event) -> bool needs { Win } {
+    if e.frame == 0 { return Win.use_frame(a.frame) }
+    a.switch_to(e.frame)
+}
+
+/// Start a hidden window. The caller supplies the first tab before showing it.
+fn App.empty_frame(mut a: App, x: i32, y: i32, w: i32, h: i32) -> bool needs { Desk } {
+    if a.closing || a.last_frame == std.u32.MAX { return false }
+    a.last_frame += 1
+    let id = a.last_frame
+    if Win.new_frame(id, x, y, w, h, !a.theme.light) < 0 { return false }
+    a.others.push(Parked { frame: id, layout: Layout.new(Room { w: 1280.0, h: 840.0 }) })
+    if !a.switch_to(id) { return false }
+    a.measure_window()
+    a.apply_theme()
+    a.configure_taskbar()
+    Win.timer(TICK_TIMER, 5000)
+    true
+}
+
+/// After closing a window, or after dropping its last tab elsewhere.
+fn App.discard_empty(mut a: App) needs { Desk } {
+    if !a.tabs.is_empty() || a.others.is_empty() { return }
+    a.lock_vault()
+    a.disable_ai()
+    a.cast_close()
+    a.cancel_pickers()
+    for task in a.tasks {
+        if task is .Adopt { window, .. } { let _ = Web.adopt(window, 0) }
+    }
+    let id = a.frame
+    let next = a.others[0].frame
+    Win.timer(TICK_TIMER, 0)
+    Win.timer(PAINT_TIMER, 0)
+    Win.task_clear()
+    Win.destroy_frame()
+    if a.switch_to(next) && a.others.find_index({ f => f.frame == id }) is .Some(i) {
+        let _ = a.others.try_remove(i)
+    }
+}
+
+fn App.new_window(mut a: App, start: Option<str>, private: bool) needs { Desk } {
+    let (x, y, w, h) = (0i32, 0i32, 0i32, 0i32)
+    let (left, top, width, height) = (0i32, 0i32, 0i32, 0i32)
+    let failed = "Det gick inte att öppna ett nytt fönster."
+    if !Win.origin(mut x, mut y, mut w, mut h) || !Win.monitor(x + w / 2, y + h / 2, mut left, mut top, mut width, mut height) { return a.notice(failed) }
+    let scale = a.window.scale
+    let pad = pixels(52.0, scale)
+    if a.window.minimized {
+        x = left
+        y = top
+    }
+    let work = norr.user.FrameRect { x: left, y: top, w: width, h: height }
+    let pos = norr.user.window_at(x + pad, y + pad, work,
+        std.num.clamp(width - pad, pixels(620.0, scale), pixels(1280.0, scale)),
+        std.num.clamp(height - pad, pixels(440.0, scale), pixels(840.0, scale)), 0, 0)
+    if !a.empty_frame(pos.x, pos.y, pos.w, pos.h) { return a.notice(failed) }
+    Win.mark(a.profile_id)
+    a.open(start ?? (if private { HOME } else { a.home() }), true, private)
+    a.resize()
+    Win.show(false)
+    Win.front()
+    if a.tabs[a.active].is_home() { a.focus_address() }
+}

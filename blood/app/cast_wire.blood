@@ -1,0 +1,401 @@
+/// Cast V2 after the TLS handshake. The owner drains actions after every step. Partial reads,
+/// replies from unrelated apps and heartbeats never extend an operation's absolute deadline.
+namespace app
+
+priv const CAST_RECEIVER: str = "urn:x-cast:com.google.cast.receiver"
+priv const CAST_CONNECTION: str = "urn:x-cast:com.google.cast.tp.connection"
+priv const CAST_HEARTBEAT: str = "urn:x-cast:com.google.cast.tp.heartbeat"
+priv const CAST_MEDIA: str = "urn:x-cast:com.google.cast.media"
+priv const CAST_MDX: str = "urn:x-cast:com.google.youtube.mdx"
+priv const CAST_TIMEOUT: str = "Chromecast svarade inte i tid. Kontrollera anslutningen och försök igen."
+priv const CAST_REJECTED: str = "Chromecast avvisade kommandot."
+priv const CAST_LOAD_ERROR: str = "Chromecast kunde inte spela videon. Den kan kräva inloggning eller ha ett format som saknar stöd."
+priv const CAST_NO_YOUTUBE: str = "YouTube svarade inte på din Chromecast. Öppna YouTube på tv:n och försök igen."
+
+@derive(Eq)
+enum CastAction {
+    Send(Vec<u8>)
+    Pair(str)
+    Playing
+    Paused
+    Buffering
+    Ended
+}
+
+@derive(Copy, Eq)
+priv enum CastStage {
+    Opening
+    Launch
+    Screen
+    Snapshot
+    Pairing
+    Wait
+    Ready
+    Poll
+    Pause
+    Resume
+    Stop
+    Ended
+}
+
+priv struct CastPrior {
+    id: u64
+    title: Option<str>
+}
+
+struct CastSession {
+    media: CastMedia
+    stage: CastStage = .Opening
+    transport: str = "receiver-0"
+    app_session: str = ""
+    media_session: Option<u64> = .None
+    request: u32
+    load: Option<u64> = .None
+    last_ping: u64
+    deadline: u64
+    next: u64 = 0
+    screen: str = ""
+    before: Option<Vec<CastPrior>> = .None
+    queued: Option<CastStage> = .None
+    frame: std.bytes.Bytes
+    needed: u64 = 4
+    before_pairing: bool = false
+    actions: Vec<CastAction> = []
+}
+
+fn CastSession.take_actions(mut s: CastSession) -> Vec<CastAction> {
+    std.mem.take(mut s.actions)
+}
+
+priv fn CastSession.send(mut s: CastSession, to: str, channel: str, body: str) fails { norr.user.Refused } {
+    let packet = cast_encode("sender-0", to, channel, body)?
+    s.actions.push(.Send(packet))
+}
+
+/// Only this file constructs extra JSON fields. Quote each variable value at its origin.
+priv fn CastSession.ask(mut s: CastSession, channel: str, kind: str, extra: str) fails { norr.user.Refused } {
+    s.request = if s.request == std.u32.MAX { 1 } else { s.request + 1 }
+    let id = s.request
+    let command = std.json.encode(kind)
+    let session = ""
+    if channel == CAST_MEDIA {
+        let quoted = std.json.encode(s.app_session)
+        session = ",\"sessionId\":$quoted"
+    }
+    let to = s.transport.clone()
+    s.send(to, channel, "{\"type\":$command,\"requestId\":$id$session$extra}")?
+}
+
+fn CastSession.start(media: CastMedia, now: u64, seed: u32) -> CastSession fails { norr.user.Refused } {
+    if media.url.len() > CAST_MAX_FRAME || media.mime.len() > CAST_MAX_FRAME { fail norr.user.Refused { text: CAST_LONG } }
+    if !std.f64.is_finite(media.position) || media.position < 0.0 { fail norr.user.Refused { text: CAST_LOAD_ERROR } }
+    let s = CastSession {
+        media: media.clone(), request: seed, last_ping: now,
+        frame: std.bytes.Bytes.new(), deadline: now.saturating_add(6_000_000_000)
+    }
+    s.send("receiver-0", CAST_CONNECTION, r#"{"type":"CONNECT"}"#)?
+    s.ask(CAST_RECEIVER, "GET_STATUS", "")?
+    s
+}
+
+priv fn cast_text(node: std.json.DocNode, key: str) -> Option<str> { node.get(key)?.as_str() }
+priv fn cast_id(node: std.json.DocNode, key: str) -> Option<u64> { node.get(key)?.as_u64() }
+
+priv fn cast_application(node: std.json.DocNode, wanted: str) -> Option<(str, str)> {
+    let apps = node.get("status")?.get("applications")?
+    let it = apps.elems()
+    while it.next(apps) is .Some(item) {
+        if (cast_text(item, "appId") ?? "") != wanted && (cast_text(item, "universalAppId") ?? "") != wanted { continue }
+        let to = cast_text(item, "transportId")?
+        let session = cast_text(item, "sessionId")?
+        if to.is_empty() || session.is_empty() { return .None }
+        return .Some((to, session))
+    }
+    .None
+}
+
+priv fn CastSession.open(mut s: CastSession, node: std.json.DocNode, now: u64) fails { norr.user.Refused } {
+    let wanted = if s.media.youtube is .Some(_) { "233637DE" } else { "CC1AD845" }
+    let .Some((to, session)) = cast_application(node, wanted) else {
+        if s.stage == .Opening {
+            s.stage = .Launch
+            s.deadline = now.saturating_add(20_000_000_000)
+            s.ask(CAST_RECEIVER, "LAUNCH", ",\"appId\":\"$wanted\"")?
+        }
+        return
+    }
+    s.send(to, CAST_CONNECTION, r#"{"type":"CONNECT"}"#)?
+    s.transport = to
+    s.app_session = session
+    s.next = now.saturating_add(2_000_000_000)
+    if s.media.youtube is .Some(_) {
+        s.stage = .Screen
+        s.deadline = now.saturating_add(15_000_000_000)
+        s.ask(CAST_MDX, "getMdxSessionStatus", "")?
+    } else {
+        let url = std.json.encode(s.media.url)
+        let mime = std.json.encode(s.media.mime)
+        let position = std.json.encode(s.media.position)
+        let media = "{\"contentId\":$url,\"contentType\":$mime,\"streamType\":\"BUFFERED\"}"
+        s.stage = .Wait
+        s.deadline = now.saturating_add(22_000_000_000)
+        s.ask(CAST_MEDIA, "LOAD", ",\"autoplay\":true,\"currentTime\":$position,\"media\":$media")?
+        s.load = .Some(s.request.to_u64())
+    }
+}
+
+priv fn cast_title(status: std.json.DocNode) -> Option<str> {
+    cast_text(status.get("media")?.get("metadata")?, "title")
+}
+
+/// Distinguish an empty player from a missing reply. Only the former permits anonymous
+/// playback confirmation with any new media session number.
+priv fn cast_snapshot(node: std.json.DocNode) -> Option<Vec<CastPrior>> {
+    let statuses = node.get("status")?
+    if !statuses.is_array() { return .None }
+    let prior: Vec<CastPrior> = []
+    let it = statuses.elems()
+    while it.next(statuses) is .Some(item) {
+        if cast_id(item, "mediaSessionId") is .Some(id) {
+            prior.push(CastPrior { id, title: cast_title(item) })
+        }
+    }
+    .Some(prior)
+}
+
+priv fn CastSession.begin_pair(mut s: CastSession, now: u64) {
+    s.stage = .Pairing
+    s.deadline = now.saturating_add(22_000_000_000)
+    s.actions.push(.Pair(std.mem.take(mut s.screen)))
+}
+
+fn CastSession.paired(mut s: CastSession, now: u64) fails { norr.user.Refused } {
+    if s.stage != .Pairing { fail norr.user.Refused { text: CAST_REJECTED } }
+    if now >= s.deadline { fail norr.user.Refused { text: CAST_TIMEOUT } }
+    s.stage = .Wait
+    s.deadline = now.saturating_add(35_000_000_000)
+    s.next = now.saturating_add(2_000_000_000)
+    s.ask(CAST_MEDIA, "GET_STATUS", "")?
+}
+
+priv fn CastSession.matches(s: CastSession, status: std.json.DocNode, id: u64, answer: Option<u64>) -> bool {
+    if status.get("media") is .Some(media) && cast_text(media, "contentId") is .Some(content) && !content.is_empty() {
+        let .Some(video) = s.media.youtube else { return s.media.url == content }
+        return video == content || youtube_id(content) == s.media.youtube
+    }
+    if s.media_session == .Some(id) || (s.load is .Some(_) && s.load == answer) { return true }
+    if answer != .Some(s.request.to_u64()) { return false }
+    let .Some(old) = s.before else { return false }
+    let title = cast_title(status)
+    for entry in old {
+        if entry.id == id && (entry.title is .None || title is .None || entry.title == title) { return false }
+    }
+    true
+}
+
+priv fn cast_player(status: std.json.DocNode) -> CastAction fails { norr.user.Refused } {
+    match cast_text(status, "playerState") ?? "" {
+        "PLAYING" => .Playing
+        "PAUSED" => .Paused
+        "LOADING" | "BUFFERING" => .Buffering
+        "IDLE" if cast_text(status, "idleReason") == .Some("ERROR") => fail norr.user.Refused { text: CAST_LOAD_ERROR }
+        "IDLE" => .Ended
+        _ => fail norr.user.Refused { text: "Chromecast skickade en okänd uppspelningsstatus." }
+    }
+}
+
+/// Do not pause local video on a successful LOAD, pairing or buffering. Wait for PLAYING
+/// for the selected content, even on receivers that initially omit the content ID.
+priv fn CastSession.wait_for_playback(mut s: CastSession, node: std.json.DocNode, now: u64) fails { norr.user.Refused } {
+    let .Some(statuses) = node.get("status") else { return }
+    let answer = cast_id(node, "requestId")
+    let it = statuses.elems()
+    while it.next(statuses) is .Some(item) {
+        let .Some(id) = cast_id(item, "mediaSessionId") else { continue }
+        if !s.matches(item, id, answer) { continue }
+        s.media_session = .Some(id)
+        let state = cast_player(item)?
+        if state is .Playing {
+            s.before = .None
+            s.stage = .Ready
+            s.next = now.saturating_add(4_000_000_000)
+            s.actions.push(.Playing)
+            return
+        }
+        if state is .Ended && cast_text(item, "idleReason") is .Some(_) { fail norr.user.Refused { text: CAST_LOAD_ERROR } }
+    }
+}
+
+priv fn CastSession.command(mut s: CastSession, stage: CastStage, now: u64) fails { norr.user.Refused } {
+    let .Some(id) = s.media_session else { fail norr.user.Refused { text: CAST_REJECTED } }
+    let kind = match stage {
+        .Pause => "PAUSE"
+        .Resume => "PLAY"
+        .Stop => "STOP"
+        .Poll => "GET_STATUS"
+        _ => fail norr.user.Refused { text: CAST_REJECTED }
+    }
+    let extra = if stage == .Poll { "" } else { ",\"mediaSessionId\":$id" }
+    s.stage = stage
+    s.deadline = now.saturating_add(7_000_000_000)
+    s.ask(CAST_MEDIA, kind, extra)?
+}
+
+fn CastSession.control(mut s: CastSession, op: str, now: u64) fails { norr.user.Refused } {
+    let stage: CastStage = match op {
+        "pause" => .Pause
+        "play" => .Resume
+        "stop" => .Stop
+        _ => fail norr.user.Refused { text: CAST_REJECTED }
+    }
+    if s.stage == .Poll && s.queued is .None {
+        if now >= s.deadline { fail norr.user.Refused { text: CAST_TIMEOUT } }
+        s.queued = .Some(stage)
+        return
+    }
+    if s.stage != .Ready { fail norr.user.Refused { text: CAST_REJECTED } }
+    s.command(stage, now)?
+}
+
+priv fn CastSession.confirm(mut s: CastSession, node: std.json.DocNode, now: u64) fails { norr.user.Refused } {
+    let state = CastAction.Ended
+    if node.get("status") is .Some(statuses) {
+        let it = statuses.elems()
+        while it.next(statuses) is .Some(item) {
+            if cast_id(item, "mediaSessionId") == s.media_session {
+                state = cast_player(item)?
+                break
+            }
+        }
+    }
+    if state is .Ended {
+        s.stage = .Ended
+        s.actions.push(.Ended)
+        return
+    }
+    if s.stage == .Stop { fail norr.user.Refused { text: "Chromecast bekräftade inte att uppspelningen stoppades." } }
+    // A user command may have arrived while polling. Keep the UI waiting for its own reply.
+    if std.mem.take(mut s.queued) is .Some(queued) {
+        s.command(queued, now)?
+        return
+    }
+    s.stage = .Ready
+    s.next = now.saturating_add(4_000_000_000)
+    s.actions.push(state)
+}
+
+priv fn CastSession.dispatch(mut s: CastSession, msg: CastEnvelope, now: u64) fails { norr.user.Refused } {
+    if msg.binary || (msg.destination != "sender-0" && msg.destination != "*") { return }
+    let .Ok(doc) = try std.json.Doc.parse_with(msg.text, .{ surrogates: .Reject }) else { return }
+    let node = doc.root()
+    let .Some(kind) = cast_text(node, "type") else { return }
+    if msg.channel == CAST_HEARTBEAT && kind == "PING" {
+        s.send(msg.source, CAST_HEARTBEAT, r#"{"type":"PONG"}"#)?
+        return
+    }
+    if msg.channel == CAST_CONNECTION && kind == "CLOSE" && (msg.source == s.transport || msg.source == "receiver-0") {
+        fail norr.user.Refused { text: CAST_LOST }
+    }
+    let expected = match s.stage {
+        .Ready | .Ended => return
+        .Opening | .Launch => CAST_RECEIVER
+        .Screen | .Pairing => CAST_MDX
+        _ => CAST_MEDIA
+    }
+    if msg.source != s.transport || msg.channel != expected || (s.before_pairing && expected == CAST_MEDIA) { return }
+    let answer = cast_id(node, "requestId")
+    let current = answer == .Some(s.request.to_u64())
+    if kind == "INVALID_PLAYER_STATE" && expected == CAST_MEDIA && s.media_session is .None {
+        if s.stage == .Snapshot && current {
+            s.before = .Some([])
+            s.begin_pair(now)
+        } else if s.load is .Some(_) && s.load == answer {
+            fail norr.user.Refused { text: CAST_REJECTED }
+        }
+        return
+    }
+    match kind {
+        "LAUNCH_ERROR" => fail norr.user.Refused { text: "Chromecast kunde inte starta mottagarappen." }
+        "LOAD_FAILED" | "ERROR" | "LOAD_CANCELLED" => fail norr.user.Refused { text: CAST_LOAD_ERROR }
+        "INVALID_PLAYER_STATE" | "INVALID_REQUEST" => fail norr.user.Refused { text: CAST_REJECTED }
+        _ => {}
+    }
+    match s.stage {
+        .Opening | .Launch if kind == "RECEIVER_STATUS" => s.open(node, now)?
+        .Screen if kind == "mdxSessionStatus" => {
+            let .Some(data) = node.get("data") else { return }
+            let .Some(screen) = cast_text(data, "screenId") else { return }
+            if screen.is_empty() || screen.len() > 512 { return }
+            s.screen = screen
+            s.stage = .Snapshot
+            s.deadline = now.saturating_add(3_000_000_000)
+            s.ask(CAST_MEDIA, "GET_STATUS", "")?
+        }
+        .Snapshot if kind == "MEDIA_STATUS" && current => {
+            s.before = cast_snapshot(node)
+            s.begin_pair(now)
+        }
+        .Wait if kind == "MEDIA_STATUS" => s.wait_for_playback(node, now)?
+        .Poll | .Pause | .Resume | .Stop if kind == "MEDIA_STATUS" && current => s.confirm(node, now)?
+        _ => {}
+    }
+}
+
+priv fn CastSession.check_deadline(mut s: CastSession, now: u64) fails { norr.user.Refused } {
+    if now < s.deadline || s.stage == .Ready || s.stage == .Ended { return }
+    if s.stage == .Snapshot && s.frame.len() == 0 {
+        s.begin_pair(now)
+        return
+    }
+    if s.stage == .Screen { fail norr.user.Refused { text: CAST_NO_YOUTUBE } }
+    fail norr.user.Refused { text: CAST_TIMEOUT }
+}
+
+fn CastSession.tick(mut s: CastSession, now: u64) fails { norr.user.Refused } {
+    if s.stage == .Ended { return }
+    s.check_deadline(now)?
+    if now >= s.last_ping.saturating_add(4_000_000_000) {
+        s.send("receiver-0", CAST_HEARTBEAT, r#"{"type":"PING"}"#)?
+        s.last_ping = now
+    }
+    if now < s.next { return }
+    if s.stage == .Ready {
+        s.command(.Poll, now)?
+    } else if s.frame.len() == 0 && (s.stage == .Screen || s.stage == .Wait) {
+        s.next = now.saturating_add(2_000_000_000)
+        if s.stage == .Screen { s.ask(CAST_MDX, "getMdxSessionStatus", "")? }
+        else { s.ask(CAST_MEDIA, "GET_STATUS", "")? }
+    }
+}
+
+/// Schannel may deliver a partial header, a partial payload or several complete frames.
+fn CastSession.receive(mut s: CastSession, bytes: [u8], now: u64) fails { norr.user.Refused } {
+    if bytes.len() > 16_384 { fail norr.user.Refused { text: CAST_LOST } }
+    s.check_deadline(now)?
+    let at: u64 = 0
+    while at < bytes.len() && s.stage != .Ended {
+        if s.frame.len() == 0 { s.before_pairing = s.stage == .Pairing }
+        let count = std.num.min(s.needed - s.frame.len(), bytes.len() - at)
+        s.frame.push_bytes(bytes[at..at + count])
+        at += count
+        if s.frame.len() != s.needed { continue }
+        if s.needed == 4 {
+            let length = std.bytes.load_u32_be(s.frame, 0).to_u64()
+            if length == 0 || length > CAST_MAX_FRAME {
+                s.frame.clear()
+                fail norr.user.Refused { text: CAST_LOST }
+            }
+            s.needed = 4 + length
+            continue
+        }
+        let decoded = cast_decode(s.frame.view_range(4, s.needed))
+        s.frame.clear()
+        s.needed = 4
+        let .Some(msg) = decoded else { fail norr.user.Refused { text: CAST_LOST } }
+        let screen = s.stage == .Screen
+        if (try s.dispatch(msg, now)) is .Err(err) {
+            if screen { fail norr.user.Refused { text: CAST_NO_YOUTUBE } }
+            fail err
+        }
+    }
+}

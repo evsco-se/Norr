@@ -23,6 +23,81 @@ priv fn stops(data: [u8], url: str, page: str, kind: str) -> bool {
 
 const SHOP: str = "https://shop.example.com/start"
 
+test "a filter saved by format 1 still works, including a collision across the end" {
+    // Both keys end in 7. The second rule goes in slot zero in the old table.
+    let old = std.bytes.Bytes.zeroed(HEADER)
+    old.put_u32_le(AT_MAGIC, MAGIC)
+    old.put_u32_le(AT_FORMAT, 1)
+    let empty = old.len()
+    old.resize(empty + 64, 0)
+    for header in [AT_SUFFIXES, AT_DOMAINS, AT_ALLOW, AT_PLAIN_PAGES, AT_HIDE_HOSTS, AT_HIDE_NAMES] {
+        old.put_u32_le(header, empty.to_u32())
+        old.put_u32_le(header + 4, 7)
+    }
+    let table = old.len()
+    old.put_u32_le(AT_SUFFIX_END, table.to_u32())
+    old.put_u32_le(AT_BLOCK, table.to_u32())
+    old.put_u32_le(AT_BLOCK + 4, 7)
+    old.resize(table + 64, 0)
+    for (name, i) in [("adserver", 7u64), ("adverts", 0u64)] {
+        let start = old.len()
+        old.push_str(name)
+        old.put_u32_le(table + i * 8, hash(name, 0, name.len()))
+        let at = old.len()
+        old.put_u32_le(table + i * 8 + 4, at.to_u32())
+        old.push_u32_le(SCRIPT | HTTPS | THIRD_PARTY | LAST)
+        old.push_u32_le(start.to_u32())
+        old.push_u32_le(name.len().to_u32())
+        old.resize(at + 24, 0)
+    }
+    let end = old.len()
+    old.put_u32_le(AT_LENGTH, end.to_u32())
+    let check = hash_more(1, old, AT_TABLES, end)
+    old.put_u64_le(AT_CHECK, check)
+    assert is_usable(old)
+    assert stops(old, "https://adserver.org/", SHOP, "script")
+    assert stops(old, "https://adverts.org/", SHOP, "script")
+    assert !stops(old, "https://adverts.org/", SHOP, "image")
+    old.put_u32_le(AT_FORMAT, 2)
+    assert !is_usable(old)
+}
+
+test "a new filter uses a dense table and keeps colliding words separate" {
+    let f = filter_of("||ads.org^\n||banner.org^\n||example.org^\n||track.org^\n||promo.org^")
+    assert std.bytes.load_u32_le(f, AT_FORMAT) == 2
+    // Five different keys. Ten slots, even though ten is not a power of two.
+    assert std.bytes.load_u32_le(f, AT_BLOCK + 4) == 10
+    for name in ["ads", "banner", "example", "track", "promo"] {
+        assert stops(f, "https://$name.org/", SHOP, "script")
+        assert !stops(f, "https://$name.se/", SHOP, "script")
+    }
+}
+
+test "a bucket can mix short host rules with ordinary rules" {
+    let rule = "||tracker^$$image"
+    let two = "$rule\n||tracker^$$font"
+    assert filter_of(two).len() == filter_of(rule).len() + 8
+    // The path has no word of its own. Both sizes occur on either side of the other.
+    for list in ["$rule\n||tracker/x$$script\n||tracker^$$font", "||tracker/y$$media\n$two\n||tracker/x$$script"] {
+        let f = filter_of(list)
+        assert stops(f, "https://tracker/y", SHOP, "image")
+        assert stops(f, "https://tracker/y", SHOP, "font")
+        assert stops(f, "https://tracker/x", SHOP, "script")
+        assert !stops(f, "https://tracker/y", SHOP, "script")
+        assert !stops(f, "https://tracker/y", SHOP, "csp_report")
+    }
+}
+
+test "host length does not wrap at the short row limit" {
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..255 { bytes.push_byte('a') }
+    let name = std.text.from_utf8_lossy(bytes)
+    let short = filter_of("||$name^")
+    let long = filter_of("||${name}b^")
+    assert long.len() == short.len() + 17
+    assert !stops(long, "https://$name/", SHOP, "script")
+}
+
 test "a host rule covers the host, its subdomains and nothing that only looks like it" {
     let f = filter_of("||ads.com^")
     assert stops(f, "https://ads.com/x.js", SHOP, "script")
@@ -61,11 +136,36 @@ test "to= limits a rule to some targets" {
     assert !stops(f, "https://x.org/pixel.gif", SHOP, "image")
 }
 
+test "a reused request buffer cannot carry domain decisions to the next address" {
+    let f = filter_of("/pixel$$to=example.com|~skip.example.com\n||tracker.org^$$third-party")
+    let page = Page.open(f, SHOP)
+    let w = Work.new()
+    assert should_block(f, page, "https://shop.example.com/pixel", IMAGE, mut w)
+    assert !should_block(f, page, "https://unknown.org/pixel", IMAGE, mut w)
+    assert should_block(f, page, "https://tracker.org/pixel", IMAGE, mut w)
+    assert !should_block(f, page, "https://skip.example.com/pixel", IMAGE, mut w)
+    assert should_block(f, page, "http://shop.example.com:83/pixel", IMAGE, mut w)
+    assert !should_block(f, Page.open(f, "https://tracker.org/"), "https://tracker.org/pixel", IMAGE, mut w)
+}
+
 test "an exception wins over a rule, and important wins over the exception" {
     let f = filter_of("||ads.com^\n@@||ads.com/ok/\n||ads.com/ok/bad$$important")
     assert stops(f, "https://ads.com/x", SHOP, "script")
     assert !stops(f, "https://ads.com/ok/x", SHOP, "script")
     assert stops(f, "https://ads.com/ok/bad", SHOP, "script")
+}
+
+test "a rule without a word still overrides an exception when important" {
+    let url = "https://tracker.org/123"
+    let ordinary = "||tracker.org^\n@@||tracker.org/123"
+    let f = filter_of("$ordinary\n/[0-9]{3}/$$important,script")
+    assert stops(f, url, SHOP, "script")
+    assert !stops(f, url, SHOP, "image")
+    assert stops(f, "https://other.org/123", SHOP, "script")
+    assert !stops(f, "https://other.org/abc", SHOP, "script")
+    let g = filter_of("||tracker.org^\n@@/[0-9]{3}/$$script")
+    assert !stops(g, url, SHOP, "script")
+    assert stops(g, url, SHOP, "image")
 }
 
 test "badfilter takes back exactly one rule" {
@@ -142,6 +242,25 @@ priv fn domain_of(data: [u8], host: str) -> str {
     std.text.from_utf8_lossy(h[domain_start(data, h, 0, h.len())..])
 }
 
+test "first party agrees with both registrable domains, even on overlapping and private suffixes" {
+    let f = filter_of("/pixel$$first-party")
+    let hosts = [
+        "shop.example.com", "example.com", "notexample.com", "example.com.", "img.example.com.", "org",
+        "co.uk", "example.co.uk", "img.example.co.uk", "github.io", "me.github.io", "you.github.io",
+        "a.ck", "www.ck", "img.www.ck", "news.city.kawasaki.jp", "city.kawasaki.jp", "news.other.kawasaki.jp",
+        "localhost", "localhost.local", "127.0.0.1", "127.0.0.2", "0.0.1", "_a.example.com",
+    ]
+    let w = Work.new()
+    for source in hosts {
+        let page = Page.open(f, "https://$source/")
+        for target in hosts {
+            let same = domain_of(f, source) == domain_of(f, target)
+            assert should_block(f, page, "https://$target/pixel", IMAGE, mut w) == same
+        }
+    }
+    assert !stops(f, "https://example.com/pixel", "", "image")
+}
+
 test "the registrable domain follows the public suffix list" {
     let f = filter_of("")
     assert domain_of(f, "www.example.com") == "example.com"
@@ -170,6 +289,23 @@ test "elements are hidden on the pages a rule names" {
     assert hidden(f, "https://example.co.uk/") == ".any\n"
     assert hidden(f, "https://other.org/") == ""
     assert hidden(f, "ftp://example.com/") == ""
+}
+
+test "a saved style sheet is reused only for the exact same selectors" {
+    let data = filter_of("##div[id^=\"ad\"]\nexample.com##.only\n~quiet.org##.extra\nshop.example.com#@#.only\n@@||plain.org^$$generichide")
+    let sheet = Sheet.new()
+    let work = Work.new()
+    for page in ["https://a.org/", "https://a.org/b", "https://example.com/", SHOP, "https://quiet.org/", "https://plain.org/", "file:///test", SHOP] {
+        let style = PageStyle.open(data, page, mut work)
+        let css = style.css(data)
+        let expected = if css.is_empty() { "" } else { std.json.encode<str>(css) }
+        let before = sheet.offsets.clone()
+        let text = sheet.quoted.clone()
+        assert sheet.script(data, style, false) == expected
+        assert sheet.offsets == before && sheet.quoted == text
+        assert sheet.script(data, style, true) == expected
+        assert sheet.script(data, style, true) == expected
+    }
 }
 
 test "general rules wait until the page uses the name" {

@@ -60,8 +60,7 @@ fn App.panel_page(a: App) -> str needs { Win } {
         ("/*LOCAL-CSS*/", "local-models.css"), ("<!--CODE-WORKER-->", "code-worker.js"), ("<!--CODE-->", "code.js"),
         ("/*CODE-CSS*/", "code.css"), ("<!--SCRIPTS-->", "scripts.js"),
     ] { html = html.replace(mark, asset(file)) }
-    // Only the assistant uses this, and that is not part of the port.
-    a.dress(html.replace("/*SCRIPT_SKILL*/", ""), .Panel)
+    a.dress(html.replace("/*SCRIPT_SKILL*/", assistant_instructions()), .Panel)
 }
 
 priv fn replace_first(text: str, from: str, to: str) -> str {
@@ -103,10 +102,18 @@ fn App.refresh_appearance(mut a: App) needs { Desk } {
     if language != a.settings.language { a.words = Words.load(a.settings.language) }
     a.theme = theme
     a.documents = Documents {}
+    let original = a.frame
+    let news = std.json.encode<Appearance>(Appearance { language: a.settings.language.clone(), accent: color_text(theme.accent), ui_theme: if theme.light { "light" } else { "dark" } })
+    for id in a.frames() {
+        if a.switch_to(id) { a.show_appearance(news) }
+    }
+    let _ = a.switch_to(original)
+}
+
+priv fn App.show_appearance(mut a: App, news: str) needs { Desk } {
     a.apply_theme()
     a.resize()
     a.sync(false)
-    let news = std.json.encode<Appearance>(Appearance { language: a.settings.language.clone(), accent: color_text(theme.accent), ui_theme: if theme.light { "light" } else { "dark" } })
     a.tell_panel(news)
     for t in a.tabs {
         let page = t.actual_url() ?? ""

@@ -1,0 +1,211 @@
+/// Pair the YouTube app on the chosen TV. No cookies, profile, account or browser history.
+namespace app
+
+const PAIR_ERROR: str = "Kunde inte ansluta till YouTube på tv:n. Öppna YouTube på tv:n och försök igen."
+priv const PAIR_NETWORK: str = "Kunde inte nå YouTube. Kontrollera internetanslutningen."
+const PAIR_TIMEOUT: str = "YouTube svarade inte i tid. Försök igen."
+priv const PAIR_ACK: str = "YouTube bekräftade inte att videon skickades till tv:n."
+priv const PAIR_LIMIT: u64 = 262144
+priv const PAIR_PATH: str = "/api/lounge/pairing/get_lounge_token_batch"
+priv const BIND_PATH: str = "/api/lounge/bc/bind?CVER=1&VER=8&RID="
+
+fn lounge_screen(s: [u8]) -> bool {
+    if s.is_empty() || s.len() > 256 { return false }
+    for c in s {
+        if !std.text.is_ascii_alnum(c) && std.bytes.find_byte_opt(b"-_.+/=", c) is .None { return false }
+    }
+    true
+}
+
+priv fn lounge_read(root: std.json.Cursor, id: str, mut scratch: std.bytes.Bytes) -> Vec<u8> fails { std.json.Bad } {
+    let list = root.field("screens")?
+    let .Some(screen) = list.next_elem()? else { return [] }
+    if list.next_elem()? is .Some(_) { return [] }
+    if screen.get_field("screenId")? is .Some(field) && field.as_str()? != id { return [] }
+    let p = screen.field("loungeToken")?.to_pull()?
+    let token = p.read_str_bytes(mut scratch)?
+    if token.is_empty() || !ai_valid_key(token) { return [] }
+    std.slice.to_vec(token)
+}
+
+fn lounge_token(reply: [u8], id: str) -> Option<Vec<u8>> {
+    if reply.len() > PAIR_LIMIT { return .None }
+    let root = std.json.Cursor.new(reply)
+    let stream = root
+    if (try stream.skip_value()) is .Err(_) || !stream.at_end() { return .None }
+    let scratch = std.bytes.Bytes.with_capacity(reply.len())
+    let token = lounge_read(root, id, mut scratch) ?? []
+    scratch.zeroize()
+    if token.is_empty() { .None } else { .Some(token) }
+}
+
+priv fn channel_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// A BrowserChannel length can count bytes, Unicode scalars or UTF-16 units. Some senders
+/// also count the final newline. Never count the next frame's length or a non-space suffix.
+priv fn lounge_frame(src: [u8], mut at: u64) -> Option<[u8]> from { src } {
+    while at < src.len() && channel_space(src[at]) { at += 1 }
+    let start = at
+    let size: u64 = 0
+    while at < src.len() && std.text.is_ascii_digit(src[at]) {
+        size = size * 10 + (src[at] - '0').to_u64()
+        if size > PAIR_LIMIT { return .None }
+        at += 1
+    }
+    if at == start { return .None }
+    if at < src.len() && src[at] == '\r' { at += 1 }
+    if at >= src.len() || src[at] != '\n' { return .None }
+    at += 1
+    let c = std.json.Cursor.new(src[at..])
+    let .Ok(.Some(_)) = try c.next_doc() else { return .None }
+    let n = c.offset()
+    if n == 0 || n > src.len() - at { return .None }
+    let scalars: u64 = 0
+    let wide: u64 = 0
+    for b in src[at..at + n] {
+        if b & 0xC0 != 0x80 { scalars += 1 }
+        if b >= 0xF0 { wide += 1 }
+    }
+    at += n
+    let stop = at
+    while at < src.len() && channel_space(src[at]) { at += 1 }
+    for count in [n, scalars, scalars + wide] {
+        if count <= size && size <= count + (at - stop) { return .Some(src[stop - n..stop]) }
+    }
+    .None
+}
+
+fn lounge_query(reply: [u8]) -> Option<str> {
+    if reply.len() > PAIR_LIMIT || !std.bytes.is_valid_utf8(reply) { return .None }
+    let at: u64 = 0
+    let (sid, gs) = ("", "")
+    while sid.is_empty() || gs.is_empty() {
+        let group = std.json.Cursor.new(lounge_frame(reply, mut at)?)
+        loop {
+            let .Ok(next) = try group.next_elem() else { return .None }
+            let .Some(entry) = next else { break }
+            let .Ok(data) = try entry.index(1) else { continue }
+            let .Ok(tag) = try data.index(0) else { continue }
+            let .Ok(kind) = try tag.as_str() else { continue }
+            if kind == "stop" || kind == "error" { return .None }
+            if kind != "c" && kind != "S" { continue }
+            let .Ok(value) = try data.index(1) else { return .None }
+            let .Ok(id) = try value.as_str() else { return .None }
+            if id.is_empty() || id.len() > 1024 || !ai_valid_key(id) { return .None }
+            if kind == "c" && sid.is_empty() { sid = id }
+            else if kind == "S" && gs.is_empty() { gs = id }
+            else { return .None }
+        }
+    }
+    let out = ""
+    std.url.push_query(mut out, "SID", sid)
+    out.push("&")
+    std.url.push_query(mut out, "gsessionid", gs)
+    .Some(out)
+}
+
+fn lounge_ack(reply: [u8]) -> bool {
+    if reply.len() > PAIR_LIMIT || !std.bytes.is_valid_utf8(reply) { return false }
+    let at: u64 = 0
+    let .Some(frame) = lounge_frame(reply, mut at) else { return false }
+    let c = std.json.Cursor.new(frame)
+    let .Ok(first) = try c.index(0) else { return false }
+    let .Ok(second) = try c.index(1) else { return false }
+    let .Ok(third) = try c.index(2) else { return false }
+    let .Ok(flag) = try first.as_u64() else { return false }
+    flag <= 1 && (try second.as_i64()) is .Ok(_) && (try third.as_u64()) is .Ok(_) && (try c.index(3)) is .Err(_)
+}
+
+struct Lounge {
+    screen: str
+    video: str
+    position: u32
+    deadline: u64
+    step: u32 = 0
+    http: u32 = 0
+    token: Vec<u8> = []
+    data: Vec<u8> = []
+}
+
+fn Lounge.close(mut l: Lounge) needs { Win } {
+    if l.http != 0 { Win.http_cancel(l.http) }
+    Win.wipe(mut l.data)
+    Win.wipe(mut l.token)
+}
+
+fn Lounge.new(screen: str, media: CastMedia, now: u64) -> Lounge fails { norr.user.Refused } {
+    let .Some(video) = media.youtube else { fail norr.user.Refused { text: PAIR_ERROR } }
+    if !lounge_screen(screen) || !video_id(video) || !media.position.is_finite() ||
+        media.position < 0.0 || media.position > 4294967295.0 { fail norr.user.Refused { text: PAIR_ERROR } }
+    Lounge { screen: screen.clone(), video: video.clone(), position: media.position.to_u32(), deadline: now.saturating_add(10000000000) }
+}
+
+priv fn lounge_guid() -> str needs { Win } fails { norr.user.Refused } {
+    let buf: Vec<u8> = Vec.filled(16, 0)
+    if !Win.random(mut buf) { fail norr.user.Refused { text: PAIR_ERROR } }
+    buf[6] = buf[6] & 15 | 64
+    buf[8] = buf[8] & 63 | 128
+    let hex = std.enc.hex_str(buf)
+    "${hex[..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..]}"
+}
+
+/// Drive just one request at a time. Only an acknowledged playlist command allows the
+/// receiver to start confirming playback. The main message loop remains responsive.
+fn Lounge.advance(mut l: Lounge, mut next: u32) -> bool needs { Win } fails { norr.user.Refused } {
+    let (path, body) = ("", "")
+    match l.step {
+        0 => {
+            path = PAIR_PATH
+            std.url.push_query(mut body, "screen_ids", l.screen)
+        }
+        1 => {
+            let .Some(token) = lounge_token(l.data, l.screen) else { fail norr.user.Refused { text: PAIR_ERROR } }
+            l.token = token
+            path = "${BIND_PATH}1"
+            let id = lounge_guid()?
+            body = "device=REMOTE_CONTROL&id=$id&name=Norr&app=youtube-desktop&mdx-version=3&pairing_type=cast&count=0"
+        }
+        2 => {
+            let .Some(query) = lounge_query(l.data) else { fail norr.user.Refused { text: PAIR_ERROR } }
+            path = "${BIND_PATH}2&$query"
+            body = "count=1&req0__sc=setPlaylist&req0_currentIndex=0&req0_currentTime=${l.position}&req0_videoId=${l.video}&req0_videoIds=${l.video}&req0_audioOnly=false"
+        }
+        _ => {
+            if !lounge_ack(l.data) { fail norr.user.Refused { text: PAIR_ACK } }
+            return true
+        }
+    }
+    if next == std.u32.MAX { fail norr.user.Refused { text: PAIR_ERROR } }
+    next += 1
+    l.http = next
+    l.step += 1
+    Win.wipe(mut l.data)
+    l.data = Vec.with_capacity(PAIR_LIMIT)
+    let headers: Vec<u8> = Vec.with_capacity(160 + l.token.len())
+    headers.push_bytes(b"Content-Type: application/x-www-form-urlencoded\r\nOrigin: https://www.youtube.com\r\n")
+    if !l.token.is_empty() {
+        headers.push_bytes(b"X-YouTube-LoungeId-Token: ")
+        headers.push_bytes(l.token)
+        headers.push_bytes(b"\r\n")
+    }
+    let sent = Win.http(l.http, "www.youtube.com", 443, path, true, headers, body, 2500)
+    Win.wipe(mut headers)
+    if !sent { fail norr.user.Refused { text: PAIR_NETWORK } }
+    false
+}
+
+fn Lounge.receive(mut l: Lounge, mut next: u32, e: Event, now: u64) -> bool needs { Win } fails { norr.user.Refused } {
+    if now >= l.deadline || e.b == -12002 { fail norr.user.Refused { text: PAIR_TIMEOUT } }
+    if e.b < 200 || e.b >= 300 || e.text > 8192 || l.data.len() + e.text > PAIR_LIMIT {
+        fail norr.user.Refused { text: PAIR_NETWORK }
+    }
+    if e.c == 1 {
+        let bytes = e.bytes()
+        l.data.push_bytes(bytes)
+        Win.wipe(mut bytes)
+        Win.http_more(l.http)
+        return false
+    }
+    l.http = 0
+    l.advance(mut next)?
+}

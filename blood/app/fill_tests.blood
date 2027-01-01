@@ -1,0 +1,119 @@
+/// Only a reply for the right document may advance a pending fill.
+namespace app
+
+priv const FILL_SITE: str = "https://norr-login.test"
+priv const FILL_TREE: str = r#"{"frameTree":{"frame":{"id":"root","url":"https://NORR-login.test:443/login"},"childFrames":[]}}"#
+
+test "login filling checks the root frame and exact HTTPS origin" {
+    assert fill_reply(TAG_FILL_TREE, FILL_TREE, FILL_SITE) == .Some(.Frame("root", "https://NORR-login.test:443/login"))
+    let distinct = r#"{"frameTree":{"frame":{"id":"root","url":"https://norr-login.test/sign-in","urlFragment":"\u0023x"}}}"#
+    assert fill_reply(TAG_FILL_TREE, distinct, FILL_SITE) == .Some(.Frame("root", "https://norr-login.test/sign-in#x"))
+    for site in ["http://norr-login.test", "https://norr-login.test:8443", "https://sub.norr-login.test",
+        "https://another.test", "https://norr.invalid", "https://@norr-login.test"] {
+        let changed = FILL_TREE.replace("https://NORR-login.test:443", site)
+        assert fill_reply(TAG_FILL_TREE, changed, FILL_SITE) == .None
+    }
+    for bad in [
+        r#"{"frameTree":{"frame":{"url":"https://norr-login.test/"}}}"#,
+        r#"{"frameTree":{"frame":{"id":"","url":"https://norr-login.test/"}}}"#,
+        r#"{"frameTree":{"frame":{"id":"f","url":"https://norr-login.test/","unreachableUrl":"https://another.test"}}}"#,
+        r#"{"frameTree":{"frame":{"id":"f","url":"https://another.test"},"childFrames":[{"frame":{"id":"a","url":"https://norr-login.test"}}]}}"#,
+        r#"{"frameTree":{"frame":{"id":"f","url":"https://another.test","url":"https://norr-login.test"}}}"#,
+        r#"{"frameTree":{"frame":{"id":"f","url":"https://norr-login.test","urlFragment":"more"}}}"#,
+        r#"{"frameTree":{"frame":{"id":"f","url":"https://norr-login.test","urlFragment":"\u0023a","urlFragment":"\u0023b"}}}"#
+    ] {
+        assert fill_reply(TAG_FILL_TREE, bad, FILL_SITE) == .None
+    }
+}
+
+test "login filling rejects malformed worlds, errors and untrusted result text" {
+    assert fill_reply(TAG_FILL_WORLD, r#"{"executionContextId":123}"#, FILL_SITE) == .Some(.World(123))
+    assert fill_reply(TAG_FILL_DONE, r#"{"result":{"type":"string","value":""}}"#, FILL_SITE) == .Some(.Done(""))
+    let reason = "Formuläret kan skicka uppgifter till en annan webbplats."
+    let reply = r#"{"result":{"value":"Formuläret kan skicka uppgifter till en annan webbplats."}}"#
+    assert fill_reply(TAG_FILL_DONE, reply, FILL_SITE) == .Some(.Done(reason.clone()))
+    for bad in [
+        r#"{"executionContextId":0}"#,
+        r#"{"executionContextId":-1}"#,
+        r#"{"executionContextId":1.5}"#,
+        r#"{"executionContextId":"1"}"#,
+        r#"{"executionContextId":18446744073709551616}"#,
+        r#"{"executionContextId":2,"executionContextId":1}"#,
+        r#"{"executionContextId":1,"exceptionDetails":{}}"#,
+        r#"{"result":{"value":"untrusted"}}"#,
+        r#"{"result":{"value":true}}"#,
+        r#"{"result":{"value":""},"exceptionDetails":{"text":"error"}}"#,
+        r#"{"result":{"value":""}}{}"#,
+        r#"{"result":{"value":"\ud800"}}"#
+    ] {
+        assert fill_reply(TAG_FILL_WORLD, bad, FILL_SITE) == .None
+        assert fill_reply(TAG_FILL_DONE, bad, FILL_SITE) == .None
+    }
+    assert fill_reply(TAG_FILL_DONE, reply.replace(reason, std.text.repeat("x", 257)), FILL_SITE) == .None
+    let huge = std.text.repeat(" ", 1048577)
+    assert fill_reply(TAG_FILL_TREE, "$huge$FILL_TREE", FILL_SITE) == .None
+}
+
+test "login filling stops on a new document, page, panel or tab" {
+    let tab = Tab.new(8, FILL_SITE, false, "Login")
+    tab.ready = true
+    tab.loading = false
+    tab.trip = 47
+    let p = Panel { page: 10, shown: true, what: "vault" }
+    let f = Fill { to: 10, tab: 8, trip: 47, number: 1, stage: TAG_FILL_TREE, site: FILL_SITE, url: FILL_SITE, revision: 3, id: "test" }
+    assert f.current(p, tab)
+    tab.trip = 48
+    assert !f.current(p, tab)
+    tab.trip = 47
+    tab.loading = true
+    assert !f.current(p, tab)
+    tab.loading = false
+    tab.id = 9
+    assert !f.current(p, tab)
+    tab.id = 8
+    p.shown = false
+    assert !f.current(p, tab)
+    p.shown = true
+    p.page = 11
+    assert !f.current(p, tab)
+    p.page = 10
+    tab.page = "https://norr-login.test/another"
+    tab.url = tab.page.clone()
+    assert !f.current(p, tab)
+    tab.page = "https://norr-login.test:8443/"
+    tab.url = tab.page.clone()
+    assert !f.current(p, tab)
+}
+
+test "a saved login changed in a different window must be selected afresh" {
+    let first = VaultList { revision: 7 }
+    let other = VaultList { revision: 7 }
+    assert first.current(7) && other.current(7)
+    other.revision = 8
+    assert !first.current(8) && other.current(8)
+    let missing = VaultList {}
+    assert !missing.current(0)
+    assert !missing.current(1)
+    let owner = VaultOwner { frame: 2, tab: 4, to: 8, trip: 7, url: "https://norr-login.test/one" }
+    let list = VaultList { revision: 3, owner: .Some(owner.clone()) }
+    assert list.selected(owner, 3)
+    assert !list.selected(owner, 4)
+    let moved = owner.clone()
+    moved.url = "https://norr-login.test/two"
+    assert !list.selected(moved, 3)
+}
+
+test "login replies with randomly damaged JSON are safe" {
+    let random = std.rand.seeded(143971)
+    for _ in 0..2000 {
+        let text = [FILL_TREE, r#"{"executionContextId":3}"#, r#"{"result":{"value":""}}"#][random.below(3)]
+        let at = random.below(text.len())
+        // All specimens above are ASCII. Replace one byte, sometimes truncate.
+        let piece = ["", " ", "}", "[", "0", "Å", "null", "false"][random.below(8)]
+        let tail = if random.below(3) == 0 { "" } else { text[at + 1..].clone() }
+        let changed = "${text[..at]}$piece$tail"
+        let _ = fill_reply(TAG_FILL_TREE, changed, FILL_SITE)
+        let _ = fill_reply(TAG_FILL_WORLD, changed, FILL_SITE)
+        let _ = fill_reply(TAG_FILL_DONE, changed, FILL_SITE)
+    }
+}

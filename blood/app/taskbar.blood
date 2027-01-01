@@ -1,0 +1,121 @@
+/// Explorer gets the current executable and five fixed commands. No window title,
+/// address, profile path, or file selected by a page reaches a shortcut.
+namespace app
+
+const APP_ID: str = "Norr.Blood.Browser"
+
+/// COM objects live on the thread from begin through end. Only that thread uses
+/// these functions. Window properties belong to the UI service instead.
+shareable extern service JumpList {
+    fn begin(id: [u8]) -> bool = "nw_task_begin"
+    fn add(title: [u8], argument: [u8]) -> bool = "nw_task_add"
+    fn commit() -> bool = "nw_task_commit"
+    fn end() = "nw_task_end"
+    fn programs(mut out: [u8]) -> u64 = "nw_task_dir"
+    fn target(path: [u8], id: [u8], mut out: [u8]) -> i64 = "nw_task_target"
+    fn save(path: [u8], replace: bool) -> i32 = "nw_task_save"
+}
+
+struct JumpEntry {
+    title: str
+    arg: str
+}
+
+fn jump_entries(w: Words) -> Vec<JumpEntry> {
+    [
+        JumpEntry { title: w.tr("Nytt fönster"), arg: "--new-window" }
+        JumpEntry { title: w.tr("Nytt inkognitofönster"), arg: "--incognito" }
+        JumpEntry { title: w.tr("Bokmärken"), arg: "--bookmarks" }
+        JumpEntry { title: w.tr("Historik"), arg: "--history" }
+        JumpEntry { title: w.tr("Inställningar"), arg: "--settings" }
+    ]
+}
+
+fn register_only(args: [str]) -> bool { args.len() == 1 && args[0] == "--register-start-menu" }
+
+/// An ordinary launch from Explorer's middle button has no arguments.
+fn frame_launch(args: [str], alone: bool) -> bool { args.is_empty() || alone }
+
+@derive(Copy, Eq)
+enum LinkChoice {
+    Keep
+    Leave
+    Skip
+    Replace
+}
+
+fn link_choice(target: str, exe: str, upgrade: bool) -> LinkChoice {
+    if target == exe { return .Keep }
+    let file = std.path.file_name_in(.Windows, target) ?? ""
+    if std.text.ascii_lower_str(file) != "norr-blood.exe" { return .Skip }
+    if upgrade { .Replace } else { .Leave }
+}
+
+/// An existing portable copy keeps its own Jump List. An inaccessible Start
+/// folder still allows Explorer to show the commands in the taskbar.
+priv enum Shortcut {
+    Ready
+    Occupied
+    Unavailable
+}
+
+priv fn saved(result: i32) -> Shortcut {
+    match result {
+        1 => .Ready
+        0 => .Occupied
+        _ => .Unavailable
+    }
+}
+
+priv fn shortcut_for(exe: str, upgrade: bool) -> Shortcut needs { JumpList } {
+    let buffer: Vec<u8> = Vec.filled(131072, 0)
+    let size = JumpList.programs(mut buffer)
+    if size == 0 || size > buffer.len() { return .Unavailable }
+    let .Ok(dir) = try std.bytes.to_str(buffer[..size]) else { return .Unavailable }
+    let vacant: Option<str> = .None
+    for name in ["Norr-Blood.lnk", "Norr-Blood webbläsare.lnk"] {
+        let path = std.path.join(dir, name)
+        let n = JumpList.target(path, APP_ID, mut buffer)
+        if n < 0 || n > buffer.len().to_i64() { continue }
+        if n == 0 {
+            if vacant is .None { vacant = .Some(path) }
+            continue
+        }
+        let .Ok(target) = try std.bytes.to_str(buffer[..n.to_u64()]) else { continue }
+        match link_choice(target, exe, upgrade) {
+            .Keep => return .Ready
+            .Leave => return .Occupied
+            .Skip => continue
+            .Replace => return saved(JumpList.save(path, true))
+        }
+    }
+    let .Some(path) = vacant else { return .Occupied }
+    saved(JumpList.save(path, false))
+}
+
+fn publish_tasks(exe: str, tasks: [JumpEntry], upgrade: bool) -> bool needs { JumpList } {
+    if exe.is_empty() || !JumpList.begin(APP_ID) { return false }
+    defer JumpList.end()
+    let link = shortcut_for(exe, upgrade)
+    if link is .Occupied { return !upgrade }
+    for task in tasks {
+        if !JumpList.add(task.title, task.arg) { return false }
+    }
+    JumpList.commit() && link is .Ready
+}
+
+fn App.configure_taskbar(a: App) needs { Win } {
+    if !Win.task_window(APP_ID, "Norr-Blood") { Win.task_clear() }
+}
+
+/// As in the Rust launcher, registration does not start WebView2 or a browser window.
+fn register_tasks(profile: str) -> u8 needs { Desk } {
+    if !Win.task_identify(APP_ID) { return 1 }
+    let .Ok(store) = try norr.user.Store.open(profile) else { return 1 }
+    let read = try store.load()
+    store.close()
+    let .Ok((settings, _)) = read else { return 1 }
+    let tasks = jump_entries(Words.load(settings.language))
+    let exe = read_text(260, { mut out => Win.program(mut out) })
+    if publish_tasks(exe, tasks, true) { 0 } else { 1 }
+}

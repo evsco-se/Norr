@@ -1,0 +1,109 @@
+/// Cast V2 frames. A four-byte network-order size precedes one bounded proto2 envelope.
+/// All string fields are UTF-8. Never interpret a binary payload as a JSON message.
+namespace app
+
+priv const CAST_MAX_FRAME: u64 = 65_536
+priv const CAST_LOST: str = "Anslutningen till Chromecast bröts."
+priv const CAST_LONG: str = "Videolänken är för lång för Chromecast."
+
+priv struct CastEnvelope {
+    source: str = ""
+    destination: str = ""
+    channel: str = ""
+    text: str = ""
+    binary: bool = false
+}
+
+priv fn cast_string(mut out: std.bytes.Bytes, tag: u8, value: str) {
+    out.push_byte(tag)
+    let size = value.len()
+    while size >= 128 {
+        out.push_byte((size & 127).to_u8() | 128)
+        size = size >> 7
+    }
+    out.push_byte(size.to_u8())
+    out.push_bytes(value)
+}
+
+priv fn cast_encode(source: str, to: str, channel: str, text: str) -> Vec<u8> fails { norr.user.Refused } {
+    if source.len() > CAST_MAX_FRAME || to.len() > CAST_MAX_FRAME || channel.len() > CAST_MAX_FRAME || text.len() > CAST_MAX_FRAME {
+        fail norr.user.Refused { text: CAST_LONG }
+    }
+    let size = source.len() + to.len() + channel.len() + text.len()
+    if size > CAST_MAX_FRAME { fail norr.user.Refused { text: CAST_LONG } }
+    let out = std.bytes.Bytes.with_capacity(size + 24)
+    out.push_u32_be(0)
+    // Both protocol_version (1) and payload_type (5) are required even when zero.
+    out.push_bytes(b"\x08\x00")
+    cast_string(mut out, 18, source)
+    cast_string(mut out, 26, to)
+    cast_string(mut out, 34, channel)
+    out.push_bytes(b"\x28\x00")
+    cast_string(mut out, 50, text)
+    let length = out.len() - 4
+    if length > CAST_MAX_FRAME { fail norr.user.Refused { text: CAST_LONG } }
+    out.put_u32_be(0, length.to_u32())
+    out.into_vec()
+}
+
+/// The tenth group of a protobuf varint has room for only one bit.
+priv fn cast_varint(mut r: std.bytes.Reader) -> Option<u64> {
+    let n: u64 = 0
+    for i in 0..10 {
+        let c = r.u8()?
+        if i == 9 && c > 1 { return .None }
+        n |= (c & 127).to_u64() << (7 * i)
+        if c < 128 { return .Some(n) }
+    }
+    .None
+}
+
+priv fn cast_read_string(mut r: std.bytes.Reader) -> Option<str> {
+    let len = cast_varint(mut r)?
+    let text = r.take(len)?
+    (try std.bytes.to_str(text)).ok()
+}
+
+/// Fields may be reordered. Unknown scalars and byte strings have a defined size and can be
+/// skipped. Reject ambiguous duplicate fields, groups, malformed lengths and incomplete input.
+priv fn cast_decode(bytes: [u8]) -> Option<CastEnvelope> {
+    if bytes.is_empty() || bytes.len() > CAST_MAX_FRAME { return .None }
+    let r = std.bytes.Reader.new(bytes)
+    let seen: u64 = 0
+    let msg = CastEnvelope {}
+    while !r.is_empty() {
+        let tag = cast_varint(mut r)?
+        if tag < 8 || tag > std.u32.MAX.to_u64() { return .None }
+        let field = tag >> 3
+        let wire = tag & 7
+        if field <= 6 {
+            let bit = 1u64 << field
+            if seen & bit != 0 { return .None }
+            seen |= bit
+            let expected: u64 = if field == 1 || field == 5 { 0 } else { 2 }
+            if wire != expected { return .None }
+        }
+        match field {
+            1 => { if cast_varint(mut r)? != 0 { return .None } }
+            2 => msg.source = cast_read_string(mut r)?
+            3 => msg.destination = cast_read_string(mut r)?
+            4 => msg.channel = cast_read_string(mut r)?
+            5 => msg.binary = cast_varint(mut r)? != 0
+            6 => msg.text = cast_read_string(mut r)?
+            _ => {
+                match wire {
+                    0 => { let _ = cast_varint(mut r)? }
+                    1 => r.skip(8)?
+                    2 => {
+                        let len = cast_varint(mut r)?
+                        r.skip(len)?
+                    }
+                    5 => r.skip(4)?
+                    _ => return .None
+                }
+            }
+        }
+    }
+    if seen & 62 != 62 { return .None }
+    .Some(msg)
+}

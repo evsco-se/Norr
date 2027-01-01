@@ -5,13 +5,13 @@
 ///     header   | 64 words, see the constants below
 ///     text     | host names, patterns and selectors, each stored once
 ///     lists    | sorted domain numbers for rules with `domain=` or `to=`
-///     rules    | 24 bytes each, the rules of one bucket after each other
-///     tables   | open addressing with a power of two slots of two words, key and position
+///     rules    | 8 or 24 bytes each, the rules of one bucket after each other
+///     tables   | open addressing with two words per slot, key and position
 namespace norr.filter
 
 const MAGIC: u32 = 0x42464E4E
 /// Raised whenever the layout, the hash or the meaning of a field changes.
-const FORMAT: u32 = 1
+const FORMAT: u32 = 2
 const HEADER: u64 = 256
 
 const AT_MAGIC: u64 = 0
@@ -20,7 +20,8 @@ const AT_LENGTH: u64 = 8
 const AT_CHECK: u64 = 16
 /// The checksum covers everything from here on.
 const AT_TABLES: u64 = 32
-/// A table is two words: where it is and its slot count minus one.
+/// A table is two words: where it is and its even slot count. A format 1 table has the odd mask
+/// (slots minus one) instead. A new file can keep a suffix table from an older one.
 const AT_SUFFIXES: u64 = 32
 /// The suffix table comes first in the file, so a new file can start as a copy of this part.
 const AT_SUFFIX_END: u64 = 40
@@ -39,6 +40,11 @@ const AT_HIDE_ALWAYS: u64 = 144
 
 /// A rule: mask, pattern, pattern length, host, host length, domain lists.
 const RULE: u64 = 24
+/// A host without pattern or domain lists fits in two words: mask, then a 24-bit position and
+/// an 8-bit length. No rule with method bits gets written, leaving GET free in the file.
+const SHORT_HOST: u32 = GET
+const SHORT_RULE: u64 = 8
+const HOST_POSITION: u32 = 0xFFFFFF
 
 /// Bits 0 to 30 are those of adblock-rust. The last bit marks the end of a bucket.
 const IMAGE: u32 = 0x1
@@ -107,7 +113,21 @@ priv fn place(data: [u8], at: u64) -> u64 { std.bytes.load_u32_le(data, at).to_u
 /// Tells whether `data` is a complete filter file that this version can use. Files on disk may be
 /// cut short or old, so this runs before anything else reads them.
 pub fn is_usable(data: [u8]) -> bool {
-    data.len() >= HEADER && word(data, AT_MAGIC) == MAGIC && word(data, AT_FORMAT) == FORMAT && word(data, AT_LENGTH) == data.len() && std.bytes.load_u64_le(data, AT_CHECK) == checksum(data)
+    if data.len() < HEADER || word(data, AT_MAGIC) != MAGIC || word(data, AT_LENGTH) != data.len() { return false }
+    let version = word(data, AT_FORMAT)
+    (version == 1 || version == FORMAT) && std.bytes.load_u64_le(data, AT_CHECK) == checksum(data)
 }
 
-priv fn checksum(data: [u8]) -> u64 { hash_more(FORMAT.to_u64(), data, AT_TABLES, data.len()) }
+priv fn checksum(data: [u8]) -> u64 { hash_more(place(data, AT_FORMAT), data, AT_TABLES, data.len()) }
+
+/// Spread the full key over an arbitrary number of slots. Use the old mask for downloaded files
+/// that are still in use, including offline profiles.
+@inline(always)
+priv fn first_slot(key: u32, size: u32) -> u64 {
+    if size & 1 != 0 { (key & size).to_u64() } else { (key.to_u64() * size.to_u64()) >> 32 }
+}
+
+@inline(always)
+priv fn next_slot(i: u64, size: u32) -> u64 {
+    if size & 1 != 0 { (i + 1) & size.to_u64() } else if i + 1 == size.to_u64() { 0 } else { i + 1 }
+}

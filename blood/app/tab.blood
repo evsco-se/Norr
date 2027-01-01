@@ -31,6 +31,7 @@ struct Tab {
     blocked: u64 = 0
     /// The number that the engine gave the latest trip to an address.
     trip: i64 = 0
+    logins: VaultList = VaultList {}
     /// Whether the engine has made the page.
     ready: bool = false
     video: VideoFilter = VideoFilter {}
@@ -54,7 +55,8 @@ struct Tab {
 /// What to hide on a page.
 struct Hiding {
     style: norr.filter.PageStyle
-    css: str
+    /// The JSON string literal to pass to the page, or empty when there are no rules.
+    quoted: str
 }
 
 fn Tab.new(id: u32, url: str, private: bool, title: str) -> Tab {
@@ -225,6 +227,8 @@ struct Frame {
     document: u64 = 0
     /// When the user asked for picture in picture.
     asked_at: Option<u64> = .None
+    asked_cast: bool = false
+    casting: bool = false
     floating: bool = false
     playing: bool = false
     /// The page has a call, a camera or something the user has written.
@@ -234,12 +238,14 @@ struct Frame {
 fn Frame.reset(mut f: Frame) {
     f.document += 1
     f.asked_at = .None
+    f.asked_cast = false
+    f.casting = false
     f.floating = false
     f.playing = false
     f.keeps = false
 }
 
-priv fn Frame.is_active(f: Frame) -> bool { f.floating || f.playing || f.keeps }
+priv fn Frame.is_active(f: Frame) -> bool { f.floating || f.casting || f.playing || f.keeps }
 
 fn Tab.is_playing(t: Tab) -> bool { t.main.is_active() || t.frames.any { f => f.is_active() } }
 

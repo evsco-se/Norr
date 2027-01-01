@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 # Bygger C++-skiktet med minneskontroll (AddressSanitizer) och matar det med slumpade indata.
 #
 #   powershell -ExecutionPolicy Bypass -File blood\app\prov\Skal.ps1
@@ -9,8 +9,8 @@ param([int]$Sekunder = 30, [int]$Fro = 1, [string]$Arbete = (Join-Path $PSScript
 New-Item -ItemType Directory -Force -Path $Arbete | Out-Null
 $Arbete = (Resolve-Path -LiteralPath $Arbete).Path; $app = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $exe = Join-Path $Arbete 'skal.exe'
-$filer = @('window', 'draw', 'web', 'system', 'assets' | ForEach-Object { "$app\win\$_.cpp" }) + "$PSScriptRoot\skal.cpp"
-$lib = 'WebView2LoaderStatic', 'user32', 'gdi32', 'ole32', 'oleaut32', 'advapi32', 'shell32', 'version', 'd2d1', 'dwrite', 'windowscodecs', 'dwmapi', 'comctl32', 'comdlg32', 'shlwapi', 'crypt32', 'winhttp', 'uuid' | ForEach-Object { "-l$_" }
+$filer = @('window', 'draw', 'web', 'system', 'assets', 'hello', 'http', 'cast' | ForEach-Object { "$app\win\$_.cpp" }) + "$PSScriptRoot\skal.cpp"
+$lib = 'WebView2LoaderStatic', 'user32', 'gdi32', 'ole32', 'oleaut32', 'advapi32', 'shell32', 'version', 'd2d1', 'dwrite', 'windowscodecs', 'dwmapi', 'comctl32', 'comdlg32', 'shlwapi', 'crypt32', 'winhttp', 'uuid', 'runtimeobject', 'bcrypt', 'ws2_32', 'secur32', 'dnsapi' | ForEach-Object { "-l$_" }
 & clang++ '-std=c++20' -O1 -g '-fsanitize=address' -DUNICODE -D_UNICODE -Wno-missing-field-initializers -Wno-missing-designated-field-initializers "-I$app\vendor\include" @filer "-L$app\vendor\x64" @lib -o $exe
 if ($LASTEXITCODE) { throw 'Provet gick inte att bygga.' }
 # Minneskontrollens DLL ligger i LLVM:s mapp.

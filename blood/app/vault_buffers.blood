@@ -1,0 +1,190 @@
+/// Clear passwords live only in borrowed slices and explicitly wiped, preallocated buffers.
+/// The application queue and the ordinary JSON parser never receive the clear password.
+namespace app
+
+priv const NO_RANDOM: str = "Det gick inte att hämta säkra slumptal från Windows."
+priv const CANNOT_READ: str = "Det gick inte att öppna lösenordsvalvet med det här Windows-kontot."
+priv const MAX_PASSWORD: u64 = 16384
+
+/// Locate the only sensitive string before allocating ordinary immutable text.
+/// A settings message also has a "key", which in that case is just a setting name.
+struct PanelFields {
+    secret: Option<(u64, u64)> = .None
+    key: bool = false
+    save: bool = false
+}
+
+fn panel_fields(src: [u8]) -> PanelFields fails { norr.user.Refused } {
+    if src.len() > 5 << 20 { fail norr.user.Refused { text: TOO_LARGE } }
+    let fields = PanelFields {}
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let key = std.bytes.Bytes.new()
+    let command = false
+    let token: Option<(u64, u64)> = .None
+    try {
+        p.enter_object()?
+        loop {
+            let .Some(name) = p.next_field_key_bytes(mut key)? else { break }
+            let start = p.offset()
+            if std.bytes.eq(name, "password") {
+                if fields.secret is .Some(_) { fail norr.user.Refused { text: BAD } }
+                let _ = p.read_str_raw()?
+                fields.secret = .Some((start, p.offset()))
+            } else if std.bytes.eq(name, "cmd") {
+                if command { fail norr.user.Refused { text: BAD } }
+                command = true
+                let cmd = p.read_str()?
+                fields.key = cmd == "aiKey"
+                fields.save = cmd == "aiSave"
+            } else if std.bytes.eq(name, "key") {
+                if token is .Some(_) { fail norr.user.Refused { text: BAD } }
+                let _ = p.read_str_raw()?
+                token = .Some((start, p.offset()))
+            } else { p.skip_value()? }
+        }
+        if !p.at_end() { fail norr.user.Refused { text: BAD } }
+    } catch { _ => fail norr.user.Refused { text: BAD } }
+    if fields.key {
+        if fields.secret is .Some(_) || token is .None { fail norr.user.Refused { text: BAD } }
+        fields.secret = token
+    }
+    fields
+}
+
+fn password_span(src: [u8]) -> Option<(u64, u64)> fails { norr.user.Refused } {
+    panel_fields(src)?.secret
+}
+
+fn password_bytes(mut p: std.json.Pull, mut scratch: std.bytes.Bytes) -> [u8] from { p, scratch } fails { norr.user.Refused } {
+    let .Ok(bytes) = try p.read_str_bytes(mut scratch) else { fail norr.user.Refused { text: BAD } }
+    if bytes.is_empty() { fail norr.user.Refused { text: "Ange ett lösenord." } }
+    if bytes.len() > MAX_PASSWORD { fail norr.user.Refused { text: "Webbadressen, användarnamnet eller lösenordet är för långt." } }
+    bytes
+}
+
+priv fn seal_field(src: [u8], mut scratch: std.bytes.Bytes, key: bool) -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    if key {
+        let .Ok(value) = try p.read_str_bytes(mut scratch) else { fail norr.user.Refused { text: BAD } }
+        if !ai_valid_key(value) { fail norr.user.Refused { text: "Nyckeln innehåller ogiltiga tecken eller är för lång." } }
+        if value.is_empty() { return [] }
+        let .Ok(protected) = try sealed(false, value) else { fail norr.user.Refused { text: "Det gick inte att spara nyckeln." } }
+        return protected
+    }
+    let pass = password_bytes(mut p, mut scratch)?
+    let .Ok(envelope) = try sealed(false, pass) else { fail norr.user.Refused { text: "Det gick inte att spara lösenordsvalvet." } }
+    envelope
+}
+
+struct Incoming {
+    text: str
+    envelope: Vec<u8> = []
+    sender: Option<VaultOwner> = .None
+}
+
+/// A failed key submission must settle the form's pending request. It must never
+/// reach storage as an empty key (the command to forget a saved credential).
+enum CheckedInput {
+    Command(Incoming)
+    KeyError(u64, str)
+}
+
+priv fn read_incoming(mut raw: Vec<u8>, panel: bool) -> CheckedInput needs { Win } fails { norr.user.Refused } {
+    let envelope: Vec<u8> = []
+    let fields = panel_fields(raw)?
+    if panel && raw.len() > MAX_TEXT && !fields.save { fail norr.user.Refused { text: TOO_LARGE } }
+    if fields.secret is .Some((lo, hi)) {
+        if hi > raw.len() || hi < lo + 2 { fail norr.user.Refused { text: BAD } }
+        let scratch = std.bytes.Bytes.with_capacity(hi - lo)
+        let result = try seal_field(raw[lo..hi], mut scratch, fields.key)
+        scratch.zeroize()
+        Win.wipe(mut raw[lo..hi])
+        // Replace the field with an empty JSON string before making immutable text.
+        for i in lo..hi { raw[i] = ' ' }
+        raw[lo] = '"'
+        raw[lo + 1] = '"'
+        envelope = match result {
+            .Err(e) => {
+                if !panel || !fields.key { fail norr.user.Refused { text: e.text } }
+                let .Ok(clean) = try std.text.from_utf8_slice(raw) else { fail norr.user.Refused { text: BAD } }
+                let id = number_in(message(clean)?, "id")?
+                return .KeyError(id, e.text)
+            }
+            .Ok(protected) => protected
+        }
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(raw) else { fail norr.user.Refused { text: BAD } }
+    .Command(Incoming { text, envelope })
+}
+
+fn App.receive_own(mut a: App, to: u32, trip: i64, e: Event) needs { Desk } {
+    if e.text > 5 << 20 { return a.say_error(to, BAD) }
+    let raw = e.bytes()
+    let result = try read_incoming(mut raw, to == a.panel.page)
+    Win.wipe(mut raw)
+    match result {
+        .Ok(.KeyError(id, text)) => a.ai_error("aiStorageError", id, text)
+        .Ok(.Command(data)) => {
+            // Record the target here, before WM_LATER can interleave with navigation.
+            if to == a.panel.page || (a.active < a.tabs.len() && e.more_words() == a.tabs[a.active].page) {
+                data.sender = a.vault_address(to)
+            }
+            if to == a.panel.page { a.post(.PanelMessage(to, data)) } else { a.post(.Message(to, trip, data)) }
+        }
+        .Err(e) => a.say_error(to, e.text)
+    }
+}
+
+fn unseal_secret(envelope: [u8]) -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let .Ok(plain) = try sealed(true, envelope) else { fail norr.user.Refused { text: CANNOT_READ } }
+    if plain.is_empty() || plain.len() > MAX_PASSWORD || !std.bytes.is_valid_utf8(plain) {
+        Win.wipe(mut plain)
+        fail norr.user.Refused { text: CANNOT_READ }
+    }
+    plain
+}
+
+/// Even a control byte needs at most six bytes including the backslash.
+fn secret_json(prefix: str, plain: [u8], suffix: str) -> Vec<u8> {
+    let room = prefix.len() + 2 + plain.len() * 6 + suffix.len()
+    let out: Vec<u8> = Vec.filled(room, 0)
+    let before: [u8] = prefix
+    let after: [u8] = suffix
+    for i in 0..before.len() { out[i] = before[i] }
+    let at = before.len()
+    std.json.put_str_bytes(mut out, mut at, plain)
+    for i in 0..after.len() { out[at + i] = after[i] }
+    out.truncate(at + after.len())
+    out
+}
+
+fn send_secret(owner: VaultOwner, kind: str, id: str, move plain: Vec<u8>) needs { Win, Web } fails { norr.user.Refused } {
+    let payload = secret_json("[${json_text(kind)},", plain, ",${json_text(id)}]")
+    Win.wipe(mut plain)
+    let sent = owner.live() && Web.post(owner.to, payload)
+    Win.wipe(mut payload)
+    if !sent { fail norr.user.Refused { text: BAD } }
+}
+
+/// BCrypt supplies eight uniform bits. The low six choose one of exactly 64 symbols.
+fn password_symbols(mut draw: [u8]) -> bool {
+    let alphabet: [u8] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%*-_"
+    let classes: u32 = 0
+    for i in 0..draw.len() {
+        let c = alphabet[(draw[i] & 63).to_u64()]
+        draw[i] = c
+        classes |= if c >= 'a' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else if c >= '0' && c <= '9' { 4 } else { 8 }
+    }
+    classes == 15
+}
+
+fn generate_secret() -> Vec<u8> needs { Win } fails { norr.user.Refused } {
+    let draw: Vec<u8> = Vec.filled(24, 0)
+    loop {
+        if !Win.random(mut draw) {
+            Win.wipe(mut draw)
+            fail norr.user.Refused { text: NO_RANDOM }
+        }
+        if password_symbols(mut draw) { return draw }
+    }
+}

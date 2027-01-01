@@ -1,0 +1,44 @@
+/// Ranking and ties follow src/suggest.rs. History excludes private sites before any
+/// matching visit can raise the score of a bookmark.
+namespace norr.user
+
+test "a late visit boosts only the first matching bookmark and never a private one" {
+    provide { std.sys.Host } {
+        let books = [
+            Bookmark { url: "https://same-a.test/", title: "A" },
+            Bookmark { url: "http://www.same-b.test/", title: "B1" },
+            Bookmark { url: "https://same-b.test/", title: "B2" }
+        ]
+        let visits = [Visit { url: "https://www.same-b.test/", title: "Other", count: 40, visited: 0 }]
+        let hits = suggest("same", visits, books, 0, { _url => true })?
+        assert [h.title.clone() for h in hits] == ["B1", "A", "B2"]
+        let rules = PrivateDomains { names: .Some(["same-b.test"]) }
+        let hidden = suggest("same", visits, books, 0, { url => !rules.covers(url) })?
+        assert [h.title.clone() for h in hidden] == ["A", "B1", "B2"]
+        assert suggest("same", visits, [], 0, { url => !rules.covers(url) })?.is_empty()
+    }
+}
+
+test "equal scores keep history order after a duplicate moves past the limit" {
+    provide { std.sys.Host } {
+        let visits: Vec<Visit> = [Visit { url: "https://site-$i.test/", title: "Original", visited: 0, count: 1 } for i in 0..1000]
+        visits.push(Visit { url: "http://www.site-999.test/", title: "Duplicate", visited: 0, count: 50 })
+        let hits = suggest("site", visits, [], 0, { _url => true })?
+        assert hits.len() == 7
+        assert hits[0].url == visits[999].url && hits[0].title == "Original" && !hits[0].is_bookmark
+        for i in 1..7 { assert hits[i].url == visits[i - 1].url }
+    }
+}
+
+test "every word must match, even across a title and an address" {
+    provide { std.sys.Host } {
+        let visits = [Visit { url: "https://trafikverket.se/jarnvag", title: "Järnväg och spår i İSTANBUL", visited: 42 }]
+        for text in ["JÄRNVÄG trafik", "Spår\u{a0}TRAFIK", "i\u{307}stanbul", "trafi", "KVERKET.SE"] {
+            let hits = suggest(text, visits, [], 0, { _url => true })?
+            assert hits.len() == 1 && hits[0].url == visits[0].url
+        }
+        for text in ["järnväg buss", "   ", "istanbul"] {
+            assert suggest(text, visits, [], 0, { _url => true })?.is_empty()
+        }
+    }
+}

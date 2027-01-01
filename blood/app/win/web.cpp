@@ -8,7 +8,7 @@ using namespace Microsoft::WRL;
 enum ViewKind : uint32_t { NORMAL, PRIVATE, PANEL };
 
 struct View {
-    uint32_t id = 0, kind = NORMAL;
+    uint32_t id = 0, owner = 0, kind = NORMAL;
     HWND host = nullptr; // the panel has a window of its own
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
@@ -38,6 +38,7 @@ static std::string own_page; // what the last ASK_LOAD should be answered with
 // The page that is made before anybody knows what it is for. It has not been anywhere.
 static struct {
     bool wanted, there; // `there` when the engine has answered
+    uint32_t owner;     // the frame that asked for the early page
     uint32_t id;        // the tab that has asked for it, or 0
     HRESULT hr;
     ComPtr<ICoreWebView2Controller> controller;
@@ -72,6 +73,11 @@ template <class T, class M> static bool flag_of(T *from, M get) {
 static View *find(uint32_t id) {
     auto at = views.find(id);
     return at == views.end() ? nullptr : at->second.get();
+}
+
+uint32_t owner_of_view(uint32_t id) {
+    auto *view = find(id);
+    return view ? view->owner : 0;
 }
 
 static ICoreWebView2 *page_of(uint32_t id) {
@@ -132,15 +138,28 @@ static void release_held(View *view) {
 // ── Messages and frames ─────────────────────────────────────────────────────────────────────
 
 static void message(uint32_t id, uint32_t frame, ICoreWebView2WebMessageReceivedEventArgs *args) {
-    std::string text, source = text_of(args, &ICoreWebView2WebMessageReceivedEventArgs::get_Source);
+    std::string source = text_of(args, &ICoreWebView2WebMessageReceivedEventArgs::get_Source);
     LPWSTR raw = nullptr;
     bool plain = SUCCEEDED(args->TryGetWebMessageAsString(&raw));
     if (!plain && FAILED(args->get_WebMessageAsJson(&raw))) return;
+    if (!raw) return;
     // A page can send anything, so the size is checked before the text is converted.
-    bool fits = wcsnlen(raw, MAX_MESSAGE + 1) <= MAX_MESSAGE;
-    if (fits) text = narrow(raw);
+    size_t units = wcsnlen(raw, MAX_MESSAGE + 1);
+    bool fits = units <= MAX_MESSAGE;
+    auto text = fits ? std::make_unique<PrivateText>(raw, units) : nullptr;
+    size_t wipe = units * sizeof(wchar_t);
+    if (!fits) {
+        // Even a refused message may contain a password. Ask the allocator
+        // for its full extent without scanning unbounded input.
+        ComPtr<IMalloc> allocator;
+        if (SUCCEEDED(CoGetMalloc(1, &allocator))) {
+            size_t size = allocator->GetSize(raw);
+            if (size != SIZE_MAX && size > wipe) wipe = size;
+        }
+    }
+    SecureZeroMemory(raw, wipe);
     CoTaskMemFree(raw);
-    ask({.kind = ON_MESSAGE, .view = id, .a = !fits ? 2 : plain, .b = frame}, text, source);
+    ask_web({.kind = ON_MESSAGE, .view = id, .a = !fits ? 2 : plain, .b = frame}, std::move(text), std::move(source));
 }
 
 enum FrameNews : int64_t { FRAME_NEW, FRAME_GONE, FRAME_LOADING };
@@ -393,6 +412,7 @@ static HRESULT attach(View *view, ICoreWebView2Controller *controller) {
         if (!flag_of(profile.Get(), &ICoreWebView2Profile::get_IsInPrivateModeEnabled)) return E_ACCESSDENIED;
     }
     if (auto more = as<ICoreWebView2Controller2>(view->controller)) {
+        uint32_t page_color = background_of(view->owner);
         more->put_DefaultBackgroundColor({255, BYTE(page_color >> 16), BYTE(page_color >> 8), BYTE(page_color)});
     }
     ComPtr<ICoreWebView2Settings> settings;
@@ -426,7 +446,7 @@ static void made(uint32_t id, HRESULT hr, ICoreWebView2Controller *controller) {
 }
 
 static void make_spare() {
-    HRESULT hr = engine->CreateCoreWebView2Controller(frame_window, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT hr, ICoreWebView2Controller *controller) {
+    HRESULT hr = engine->CreateCoreWebView2Controller(frame_for(spare.owner), Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT hr, ICoreWebView2Controller *controller) {
         spare.there = true;
         if (spare.id || !spare.wanted) {
             made(spare.id, hr, controller);
@@ -441,6 +461,7 @@ static void make_spare() {
 
 // Starts WebView2 with a profile folder. An ENGINE event tells how it went.
 void start_engine(const std::wstring &folder, bool page) {
+    spare.owner = frame_id();
     spare.wanted = page;
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, folder.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT hr, ICoreWebView2Environment *made) {
@@ -467,18 +488,19 @@ extern "C" uint64_t nw_engine_version(uint8_t *out, size_t len) {
 // Asks for a new page with the number that Blood gives it. A VIEW event tells how it went.
 extern "C" int32_t nw_view(uint32_t id, uint32_t kind) {
     if (!engine) return E_PENDING;
-    if (find(id)) return E_INVALIDARG;
+    if (!id || find(id) || !frame_hwnd()) return E_INVALIDARG;
     auto view = std::make_unique<View>();
     view->id = id;
     view->kind = kind;
-    HWND parent = frame_window;
+    view->owner = frame_id();
+    HWND parent = frame_hwnd();
     if (kind == PANEL) {
-        parent = view->host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 400, 450, frame_window, nullptr, nullptr, nullptr);
+        parent = view->host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 400, 450, frame_hwnd(), nullptr, nullptr, nullptr);
         if (!parent) return HRESULT_FROM_WIN32(GetLastError());
     }
     HWND host = view->host;
     views[id] = std::move(view);
-    if (kind == NORMAL && spare.wanted && !spare.id) {
+    if (kind == NORMAL && spare.wanted && !spare.id && frame_id() == spare.owner) {
         spare.id = id;
         if (spare.there) made(id, spare.hr, std::exchange(spare.controller, nullptr).Get());
         return S_OK;
@@ -513,6 +535,31 @@ extern "C" void nw_close(uint32_t id) {
     release_held(view.get());
     if (view->controller) view->controller->Close();
     if (view->host) DestroyWindow(view->host);
+}
+
+void close_frame_views(uint32_t owner) {
+    if (spare.owner == owner) nw_drop_spare();
+    std::vector<uint32_t> ids;
+    for (auto &[id, view] : views)
+        if (view->owner == owner) ids.push_back(id);
+    for (uint32_t id : ids)
+        if (owner_of_view(id) == owner) nw_close(id);
+}
+
+// Keep the same controller, navigation and profile. A pending creation still belongs
+// to the original HWND. Blood can wait for its VIEW event and try again.
+extern "C" bool nw_reparent(uint32_t id, uint32_t owner) {
+    HWND window = frame_for(owner);
+    auto *view = find(id);
+    if (!window || !view || view->host || !view->controller) return false;
+    if (view->owner == owner) return true;
+    auto controller = view->controller;
+    if (FAILED(controller->put_ParentWindow(window))) return false;
+    view = find(id);
+    if (!view || view->controller.Get() != controller.Get()) return false;
+    view->owner = owner;
+    controller->NotifyParentWindowPositionChanged();
+    return true;
 }
 
 // ── What Blood can do with a page ───────────────────────────────────────────────────────────
@@ -574,12 +621,22 @@ extern "C" bool nw_visible(uint32_t id, bool on) {
 }
 
 void views_moved() {
-    for (auto &[id, view] : views) {
-        if (view->controller) view->controller->NotifyParentWindowPositionChanged();
-    }
+    // A COM call may dispatch another window message. Keep no iterators across it.
+    std::vector<ComPtr<ICoreWebView2Controller>> moved;
+    for (auto &[id, view] : views)
+        if (view->owner == frame_id() && view->controller) moved.push_back(view->controller);
+    for (auto &controller : moved) controller->NotifyParentWindowPositionChanged();
 }
 
 extern "C" uint64_t nw_source(uint32_t id, uint8_t *out, size_t len) { return copy_out(text_of(page_of(id), &ICoreWebView2::get_Source), out, len); }
+
+// The engine owns the read-only callback buffer. Our copy is wiped after delivery.
+static void json_done(uint32_t id, uint32_t tag, HRESULT hr, LPCWSTR json) {
+    size_t units = json ? wcsnlen(json, MAX_MESSAGE + 1) : 0;
+    bool fits = SUCCEEDED(hr) && json && units <= MAX_MESSAGE;
+    auto text = fits ? std::make_unique<PrivateText>(json, units) : nullptr;
+    ask_web({.kind = ON_DONE, .view = id, .a = tag, .b = fits}, std::move(text), {});
+}
 
 // Runs a script in a page or one of its frames. With a tag, a DONE event has what it gave.
 extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t *script, size_t len) {
@@ -588,8 +645,7 @@ extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t 
     std::wstring js = wide(script, len);
     ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> done;
     if (tag) done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>([=](HRESULT hr, LPCWSTR json) {
-        bool fits = json && wcsnlen(json, MAX_MESSAGE + 1) <= MAX_MESSAGE;
-        ask({.kind = ON_DONE, .view = id, .a = tag, .b = SUCCEEDED(hr) && fits}, fits ? narrow(json) : std::string());
+        json_done(id, tag, hr, json);
         return S_OK;
     });
     if (!frame) return SUCCEEDED(view->web->ExecuteScript(js.c_str(), done.Get()));
@@ -597,9 +653,28 @@ extern "C" bool nw_run(uint32_t id, uint32_t frame, uint32_t tag, const uint8_t 
     return at != view->frames.end() && SUCCEEDED(at->second->ExecuteScript(js.c_str(), done.Get()));
 }
 
+// A password may appear in a JSON value sent to a panel or to an isolated
+// JavaScript world. The caller owns the UTF-8 bytes and clears them separately.
+struct PrivateWide {
+    std::vector<wchar_t> text;
+    PrivateWide(const uint8_t *bytes, size_t len) {
+        if (!bytes || !len || len > INT_MAX || memchr(bytes, 0, len)) return;
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, nullptr, 0);
+        if (!n) return;
+        text.resize((size_t)n + 1);
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, text.data(), n) != n) text[0] = 0;
+    }
+    PrivateWide(const PrivateWide &) = delete;
+    PrivateWide &operator=(const PrivateWide &) = delete;
+    ~PrivateWide() { if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t)); }
+    bool valid() const { return !text.empty() && text.front(); }
+};
+
 extern "C" bool nw_post(uint32_t id, const uint8_t *json, size_t len) {
     ICoreWebView2 *web = page_of(id);
-    return web && SUCCEEDED(web->PostWebMessageAsJson(wide(json, len).c_str()));
+    if (!web) return false;
+    PrivateWide value(json, len);
+    return value.valid() && SUCCEEDED(web->PostWebMessageAsJson(value.text.data()));
 }
 
 // A script that every new document starts with. The one in slot 1 replaces the one before it, and
@@ -675,14 +750,26 @@ extern "C" void nw_wake(uint32_t id) {
 
 extern "C" bool nw_sleeping(uint32_t id) { return flag_of(as<ICoreWebView2_3>(page_of(id)).Get(), &ICoreWebView2_3::get_IsSuspended); }
 
-// Asks for the list of pages that back and forward lead to. A DONE event has it as JSON.
-extern "C" bool nw_steps(uint32_t id, uint32_t tag) {
+static bool call(uint32_t id, uint32_t tag, LPCWSTR method, LPCWSTR params) {
     ICoreWebView2 *web = page_of(id);
-    return web && SUCCEEDED(web->CallDevToolsProtocolMethod(L"Page.getNavigationHistory", L"{}",
+    return web && SUCCEEDED(web->CallDevToolsProtocolMethod(method, params,
         Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([=](HRESULT hr, LPCWSTR json) {
-            ask({.kind = ON_DONE, .view = id, .a = tag, .b = SUCCEEDED(hr)}, narrow(json));
+            json_done(id, tag, hr, json);
             return S_OK;
         }).Get()));
+}
+
+// Uses only this WebView's own protocol endpoint. Blood supplies the method,
+// parameters and request tag and checks the current document at every step.
+extern "C" bool nw_call(uint32_t id, uint32_t tag, const uint8_t *method, size_t method_len, const uint8_t *params, size_t len) {
+    if (method_len > 256 || len > MAX_MESSAGE) return false;
+    PrivateWide name(method, method_len), data(params, len);
+    return name.valid() && data.valid() && call(id, tag, name.text.data(), data.text.data());
+}
+
+// Asks for the list of pages that back and forward lead to. A DONE event has it as JSON.
+extern "C" bool nw_steps(uint32_t id, uint32_t tag) {
+    return call(id, tag, L"Page.getNavigationHistory", L"{}");
 }
 
 // Asks for the site's icon. An ICON event has the pixels. False when the site has none.

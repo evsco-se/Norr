@@ -2,13 +2,15 @@
 namespace app
 
 /// A message from one of the pages or from the start page.
-fn App.own_page_says(mut a: App, i: u64, text: str) needs { Desk } {
+fn App.own_page_says(mut a: App, i: u64, data: Incoming) needs { Desk } {
     let to = a.tabs[i].id
     let page = a.tabs[i].actual_url() ?? ""
-    if page == HOME { return a.start_page_says(to, text) }
+    if page == HOME { return a.start_page_says(to, data.text) }
     let .Some(name) = norr.user.page_name(page) else { return }
     let problem = try {
-        a.page_command(to, name, message(text)?)?
+        let m = message(data.text)?
+        a.check_sender(to, data, m)?
+        a.page_command(to, name, m, data.envelope)?
         ""
     } catch {
         norr.user.Refused { text } => text
@@ -17,7 +19,7 @@ fn App.own_page_says(mut a: App, i: u64, text: str) needs { Desk } {
     if !problem.is_empty() { a.say_error(to, problem) }
 }
 
-priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
+priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor, envelope: [u8]) needs { Desk } fails { norr.user.Refused, norr.script.Refused } {
     let cmd = text_in(m, "cmd")?
     if page == "om" {
         if cmd != "ready" { fail norr.user.Refused { text: BAD } }
@@ -37,10 +39,6 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) nee
         }
         "settingsSet" => {
             let key = text_in(m, "key")?
-            if key == "browser_ai" {
-                a.say_settings(to)
-                fail norr.user.Refused { text: "AI-assistenten finns inte i Norr-Blood." }
-            }
             a.settings.set(key, value_in(m, "value")?)?
             a.settings_changed(key)
             a.say_settings(to)
@@ -55,7 +53,7 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) nee
             let host = text_in(m, "host")?
             a.settings.exceptions.retain { e => e != host }
             a.unsaved.settings = true
-            for t in mut a.tabs { t.forget_rules() }
+            a.forget_rules()
             a.say_settings(to)
         }
         "pickFolder" => {
@@ -91,18 +89,32 @@ priv fn App.page_command(mut a: App, to: u32, page: str, m: std.json.Cursor) nee
             a.open_beside(url.text, true)
         }
         "scripts" => a.act(.Scripts)
-        "bookmarkOpen" | "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" | "bookmarkIcons" | "historyList" | "historyRemove" | "historyClear" | "historyOpen" => a.panel_command(to, m)?
-        "privacyLock" | "privacyAdd" | "privacyRemove" | "privacyUnlock" | "scriptList" | "scriptDelete" => a.panel_command(to, m)?
-        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultReveal" | "vaultCancel" => a.panel_command(to, m)?
+        "bookmarkOpen" | "bookmarkSave" | "bookmarkMove" | "bookmarkDelete" | "bookmarkIcons" | "historyList" | "historyRemove" | "historyClear" | "historyOpen" => a.panel_command(to, m, envelope)?
+        "privacyLock" | "privacyAdd" | "privacyRemove" | "privacyUnlock" | "scriptList" | "scriptDelete" => a.panel_command(to, m, envelope)?
+        "vaultList" | "vaultSave" | "vaultDelete" | "vaultGenerate" | "vaultReveal" | "vaultCancel" => a.panel_command(to, m, envelope)?
         _ => fail norr.user.Refused { text: BAD }
     }
 }
 
 /// A setting has another value, or all of them when `key` is empty.
-priv fn App.settings_changed(mut a: App, key: str) needs { Desk } {
+fn App.settings_changed(mut a: App, key: str) needs { Desk } {
     let all = key.is_empty()
     a.unsaved.settings = true
     if all || key == "ui_theme" || key == "language" || key == "accent" { a.refresh_appearance() }
+    let original = a.frame
+    for id in a.frames() {
+        if a.switch_to(id) { a.apply_setting(key) }
+    }
+    let _ = a.switch_to(original)
+    if key == "filter_ublock" || key == "filter_swedish" || key == "filter_updates" { a.update_filters(false) }
+}
+
+priv fn App.apply_setting(mut a: App, key: str) needs { Desk } {
+    let all = key.is_empty()
+    if all || key == "browser_ai" {
+        if !a.settings.browser_ai { a.disable_ai() }
+        if a.panel.page != 0 { a.say_state(a.panel.page, "update") }
+    }
     if all || key == "sidebar" { a.window.keep_wide = !all && a.settings.sidebar }
     if all || key == "vertical_tabs" || key == "sidebar" || key == "bookmark_bar" { a.resize() }
     if all || key == "search_engine" || key == "search_custom" { a.apply_theme() }
@@ -110,7 +122,6 @@ priv fn App.settings_changed(mut a: App, key: str) needs { Desk } {
         if a.tabs.find_index({ t => t.ready && !t.private }) is .Some(i) { a.apply_profile(a.tabs[i].id) }
     }
     if (all || key == "sleep_tabs") && !a.settings.sleep_tabs { a.wake_all() }
-    if key == "filter_ublock" || key == "filter_swedish" || key == "filter_updates" { a.update_filters(false) }
     a.redraw()
 }
 
@@ -194,10 +205,18 @@ fn App.say_settings(a: App, to: u32) needs { Web, std.sys.Fs, std.sys.Env } {
     }))
 }
 
-/// Tells the first of Norr's own pages that is open, after something in the background.
+/// A filter update can complete after the user has switched windows or moved the
+/// settings tab. Check the current document before sending profile details.
 fn App.refresh_settings_page(a: App) needs { Web, std.sys.Fs, std.sys.Env } {
-    for t in a.tabs {
-        if norr.user.page_name(t.actual_url() ?? "") is .Some(_) { return a.say_settings(t.id) }
+    a.refresh_pages(a.tabs)
+    for frame in a.others { a.refresh_pages(frame.tabs) }
+}
+
+priv fn App.refresh_pages(a: App, tabs: [Tab]) needs { Web, std.sys.Fs, std.sys.Env } {
+    for t in tabs {
+        if t.private || !t.ready { continue }
+        let name = norr.user.page_name(t.actual_url() ?? "") ?? ""
+        if name == "installningar" || name == "skydd" { a.say_settings(t.id) }
     }
 }
 
@@ -357,7 +376,12 @@ priv fn App.start_command(mut a: App, to: u32, text: str) -> StartNews needs { D
 /// Shows the new settings on every open start page.
 priv fn App.update_start_pages(a: App) needs { Web } {
     let news = std.json.encode<StartNews>(StartNews { event: "startUpdated", value: .Some(a.settings.start_page.clone()) })
-    for t in a.tabs {
+    update_starts(a.tabs, news)
+    for frame in a.others { update_starts(frame.tabs, news) }
+}
+
+priv fn update_starts(tabs: [Tab], news: str) needs { Web } {
+    for t in tabs {
         if !t.private && t.actual_url() == .Some(HOME) { let _ = Web.post(t.id, news) }
     }
 }

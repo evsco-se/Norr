@@ -14,6 +14,7 @@ enum Act {
     Bar(u64)
     Add
     AddPrivate
+    NewWindow
     Tabs
     SiteIcon
     Minimize
@@ -43,7 +44,12 @@ enum Act {
     ToggleBar
     ViewSource
     PictureInPicture
+    Cast
+    CastVideo
+    CastScreen
     Menu
+    Vault
+    Assistant
     Scripts
     Next
     Previous
@@ -276,6 +282,24 @@ fn Layout.hit(l: Layout, x: f32, y: f32) -> Act {
     if y < (if l.vertical { TOOLBAR } else { TAB_ROW }) && l.top > 0.0 { .Caption } else { .None }
 }
 
+/// What can change when a control gains or loses its highlight. The close
+/// button also lights its tab. No control paints the bare caption or address.
+fn Layout.hover_area(l: Layout, what: Act) -> Area {
+    match what {
+        .None | .Caption | .Address => NOWHERE
+        .Bar(_) => l.bar
+        .Add => l.add
+        .Tab(i) | .CloseTab(i) => {
+            for t in l.tabs { if t.index == i { return t.area } }
+            NOWHERE
+        }
+        _ => {
+            for b in l.buttons { if b.act == what { return b.area } }
+            NOWHERE
+        }
+    }
+}
+
 /// The place in the list that a tab gets when it is dropped here.
 fn Layout.slot(l: Layout, x: f32, y: f32) -> Option<u64> {
     let next: u64 = 0
@@ -304,9 +328,4 @@ fn Layout.slot_at(l: Layout, slot: u64) -> f32 {
     }
     if l.vertical { return l.start + l.tabs.len().to_f32() * SIDE_ROW }
     l.add.x - 3.0
-}
-
-/// Pinned tabs stay before the others.
-fn allowed_slot(slot: u64, pinned: bool, pins: u64, count: u64) -> u64 {
-    if pinned { std.num.min(slot, pins) } else { std.num.min(std.num.max(slot, pins), count) }
 }

@@ -1,0 +1,226 @@
+/// The network-free cases from scripts/ai.rs, scripts/ai/local.rs and panel/code.rs.
+/// Every key and provider reply here is synthetic.
+namespace app
+
+priv const AI_SERVER: str = "http://LOCALHOST:11434/v1/chat/completions"
+priv const AI_REPLY: str = r#"{"choices":[{"message":{"content":"Hej världen"}}]}"#
+priv const AI_LIST: str = r#"{"data":[{"id":"local:7b"},{"id":null},{"id":"local:7b"},{"id":"demo"}]}"#
+priv const AI_JOB: str = r#"{"status":"downloading","job_id":"job_123","total_size_bytes":800}"#
+
+test "AI local endpoints accept literal loopback only, without credentials or URL aliases" {
+    let host = ai_endpoint("ollama", AI_SERVER)?
+    assert !host.secure && host.host == "127.0.0.1" && host.port == 11434 && host.path == "/v1/chat/completions"
+    assert ai_endpoint("lmstudio", "http://[::1]:8000/v1/chat/completions")?.host == "[::1]"
+    assert ai_endpoint("lmstudio", "https://127.23.0.7:8080/")?.secure
+    assert ai_endpoint("custom", "https://example.test/x")?.port == 443
+    assert (try ai_endpoint("custom", AI_SERVER)) is .Err(_)
+    for bad in [
+        "http://example.test/v1", "http://127.1/v1", "http://2130706433/v1", "http://0x7f000001/",
+        "http://127.00.0.1/", "http://127.0.0.1.evil.test/", "http://127.test/", "http://127.0.0.1./",
+        "http://localhost@evil.test/", "http://%6cocalhost/", "http://[::2]/", "http://[0:0:0:0:0:0:0:1]/",
+        "http://[::ffff:127.0.0.1]/", "https://user:pw@example.test/v1", "https://@example.test/",
+        "https://example.test/?api_key=abc", "https://example.test/#fragment", "https://example.test/abc\r\nInjected: value",
+        "https:example.test/https://another.test/", "file:///C:/test", "https://example.test:0/v1",
+        "https://example.test:65536/v1", "https:///example.test/", "https://example.test//evil.test/",
+        "https://example.test/a\u{a0}b", "https://example.test\\bad",
+    ] {
+        assert (try ai_endpoint("ollama", bad)) is .Err(_)
+        assert (try ai_endpoint("custom", bad)) is .Err(_)
+    }
+}
+
+test "AI named providers use exact addresses and model lists preserve the provider base" {
+    for (provider, endpoint, path) in [
+        ("openai", "https://api.openai.com/v1/chat/completions", "/v1/models"),
+        ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "/api/v1/models"),
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "/v1beta/openai/models"),
+        ("anthropic", "https://api.anthropic.com/v1/messages", "/v1/models"),
+    ] {
+        assert ai_models_endpoint(provider, endpoint, false)?.path == path
+        assert (try ai_endpoint(provider, "https://other.test/v1/chat/completions")) is .Err(_)
+        assert (try ai_endpoint(provider, "$endpoint/more")) is .Err(_)
+        assert (try ai_endpoint("unknown", endpoint)) is .Err(_)
+        assert (try ai_endpoint("ollama", endpoint)) is .Err(_)
+        assert (try ai_headers(provider, [])) is .Err(_)
+    }
+    assert (try ai_models_endpoint("custom", "https://example.test/other", false)) is .Err(_)
+}
+
+test "AI headers reject control bytes, spaces and oversized keys, without quoting the key" {
+    assert ai_valid_key([]) && ai_valid_key(b"!~")
+    assert ai_valid_key(std.text.repeat("a", 4096)) && !ai_valid_key(std.text.repeat("a", 4097))
+    for bad in ["a\r\nheader: value", "two words", "a\tb", "Å", "\u{7f}"] {
+        assert !ai_valid_key(bad) && (try ai_headers("custom", bad)) is .Err(_)
+    }
+    let base = "Content-Type: application/json\r\nAccept: application/json\r\n"
+    assert std.bytes.eq(ai_headers("ollama", [])?, base)
+    assert std.bytes.eq(ai_headers("lmstudio", b"test")?, "${base}Authorization: Bearer test\r\n")
+    assert std.bytes.eq(ai_headers("anthropic", b"test")?, "${base}anthropic-version: 2023-06-01\r\nx-api-key: test\r\n")
+    ai_http(200)?
+    ai_http(299)?
+    let .Err(error) = try ai_http(307) else { assert false
+        return }
+    assert error.text == "AI-tjänsten svarade med HTTP 307. Omdirigeringar tillåts inte."
+    assert (try ai_http(401)) is .Err(_)
+}
+
+test "AI chat validates each role, byte limits and the entire history" {
+    let valid = AiMessage { role: "user", content: "Hej" }
+    let max = AiMessage { role: "user", content: std.text.repeat("å", 32768) }
+    assert (try ai_payload("ollama", "demo", "", [max.clone(), max.clone()])) is .Ok(_)
+    assert (try ai_payload("ollama", "demo", "x", [max.clone(), max.clone()])) is .Err(_)
+    assert (try ai_payload("ollama", "demo", "", Vec.filled(61, valid.clone()))) is .Err(_)
+    assert (try ai_payload("ollama", "demo", std.text.repeat("x", 8193), [valid.clone()])) is .Err(_)
+    assert (try ai_payload("ollama", "demo", "", [])) is .Err(_)
+    for model in ["", "  ", "one\nmodel", std.text.repeat("a", 257)] {
+        assert (try ai_payload("ollama", model, "", [valid.clone()])) is .Err(_)
+    }
+    for text in ["", "\t", "\u{0}", std.text.repeat("x", 65537)] {
+        assert (try ai_payload("ollama", "demo", "", [AiMessage { role: "user", content: text.clone() }])) is .Err(_)
+    }
+    assert (try ai_payload("ollama", "demo", "", [AiMessage { role: "system", content: "extra" }])) is .Err(_)
+    assert (try std.json.decode<AiMessage>(r#"{"role":"user","content":"x","extra":true}"#)) is .Err(_)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SampleChat {
+    model: str
+    stream: bool
+    messages: Vec<AiMessage>
+    system: Option<str>
+    max_tokens: Option<u32>
+}
+
+test "AI native Anthropic format uses only text blocks, other providers prepend the system message" {
+    let messages = [AiMessage { role: "user", content: "Hej" }, AiMessage { role: "assistant", content: "Hej!" }]
+    let body = std.json.decode<SampleChat>(ai_payload("anthropic", "demo", "System", messages)?)?
+    assert body.model == "demo" && !body.stream && body.messages == messages
+    assert body.system == .Some("System") && body.max_tokens == .Some(4096)
+    let blocks = r#"{"content":[{"type":"text","text":"Rad 1"},{"type":"tool_use","text":"ignored"},{"type":"text","text":"Rad 2"}]}"#
+    assert ai_answer("anthropic", blocks)? == "Rad 1\nRad 2"
+    let plain = std.json.decode<SampleChat>(ai_payload("lmstudio", "demo", "System", messages)?)?
+    assert plain.system is .None && plain.max_tokens is .None && !plain.stream
+    assert plain.messages.len() == 3 && plain.messages[0] == AiMessage { role: "system", content: "System" }
+    assert plain.messages[1] == messages[0] && plain.messages[2] == messages[1]
+    assert ai_answer("ollama", AI_REPLY)? == "Hej världen"
+    assert (try ai_answer("ollama", AI_REPLY.replace("Hej världen", std.text.repeat("x", 65537)))) is .Err(_)
+    for bad in ["", "[]", "{}", r#"{"error":"private echo"}"#, AI_REPLY.replace("Hej världen", " "), std.text.repeat("a", 1_048_577)] {
+        let .Err(error) = try ai_answer("ollama", bad) else { assert false
+            return }
+        assert (try error.text.find("private echo")) is .Err(_)
+    }
+}
+
+test "AI installed models use the exact local endpoint and do not include cloud or embedding entries" {
+    assert ai_models_endpoint("ollama", AI_SERVER, true)?.path == "/api/tags"
+    assert ai_models_endpoint("ollama", AI_SERVER, false)?.path == "/v1/models"
+    assert ai_models_endpoint("lmstudio", AI_SERVER, true)?.path == "/v1/models"
+    for bad in [
+        "https://example.test/v1/chat/completions", "http://localhost:1234/a/../v1/chat/completions",
+        "http://localhost/%2e/v1/chat/completions", "http://localhost/sub/v1/chat/completions",
+        "http://localhost:11434/v1/chat/completions?key=oops", "http://localhost:1234/a/../v1/chat/completions#x",
+    ] { assert (try ai_models_endpoint("lmstudio", bad, true)) is .Err(_) }
+    assert (try ai_models_endpoint("custom", "https://127.0.0.1/v1/chat/completions", true)) is .Err(_)
+    provide { std.sys.Host } {
+        let tags = r#"{"models":[{"model":"demo:1"},{"name":"demo:1"},{"name":"other:cloud"},{"name":"demo3:2b-CLOUD"},{"name":"else","remote_host":"https://cloud"},{"name":"service","remote_model":"demo"},{"name":"opaque","type":"embedding"}]}"#
+        assert ai_models("ollama", tags, true)? == ["demo:1"]
+        assert ai_models("ollama", AI_LIST, false)? == ["local:7b", "demo"]
+        assert ai_models("lmstudio", r#"{"data":[]}"#, true)?.is_empty()
+        let many = ["{\"id\":\"model$n\"}" for n in 0..1030]
+        let joined = std.text.join(many, ",")
+        let full = ai_models("openai", "{\"data\":[$joined]}", false)?
+        assert full.len() == 1024 && full[0] == "model0" && full[1023] == "model1023"
+        assert (try ai_models("ollama", r#"{"data":[]}"#, false)) is .Err(_)
+        assert (try ai_models("ollama", r#"{"models":false}"#, true)) is .Err(_)
+    }
+}
+
+test "AI installation sends catalog names only and uses the matching runtime" {
+    assert ai_local_model("ollama", "qwen2.5-coder:1.5b") && ai_local_model("ollama", "gemma3")
+    assert ai_local_model("lmstudio", "qwen/qwen3-4b")
+    for bad in ["", "http://remote.test/path", "a::b", "..", "-x", "qwen/../a", "evil.test/abc", "bob/name/extra",
+        "name?flag", "abc:cloud", "abc:4b-CLOUD", "abc-cloud:1", std.text.repeat("a", 129)] {
+        assert !ai_local_model("ollama", bad) && !ai_local_model("lmstudio", bad)
+    }
+    let (a, first) = ai_install("ollama", AI_SERVER, "demo:4b")?
+    assert a.path == "/api/pull" && first == r#"{"model":"demo:4b","stream":true}"#
+    let (b, second) = ai_install("lmstudio", AI_SERVER, "org/model")?
+    assert b.path == "/api/v1/models/download" && second == r#"{"model":"org/model"}"#
+}
+
+test "AI Ollama accepts split UTF-8 per layer but requires one final success" {
+    let data: [u8] = "{\"status\":\"hämtar\",\"completed\":1,\"total\":5000000000}\r\n\n{\"status\":\"success\"}"
+    let pull = AiPull {}
+    let reports: Vec<AiProgress> = []
+    for byte in data {
+        for p in pull.feed([byte])? { reports.push(p.clone()) }
+    }
+    assert pull.finish()?.is_empty()
+    assert reports == [AiProgress { label: "Hämtar modelldel…", done: 1, total: 5_000_000_000 }]
+    let another = AiPull {}
+    let labels = another.feed("{\"status\":\"pulling manifest\"}\n{\"status\":\"verifying sha256 digest\"}\n{\"status\":\"writing manifest\"}\n{\"status\":\"success\"}\n")?
+    assert labels.len() == 3 && labels[0].label == "Läser modellinformation…" && labels[1].label == "Kontrollerar filerna…" && labels[2].label == "Sparar modellen…"
+    assert another.finish()?.is_empty()
+    for bad in [r#"{"status":"pulling","total":2,"completed":2}"#, r#"{"error":"private echo"}"#, "bad",
+        "{\"status\":\"success\"}\n{\"status\":\"success\"}", r#"{"status":"success","error":"private echo"}"#] {
+        let stream = AiPull {}
+        let failed: Option<()> = try {
+            let _ = stream.feed(bad)?
+            let _ = stream.finish()?
+        }
+        assert failed is .None
+    }
+    let large = AiPull {}
+    let block = std.text.repeat("a", 8192)
+    for _ in 0..8 { let _ = large.feed(block)? }
+    assert (try large.feed(b"x")) is .Err(_)
+}
+
+test "AI LM Studio polls only the initial validated job and retains the total" {
+    let lm = AiLm {}
+    let .Some(first) = lm.status(AI_JOB)? else { assert false
+        return }
+    assert first.done == 0 && first.total == 800
+    assert lm.path == "/api/v1/models/download/status/job_123"
+    let .Some(second) = lm.status(r#"{"status":"downloading","job_id":"other","downloaded_bytes":235}"#)? else { assert false
+        return }
+    assert lm.path == "/api/v1/models/download/status/job_123" && second.done == 235 && second.total == 800
+    assert lm.status(r#"{"status":"completed"}"#)? is .None
+    let fresh = AiLm {}
+    assert fresh.status(r#"{"status":"already_downloaded"}"#)? is .None
+    for bad in ["", "../../other", "x?y", "x#z", "x.y", "å", std.text.repeat("j", 129)] {
+        let test_job = AiLm {}
+        assert (try test_job.status(AI_JOB.replace("job_123", bad))) is .Err(_)
+    }
+    for bad in [r#"{"status":"paused"}"#, r#"{"status":"failed","error":"private echo"}"#, r#"{"status":"unknown"}"#,
+        r#"{"status":"failed","status":"completed"}"#, r#"{"status":"downloading","job_id":"one","job_id":"two"}"#] {
+        let test_job = AiLm {}
+        assert (try test_job.status(bad)) is .Err(_)
+    }
+}
+
+test "AI parsers reject random bytes and damaged JSON without exposing the input" {
+    provide { std.sys.Host } {
+        let random = std.rand.seeded(49031)
+        for _ in 0..2000 {
+            let bytes: Vec<u8> = [random.below(256).to_u8() for _ in 0..random.below(80)]
+            let value = std.text.from_utf8_lossy(bytes)
+            let _ = try ai_endpoint("ollama", "http://$value/v1/chat/completions")
+            let _ = try ai_endpoint("custom", "https://$value")
+            let _ = ai_local_model("ollama", value)
+            let _ = ai_local_model("lmstudio", value)
+            let _ = try ai_headers("custom", bytes)
+            let _ = try ai_answer("custom", bytes)
+            let _ = try ai_answer("ollama", AI_REPLY.replace("Hej världen", value))
+            let _ = try ai_answer("anthropic", bytes)
+            let _ = try ai_models("ollama", bytes, true)
+            let _ = try ai_models("lmstudio", AI_LIST.replace("demo", value), false)
+            let lm = AiLm {}
+            let _ = try lm.status(AI_JOB.replace("job_123", value))
+            let pull = AiPull {}
+            let _ = try pull.feed(bytes)
+            let _ = try pull.finish()
+        }
+    }
+}

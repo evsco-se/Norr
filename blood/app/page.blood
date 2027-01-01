@@ -35,7 +35,10 @@ fn json_text(text: str) -> str { std.json.encode<str>(text) }
 fn App.engine_ready(mut a: App, result: i64) needs { Desk } {
     if result < 0 { return a.post(.Fatal("Kunde inte starta WebView2. Kontrollera installationen och profilmappen.")) }
     a.ready = true
-    for i in 0..a.tabs.len() { a.connect(i) }
+    for frame in a.frames() {
+        if !a.switch_to(frame) { continue }
+        for i in 0..a.tabs.len() { a.connect(i) }
+    }
     // One page was made before it was known which tabs there are.
     Web.drop_spare()
 }
@@ -81,6 +84,7 @@ fn App.ask_go(mut a: App, i: u64, e: Event, url: str) -> bool needs { Desk } {
         return false
     }
     if a.tabs[i].trip != e.a {
+        if i == a.active { a.lock_vault() }
         a.tabs[i].trip = e.a
         a.tabs[i].wake()
         a.tabs[i].rest.reloadable = false
@@ -146,8 +150,8 @@ fn App.content_begins(mut a: App, i: u64, trip: i64) needs { Desk } {
     let page = a.tabs[i].page.clone()
     if page.starts_with(HOME) || !is_web(page) || a.tabs[i].source.is_shown() || !a.protects(a.tabs[i].private, page) { return }
     if a.find_hiding(i) {
-        let css = json_text(a.hiding_css(i))
-        let _ = Web.run(id, 0, TAG_EARLY, "$EARLY_CSS(${json_text(page)}, $css)")
+        let .Some(h) = a.tabs[i].hiding else { return }
+        let _ = Web.run(id, 0, TAG_EARLY, "$EARLY_CSS(${json_text(page)}, ${h.quoted})")
     }
 }
 
@@ -201,7 +205,7 @@ priv const SOURCE_THEME: str = r"
 "
 
 /// Adds the page to the history.
-fn App.note_visit(mut a: App, i: u64) needs { std.sys.Clock } {
+fn App.note_visit(mut a: App, i: u64) needs { std.sys.Clock, std.sys.Fs, norr.user.Seal } {
     if a.tabs[i].private { return }
     let .Some(url) = a.tabs[i].actual_url() else { return }
     if url == HOME || a.needs_private(url) { return }
@@ -249,12 +253,12 @@ fn App.page_says(mut a: App, i: u64, e: Event) needs { Desk } {
     }
     let top = a.tabs[i].page.clone()
     if a.tabs[i].is_own() {
-        if norr.user.page_name(from) is .Some(_) { a.post(.Message(id, trip, e.words())) }
+        if norr.user.page_name(from) is .Some(name) && norr.user.page_name(top) == .Some(name) { a.receive_own(id, trip, e) }
         return
     }
     let on_start_page = a.tabs[i].is_home() && from == HOME && top == HOME
     if e.a == 0 {
-        if on_start_page && !a.tabs[i].private && !a.tabs[i].source.is_shown() { a.post(.Message(id, trip, e.words())) }
+        if on_start_page && !a.tabs[i].private && !a.tabs[i].source.is_shown() { a.post(.Message(id, trip, Incoming { text: e.words() })) }
         return
     }
     let text = e.words()

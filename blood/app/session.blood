@@ -4,6 +4,7 @@ namespace app
 /// Opens the first tabs. `start` is the address that Norr was started with, and `alone` leaves
 /// the tabs from last time out.
 fn App.start_session(mut a: App, start: Option<str>, alone: bool) needs { Desk } {
+    a.holds_session = true
     let old = norr.user.Session {}
     if (try a.store.session()) is .Ok((saved, closed)) {
         a.closed = [url.clone() for url in closed if norr.user.is_restorable(url) && !a.domains.covers(url)]
@@ -88,18 +89,39 @@ fn App.restore_tabs(mut a: App, saved: [norr.user.SavedTab], active: u64) needs 
 }
 
 /// Saves which tabs are open, if that has changed.
-fn App.save_session(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+fn App.save_session(mut a: App) needs { Win, std.sys.Fs, norr.user.Seal } {
+    if !a.holds_session || a.flight is .Some(_) { return }
+    a.refresh_domains()
     let now = norr.user.Session {}
-    for i in 0..a.tabs.len() {
-        let t = a.tabs[i]
-        if t.private || t.is_home() || !norr.user.is_restorable(t.url) || a.needs_private(t.url) { continue }
-        if i <= a.active { now.active = now.tabs.len() }
-        now.tabs.push(norr.user.SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned })
+    if a.others.is_empty() {
+        add_session(mut now, a.domains, a.tabs, a.active, true)
+    } else {
+        let ids = a.frames()
+        let front = Win.foreground()
+        if !ids.contains(front) { front = ids[0] }
+        for id in ids {
+            if id == a.frame {
+                add_session(mut now, a.domains, a.tabs, a.active, id == front)
+            } else if a.others.find_index({ f => f.frame == id }) is .Some(n) {
+                let f = a.others[n]
+                add_session(mut now, a.domains, f.tabs, f.active, id == front)
+            }
+        }
     }
     if now == a.saved_session { return }
     // The tabs from last time are kept until there is something to put in their place.
     if now.tabs.is_empty() && !a.previous.is_empty() { return }
     if (try a.store.save_session(now)) is .Ok(_) { a.saved_session = now }
+}
+
+priv fn add_session(mut now: norr.user.Session, domains: norr.user.PrivateDomains, tabs: [Tab], active: u64, front: bool) {
+    for i in 0..tabs.len() {
+        if now.tabs.len() >= norr.user.MAX_SAVED_TABS { return }
+        let t = tabs[i]
+        if t.private || t.is_home() || !norr.user.is_restorable(t.url) || (!t.url.starts_with(HOME) && domains.covers(t.url)) { continue }
+        if front && i <= active { now.active = now.tabs.len() }
+        now.tabs.push(norr.user.SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned })
+    }
 }
 
 /// Saves what has changed. The user is told once when that is not possible.
@@ -133,6 +155,7 @@ fn App.save_history(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
 fn App.tick(mut a: App) needs { Desk } {
     a.ticks += 1
     a.scripts_tick()
+    a.vault_tick()
     a.save_history()
     a.save_session()
     if a.ticks % 2 == 0 { a.save_icons() }
@@ -154,8 +177,10 @@ priv fn App.remember_window(mut a: App) needs { Win } {
 /// The user wants to close the window.
 fn App.ask_close(mut a: App) needs { Desk } {
     if a.closing { return }
-    let _ = a.end_drag(.None)
-    if a.downloads.any_active() {
+    let id = a.frame
+    let _ = a.cancel_drag()
+    if !a.switch_to(id) { return }
+    if a.others.is_empty() && a.downloads.any_active() {
         return Win.notice(ASKS_TO_QUIT, a.tr("En fil hämtas fortfarande. Vill du avsluta Norr och avbryta hämtningen?"), 2)
     }
     a.close_window()
@@ -165,14 +190,43 @@ fn App.close_window(mut a: App) needs { Desk } {
     if a.closing { return }
     a.hide_menu()
     a.hide_panel()
-    a.closing = true
+    a.stop_install()
     if a.tabs.any({ t => !t.private }) { a.remember_window() }
     a.save_session()
     a.save()
     a.save_icons()
+    a.release_pages()
+    if !a.others.is_empty() { return a.discard_empty() }
+    a.closing = true
+    Win.task_clear()
+    Win.destroy_frame()
+}
+
+priv fn App.release_pages(mut a: App) needs { Win, Web } {
     Win.timer(TICK_TIMER, 0)
     Win.timer(PAINT_TIMER, 0)
-    for t in a.tabs { Web.close(t.id) }
+    for t in a.tabs {
+        Web.close(t.id)
+        if t.window != 0 { let _ = Web.adopt(t.window, 0) }
+        a.icons.forget_tab(t.id)
+    }
     a.tabs = []
-    Win.act(DESTROY)
+}
+
+/// A lost browser process affects all windows. Keep the complete snapshot.
+fn App.close_all(mut a: App) needs { Desk } {
+    if a.closing { return }
+    let _ = a.cancel_drag()
+    a.save_session()
+    a.save()
+    a.save_icons()
+    a.closing = true
+    for id in a.frames() {
+        if !a.switch_to(id) { continue }
+        a.hide_menu()
+        a.hide_panel()
+        a.release_pages()
+        Win.task_clear()
+        Win.destroy_frame()
+    }
 }

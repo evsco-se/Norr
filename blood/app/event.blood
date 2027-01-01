@@ -28,7 +28,8 @@ const DROP_LEFT: u32 = 14
 const DROPPED: u32 = 15
 /// The mouse in the menu, as in `POINTER`.
 const IN_MENU: u32 = 16
-/// Another Norr with the same profile was asked to open an address.
+/// Another Norr with this profile requested an address (0), a normal or private window
+/// (1 or 2), or a normal or private window with an address (3 or 4) in `a`.
 const HANDED: u32 = 17
 /// `page` is the surface to draw: 0 the top, 1 the menu, 2 the side.
 const PAINT: u32 = 18
@@ -87,6 +88,12 @@ const PAGE_FOCUS: u32 = 52
 const FRAME: u32 = 53
 /// The helper has ended with the exit code `a`.
 const HELPER: u32 = 61
+/// Only from the WinRT completion queue. The request is a and success is b == 1.
+const HELLO: u32 = 62
+/// WinHTTP. a is the request, b status or a negative Windows code, c 1 for a block or 0 for EOF.
+const HTTP: u32 = 63
+/// DNS-SD or a Schannel stream. The originating frame and operation id must still match.
+const CAST: u32 = 64
 
 /// What the mouse did.
 const MOVE: u32 = 0

@@ -1,0 +1,156 @@
+/// Same cases as vault.rs, with synthetic data. Turned and Locked replace the Windows account
+/// only inside the tests. The production API receives a password already sealed at the boundary.
+namespace norr.user
+
+priv const TEST_ORIGIN: str = "https://login.example.test"
+priv const TEST_USER: str = "synthetic-user"
+priv const TEST_SECRET: str = "synthetic-Åäö-test-value-1234"
+priv const TEST_ID: str = "fedcba9876543210fedcba9876543210"
+priv const V1_ENTRY: str = r#"{"id":"fedcba9876543210fedcba9876543210","origin":"https://login.example.test","username":"synthetic-user"}"#
+priv const V1_DATA: str = r#"{"V1":[{"entry":{"id":"fedcba9876543210fedcba9876543210","origin":"https://login.example.test","username":"synthetic-user"},"protected":[0,128,255]}]}"#
+
+test "vault credentials are scoped to one explicit HTTPS origin" {
+    assert vault_origin("HTTPS://Login.EXAMPLE.test:443/a?q=@#b") == .Some(TEST_ORIGIN)
+    assert vault_origin("https://BÜCHER.test:8443/path") == .Some("https://xn--bcher-kva.test:8443")
+    assert vault_origin("https://login.example.test./") == .Some("https://login.example.test.")
+    assert vault_origin("https://[0:0:0:0:0:0:0:1]:8443/path") == .Some("https://[::1]:8443")
+    assert vault_origin("https://127.0.0.1:0/x") == .Some("https://127.0.0.1:0")
+    for bad in [
+        "", "http://login.example.test", "https://login.example.test@other.test", "https://user:pass@login.example.test",
+        "https://@login.example.test", "https:///login.example.test", "https://norr.INVALID./", "https://other.invalid",
+        "https://invalid", "https://invalid.../", "https://login.example.test:65536", "data:text/html,test",
+        "file:///C:/test", "javascript:alert(1)", "https://login.example.test\\bad", "https://login.example.test/\t",
+        "https://login.example.test/\u{0085}", " https://login.example.test",
+    ] { assert vault_origin(bad) is .None }
+}
+
+test "vault only opens the index and keeps the selected password sealed" {
+    provide { std.sys.Host, Turned } {
+        let temp = std.test.TempDir.with_prefix("norr-vault")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        assert vault_list(dir)?.is_empty()
+        let sealed = Seal.seal(TEST_SECRET)?
+        vault_put_sealed(dir, .None, TEST_ORIGIN, TEST_USER, sealed)?
+        let entries = vault_list(dir)?
+        assert entries.len() == 1
+        let e = entries[0]
+        assert e.origin == TEST_ORIGIN && e.username == TEST_USER
+        assert e.id.len() == 32 && std.enc.is_lower_hex(e.id)
+        assert std.json.encode(e) == V1_ENTRY.replace(TEST_ID, e.id)
+        let encrypted = std.sys.Fs.read(std.path.join(dir, "passwords.dpapi"))?
+        for text in [TEST_ORIGIN, TEST_USER, TEST_SECRET] {
+            assert std.bytes.find(encrypted, 0, encrypted.len(), text) == encrypted.len()
+        }
+        let index = Seal.open(encrypted)?
+        assert std.bytes.find(index, 0, index.len(), TEST_SECRET) == index.len()
+        let (user, protected) = vault_get(dir, e.id, "$TEST_ORIGIN:443/login")?
+        assert user == TEST_USER && protected == sealed
+        let matches = std.bytes.eq(Seal.open(protected)?, TEST_SECRET)
+        assert matches
+        for other in [
+            "http://login.example.test", "$TEST_ORIGIN:8443", "https://example.test", "https://sub.login.example.test",
+            "https://login.example.test.attacker.test", "https://login.example.test.",
+        ] {
+            assert (try vault_get(dir, e.id, other)) is .Err(_)
+            assert (try vault_put_sealed(dir, .Some(e.id.clone()), other, TEST_USER, sealed)) is .Err(_)
+        }
+        assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, TEST_USER, sealed)) is .Err(_)
+        assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, "second", [])) is .Err(_)
+        assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, std.text.repeat("Å", 2049), sealed)) is .Err(_)
+        assert (try vault_put_sealed(dir, .Some("missing"), TEST_ORIGIN, "second", sealed)) is .Err(_)
+        vault_put_sealed(dir, .None, TEST_ORIGIN, "second", sealed)?
+        let two = vault_list(dir)?
+        assert two.len() == 2 && two[0].id == e.id && two[1].id != e.id
+        assert (try vault_put_sealed(dir, .Some(e.id.clone()), TEST_ORIGIN, "second", sealed)) is .Err(_)
+        let updated = Seal.seal(" spaced ")?
+        vault_put_sealed(dir, .Some(e.id.clone()), TEST_ORIGIN, "updated", updated)?
+        let (name, value) = vault_get(dir, e.id, TEST_ORIGIN)?
+        assert name == "updated" && value == updated
+        vault_delete(dir, e.id)?
+        assert (try vault_get(dir, e.id, TEST_ORIGIN)) is .Err(_)
+        assert (try vault_delete(dir, e.id)) is .Err(_)
+        vault_delete(dir, two[1].id)?
+        assert vault_list(dir)?.is_empty()
+    }
+}
+
+test "vault reads and writes exactly the Rust V1 shape and never opens individual envelopes" {
+    provide { std.sys.Host, Turned } {
+        let temp = std.test.TempDir.with_prefix("norr-vault")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let path = std.path.join(dir, "passwords.dpapi")
+        std.sys.Fs.write(path, Seal.seal(V1_DATA)?)?
+        let entries = vault_list(dir)?
+        assert entries.len() == 1 && std.json.encode(entries[0]) == V1_ENTRY
+        let (name, bytes) = vault_get(dir, TEST_ID, TEST_ORIGIN)?
+        assert name == TEST_USER && bytes == [0, 128, 255]
+        vault_put_sealed(dir, .Some(TEST_ID), TEST_ORIGIN, TEST_USER, bytes)?
+        assert std.bytes.eq(Seal.open(std.sys.Fs.read(path)?)?, V1_DATA)
+    }
+}
+
+test "vault never overwrites a locked, inaccessible, oversized or damaged profile" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("norr-vault")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let path = std.path.join(dir, "passwords.dpapi")
+        provide { Turned } {
+            let sealed = Seal.seal(TEST_SECRET)?
+            std.sys.Fs.with_lock(std.path.join(dir, "passwords.lock"), .ExclusiveNonBlocking) {
+                assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, TEST_USER, sealed)) is .Err(_)
+            }?
+            assert !std.sys.Fs.exists(path)?
+            vault_put_sealed(dir, .None, TEST_ORIGIN, TEST_USER, sealed)?
+            let bytes = std.sys.Fs.read(path)?
+            bytes.truncate(bytes.len() / 2)
+            for broken in [bytes, Seal.seal("{}")?, Seal.seal(V1_DATA.replace("255", "256"))?, []] {
+                std.sys.Fs.write(path, broken)?
+                assert (try vault_list(dir)) is .Err(_)
+                assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, "second", sealed)) is .Err(_)
+                assert (try vault_delete(dir, TEST_ID)) is .Err(_)
+                assert std.sys.Fs.read(path)? == broken
+            }
+            std.sys.Fs.write(path, Vec.filled(16_777_217, 0))?
+            assert (try vault_list(dir)) is .Err(_)
+            assert (try vault_put_sealed(dir, .None, TEST_ORIGIN, "second", sealed)) is .Err(_)
+            assert std.sys.Fs.stat(path)?.len == 16_777_217
+            std.sys.Fs.write(path, Seal.seal(V1_DATA)?)?
+        }
+        let before = std.sys.Fs.read(path)?
+        provide { Locked } {
+            assert (try vault_list(dir)) is .Err(_)
+            assert (try vault_delete(dir, TEST_ID)) is .Err(_)
+            assert std.sys.Fs.read(path)? == before
+        }
+    }
+}
+
+test "vault rejects damaged fields, duplicate keys and invalid UTF-16" {
+    for broken in [
+        "", "null", "[]", "{}", r#"{"V1":null}"#, r#"{"V1":[],"V1":[]}"#, "$V1_DATA[]",
+        V1_DATA.replace("V1", "V2"), V1_DATA.replace("entry", "unknown"), V1_DATA.replace("255", "-1"),
+        V1_DATA.replace("0,128,255", ""), V1_DATA.replace("255", "256"), V1_DATA.replace(TEST_ID, "a"),
+        V1_DATA.replace(TEST_USER, r#"\ud800"#), V1_DATA.replace(TEST_ORIGIN, "http://example.test"),
+    ] { assert decode_vault(broken) is .None }
+    assert decode_vault(r#"{"V1":[]}"#) is .Some(_)
+}
+
+test "vault random authorities and damaged versioned data are safe to parse" {
+    verify.property(seed: 741, trials: 3000) { mut t =>
+        let bytes = t.vec(80) { mut t => t.draw<u8>() }
+        let text = std.text.from_utf8_lossy(bytes)
+        let ok = true
+        for candidate in [text.clone(), "https://$text/", "https://$text.example.test:$text/"] {
+            if vault_origin(candidate) is .Some(origin) {
+                ok = ok && origin.starts_with("https://") && vault_origin(origin) == .Some(origin.clone())
+            }
+        }
+        let _ = decode_vault(bytes)
+        let _ = decode_vault(V1_DATA.replace(TEST_USER, text))
+        let _ = decode_vault(V1_DATA.replace("128", text))
+        ok
+    }
+}

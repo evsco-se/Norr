@@ -62,6 +62,7 @@ pub struct Builder {
 pub fn Builder.new(key: std.crypto.SipKey, base: [u8]) -> Builder {
     let out = std.bytes.Bytes.with_capacity(6_000_000)
     out.push_bytes(base[..place(base, AT_SUFFIX_END)])
+    out.put_u32_le(AT_FORMAT, FORMAT)
     for i in AT_SUFFIX_END + 4..HEADER { out.set(i, 0) }
     Builder {
         out,
@@ -344,22 +345,24 @@ priv fn write_index(index: Index, bad: std.SecureMap<u64, ()>, header: u64, mut 
     while i < entries.len() {
         let key = entries[i] >> 32
         let start = out.len()
+        let last: u64 = 0
         while i < entries.len() && entries[i] >> 32 == key {
             let row = entries[i] & 0xFFFFFFFF
-            if is_kept(index, bad, row) { push_row(index.rows[row], mut out) }
+            if is_kept(index, bad, row) { last = push_row(index.rows[row], mut out) }
             i += 1
         }
-        if end_bucket(start, mut out) { slots.push((key.to_u32(), start.to_u32())) }
+        if end_bucket(last, mut out) { slots.push((key.to_u32(), start.to_u32())) }
     }
     let start = out.len()
+    let last: u64 = 0
     for row in index.always {
-        if is_kept(index, bad, row.to_u64()) { push_row(index.rows[row.to_u64()], mut out) }
+        if is_kept(index, bad, row.to_u64()) { last = push_row(index.rows[row.to_u64()], mut out) }
     }
     let broken = broken_masks(index, bad, out.view_of())
     for (row, mask) in index.joined {
-        if !broken.contains(mask) && is_kept(index, bad, row.to_u64()) { push_row(index.rows[row.to_u64()], mut out) }
+        if !broken.contains(mask) && is_kept(index, bad, row.to_u64()) { last = push_row(index.rows[row.to_u64()], mut out) }
     }
-    let always = if end_bucket(start, mut out) { start.to_u32() } else { 0 }
+    let always = if end_bucket(last, mut out) { start.to_u32() } else { 0 }
     write_table(slots, header, mut out)?
     out.put_u32_le(header + 8, always)
     out.put_u32_le(header + 12, if index.by_target { 1 } else { 0 })
@@ -373,19 +376,26 @@ priv fn is_kept(index: Index, bad: std.SecureMap<u64, ()>, row: u64) -> bool {
     bad.is_empty() || !bad.contains(index.ids[row])
 }
 
-priv fn push_row(r: Row, mut out: std.bytes.Bytes) {
+/// Returns the start of the row so the last one can be marked regardless of its size.
+priv fn push_row(r: Row, mut out: std.bytes.Bytes) -> u64 {
+    let start = out.len()
+    if r.mask & HOST != 0 && r.pattern_len == 0 && r.lists == 0 && r.host <= HOST_POSITION && r.host_len <= 255 {
+        out.push_u32_le(r.mask | SHORT_HOST)
+        out.push_u32_le(r.host | (r.host_len << 24))
+        return start
+    }
     out.push_u32_le(r.mask)
     out.push_u32_le(r.pattern)
     out.push_u32_le(r.pattern_len)
     out.push_u32_le(r.host)
     out.push_u32_le(r.host_len)
     out.push_u32_le(r.lists)
+    start
 }
 
-/// Marks the last rule of the bucket that began at `start`. Answers whether there was any.
-priv fn end_bucket(start: u64, mut out: std.bytes.Bytes) -> bool {
-    if out.len() == start { return false }
-    let at = out.len() - RULE
+/// Marks the last rule in a non-empty bucket.
+priv fn end_bucket(at: u64, mut out: std.bytes.Bytes) -> bool {
+    if at == 0 { return false }
     let mask = word(out, at)
     out.put_u32_le(at, mask | LAST)
     true
@@ -408,14 +418,14 @@ priv fn broken_masks(index: Index, bad: std.SecureMap<u64, ()>, file: [u8]) -> V
 
 /// Writes a hash table of keys and positions, and its place in the header.
 priv fn write_table(slots: [(u32, u32)], header: u64, mut out: std.bytes.Bytes) fails { TooLarge } {
-    let size: u64 = 8
-    while size * 2 < slots.len() * 3 { size *= 2 }
+    let size = std.num.max(8, slots.len() * 2)
     loop (tries: u64 = 0) {
         let at = out.len()
+        if at + size * 8 > 0x7FFFFFFF { fail TooLarge {} }
         out.resize(at + size * 8, 0)
-        if fill_table(slots, at, size - 1, mut out) {
+        if fill_table(slots, at, size.to_u32(), mut out) {
             out.put_u32_le(header, at.to_u32())
-            out.put_u32_le(header + 4, (size - 1).to_u32())
+            out.put_u32_le(header + 4, size.to_u32())
             return
         }
         out.truncate(at)
@@ -425,12 +435,12 @@ priv fn write_table(slots: [(u32, u32)], header: u64, mut out: std.bytes.Bytes) 
     }
 }
 
-priv fn fill_table(slots: [(u32, u32)], at: u64, mask: u64, mut out: std.bytes.Bytes) -> bool {
+priv fn fill_table(slots: [(u32, u32)], at: u64, size: u32, mut out: std.bytes.Bytes) -> bool {
     for s in slots {
-        let i = s.0.to_u64() & mask
+        let i = first_slot(s.0, size)
         let passed: u64 = 0
         while word(out, at + i * 8 + 4) != 0 {
-            i = (i + 1) & mask
+            i = next_slot(i, size)
             passed += 1
             if passed > MAX_PROBES { return false }
         }

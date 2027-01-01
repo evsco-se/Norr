@@ -4,7 +4,7 @@
 ///     facit-profil IN OUT
 namespace tools.profile
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 2 { return 2 }
     try {
@@ -46,7 +46,7 @@ priv fn text_of(url: Option<std.url.Url>) -> Option<str> {
     .Some(u.text.clone())
 }
 
-priv fn answer(q: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+priv fn answer(q: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Random } fails { std.json.Bad, std.sys.IoError } {
     let op = q.str_or("op", "")?
     let t = q.str_or("text", "")?
     match op {
@@ -216,9 +216,9 @@ priv fn history(q: std.json.Cursor) -> str fails { std.json.Bad } {
     "[${joined(rows)}]"
 }
 
-priv fn suggestions(q: std.json.Cursor) -> str fails { std.json.Bad } {
+priv fn suggestions(q: std.json.Cursor) -> str needs { std.sys.Random } fails { std.json.Bad, std.sys.IoError } {
     let text = q.str_or("text", "")?
-    let hits = norr.user.suggest(text, q.field("visits")?.decode<Vec<norr.user.Visit>>()?, q.field("bookmarks")?.decode<Vec<norr.user.Bookmark>>()?, q.u64_or("now", 0)?)
+    let hits = norr.user.suggest(text, q.field("visits")?.decode<Vec<norr.user.Visit>>()?, q.field("bookmarks")?.decode<Vec<norr.user.Bookmark>>()?, q.u64_or("now", 0)?, { _url => true })?
     let rest: Option<str> = if hits.is_empty() { .None } else { norr.user.complete(text, hits[0].url) }
     let rows: Vec<str> = ["[${json(h.title)},${json(h.url)},${h.is_bookmark}]" for h in hits]
     "{\"hits\":[${joined(rows)}],\"complete\":${json(rest)}}"

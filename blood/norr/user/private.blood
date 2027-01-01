@@ -7,19 +7,54 @@ namespace norr.user
 priv struct DomainFile { domains: Vec<str> }
 
 const DOMAIN_FILE: str = "private-domains.dpapi"
+priv const DOMAIN_LOCK: str = "private-domains.lock"
 const MAX_DOMAIN_FILE: u64 = 16_777_216
+
+@derive(Copy, Eq)
+priv enum DomainStamp {
+    Missing
+    File(i64, u64)
+    Unknown
+}
+
+priv fn domain_stamp(path: str) -> DomainStamp needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) if info.kind == .File => .File(info.modified.ns, info.len)
+        .Err(e) if e.kind is .NotFound => .Missing
+        _ => .Unknown
+    }
+}
 
 pub struct PrivateDomains {
     /// Sorted. `.None` when the file could not be read, and then every page counts as private.
     names: Option<Vec<str>>
+    priv stamp: DomainStamp = .Unknown
 }
 
 pub fn PrivateDomains.load(dir: str) -> PrivateDomains needs { std.sys.Fs, Seal } {
+    let path = std.path.join(dir, DOMAIN_FILE)
+    read_domains(path, domain_stamp(path))
+}
+
+/// Check the stamp before reading. An atomic replacement during the read will therefore
+/// be noticed on the next visit. A failed read is retried even when the stamp is unchanged.
+pub fn PrivateDomains.refresh(mut p: PrivateDomains, dir: str) -> bool needs { std.sys.Fs, Seal } {
+    let path = std.path.join(dir, DOMAIN_FILE)
+    let stamp = domain_stamp(path)
+    if p.names is .Some(_) && stamp != .Unknown && stamp == p.stamp { return false }
+    let next = read_domains(path, stamp)
+    let changed = next.names != p.names
+    p = next
+    changed
+}
+
+priv fn read_domains(path: str, stamp: DomainStamp) -> PrivateDomains needs { std.sys.Fs, Seal } {
     let read = try {
-        let sealed = std.sys.Fs.read_regular_bounded(std.path.join(dir, DOMAIN_FILE), MAX_DOMAIN_FILE)?
+        let sealed = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_DOMAIN_FILE)?
+        if sealed.is_empty() { return PrivateDomains { names: .None } }
         open_json<DomainFile>(sealed)?
     } catch {
-        std.sys.IoError { kind, .. } if kind is .NotFound => return PrivateDomains { names: .Some([]) }
+        std.sys.IoError { kind, .. } if kind is .NotFound => return PrivateDomains { names: .Some([]), stamp: .Missing }
         _ => return PrivateDomains { names: .None }
     }
     for name in read.domains {
@@ -28,7 +63,7 @@ pub fn PrivateDomains.load(dir: str) -> PrivateDomains needs { std.sys.Fs, Seal 
     let names = read.domains
     names.sort()
     let first = first_places(names)
-    PrivateDomains { names: .Some([names[i].clone() for i in 0..names.len() if first[i] == i]) }
+    PrivateDomains { names: .Some([names[i].clone() for i in 0..names.len() if first[i] == i]), stamp }
 }
 
 /// The host in what the user wrote, with or without the rest of an address.
@@ -71,26 +106,33 @@ pub fn PrivateDomains.add(mut p: PrivateDomains, dir: str, input: str) needs { s
     let .Some(name) = domain_of(input) else {
         fail Refused { text: "Ange en giltig domän eller webbadress utan inloggningsuppgifter." }
     }
-    let .Some(names) = p.names.clone() else { fail Refused { text: DOMAINS_UNREADABLE } }
-    if names.contains(name) { fail Refused { text: "Domänen finns redan i listan." } }
-    names.push(name)
-    names.sort()
-    p.save(dir, names)?
+    profile_edit(dir, DOMAIN_LOCK) {
+        p = PrivateDomains.load(dir)
+        let .Some(names) = p.names.clone() else { fail Refused { text: DOMAINS_UNREADABLE } }
+        if names.contains(name) { fail Refused { text: "Domänen finns redan i listan." } }
+        names.push(name.clone())
+        names.sort()
+        p.save(dir, names)?
+    }?
 }
 
 pub fn PrivateDomains.remove(mut p: PrivateDomains, dir: str, name: str) needs { std.sys.Fs, Seal } fails { Refused } {
-    let .Some(names) = p.names.clone() else { fail Refused { text: DOMAINS_UNREADABLE } }
-    let left: Vec<str> = [n.clone() for n in names if n != name]
-    if left.len() == names.len() { fail Refused { text: "Domänen finns inte kvar i listan." } }
-    p.save(dir, left)?
+    profile_edit(dir, DOMAIN_LOCK) {
+        p = PrivateDomains.load(dir)
+        let .Some(names) = p.names else { fail Refused { text: DOMAINS_UNREADABLE } }
+        let left: Vec<str> = [n.clone() for n in names if n != name]
+        if left.len() == names.len() { fail Refused { text: "Domänen finns inte kvar i listan." } }
+        p.save(dir, left)?
+    }?
 }
 
 priv fn PrivateDomains.save(mut p: PrivateDomains, dir: str, names: Vec<str>) needs { std.sys.Fs, Seal } fails { Refused } {
     let written: Option<()> = try {
         let sealed = seal_json<DomainFile>(DomainFile { domains: names.clone() })?
-        std.sys.Fs.make_dir_all(dir)?
+        if sealed.is_empty() || sealed.len() > MAX_DOMAIN_FILE { fail Refused { text: "Det gick inte att spara domänlistan." } }
         std.sys.Fs.write_durable(std.path.join(dir, DOMAIN_FILE), sealed, .Stable)?
     }
     if written is .None { fail Refused { text: "Det gick inte att spara domänlistan." } }
     p.names = .Some(names.clone())
+    p.stamp = domain_stamp(std.path.join(dir, DOMAIN_FILE))
 }

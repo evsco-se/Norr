@@ -1,0 +1,161 @@
+namespace app
+
+test "Cast requires a literal LAN address or the same selected discovery entry" {
+    for ip in ["localhost", "127.0.0.1", "0.0.0.0", "224.0.0.251", "203.0.113.1", "9.9.9.9",
+        "192.168.1.1:2345", "10.1", "010.0.0.2", "10.10.1.256", "example.com", "::1"] {
+        assert manual_tv(ip) is .None
+    }
+    for ip in ["192.168.2.3", "172.16.0.1", "172.31.255.254", "10.1.2.3", "169.254.1.2"] {
+        let .Some(tv) = manual_tv(ip) else {
+            assert false
+            return
+        }
+        assert tv.address == "$ip:8009" && tv.ip == ip
+        let devices = [tv.clone()]
+        assert chosen_tv(devices, 0, "192.168.2.4:8009") is .None
+        assert chosen_tv(devices, 1, tv.address) is .None
+        assert chosen_tv(devices, 0, tv.address) == .Some(tv.clone())
+    }
+    assert manual_tv("172.32.0.1") is .None
+    assert manual_tv("172.15.0.1") is .None
+    assert receiver_name(" Kök ", "TV", "TV 1.2") == "Kök"
+    assert receiver_name("\n", "Hub", "TV 1.2") == "Hub"
+    assert receiver_name("", "", "TV 1.2") == "TV 1.2"
+    assert !receiver_video("12", 8009)
+    assert !receiver_video("5", 443)
+    assert receiver_video("5", 8009) && receiver_video("", 8009)
+}
+
+test "Cast only sends a YouTube video id and playback position" {
+    for page in [
+        "https://www.youtube.com/watch?x=3&v=abcDEF_9-12&list=private", "https://m.youtube.com/shorts/abcDEF_9-12?si=x",
+        "https://youtube.com/live/abcDEF_9-12", "https://www.youtube-nocookie.com/embed/abcDEF_9-12",
+        "https://youtu.be/abcDEF_9-12?t=50", "https://music.youtube.com/watch?v=abcDEF_9%2D12",
+    ] {
+        let m = Candidate { page: page.clone(), source: "blob:https://www.youtube.com/123", mime: "", position: 93.5, protected: false }.media()?
+        assert m.youtube == .Some("abcDEF_9-12") && m.url.is_empty() && m.position == 93.5
+    }
+    for page in [
+        "https://www.youtube.com.invalid/watch?v=abcDEF_9-12", "https://youtube.com/watch?v=abcDEF_9%2612",
+        "https://youtube.com/watch?v=short", "https://youtube.com/channel/abcDEF_9-12", "https://youtu.be/abcDEF_9-123",
+    ] { assert youtube_id(page) is .None }
+}
+
+test "Cast rejects private sources, credentials, protected streams and invalid addresses" {
+    let source = Candidate { page: "https://example.test/", source: "https://media.test/live.M3U8?q=2#t=50", mime: "", position: -2.0, protected: false }
+    let m = source.media()?
+    assert m.url == "https://media.test/live.M3U8?q=2" && m.mime == "application/x-mpegURL" && m.position == 0.0
+    source.protected = true
+    assert (try source.media()) is .Err(_)
+    source.protected = false
+    for url in [
+        "", "blob:https://example.org/1", "file:///D:/video.mp4", "https://user@domain.test/movie", "http://127.0.0.1/a",
+        "http://127.1/a", "http://[::1]/x", "https://[::]/x", "http://localhost/film", "https://x.localhost/a",
+        "https://norr.invalid/test", "http://0.0.0.0/a",
+    ] {
+        source.source = url.clone()
+        assert (try source.media()) is .Err(_)
+    }
+}
+
+test "Lounge requires a matching screen, authenticated headers and bounded channel frames" {
+    assert lounge_screen("screen=1") && !lounge_screen("one,two")
+    let token = lounge_token(r#"{"screens":[{"screenId":"screen=1","loungeToken":"test-token"}]}"#, "screen=1")
+    assert token is .Some(_)
+    for bad in [
+        "[]", r#"{"screens":[1]}"#, r#"{"screens":[]}"#, r#"{"screens":[{"screenId":"other","loungeToken":"tok"}]}"#,
+        r#"{"screens":[{"loungeToken":"a\r\nheader: value"}]}"#,
+    ] { assert lounge_token(bad, "one") is .None }
+    let first = r#"[[0,["c","session+1","",8]]]"#
+    let next = r#"[[1,["S","gs="]]]"#
+    let both = "${first.len()}\n$first${next.len()}\n$next"
+    assert lounge_query(both) == .Some("SID=session%2B1&gsessionid=gs%3D")
+    let bad_suffix = std.bytes.Bytes.new()
+    bad_suffix.push_bytes(both)
+    bad_suffix.push_byte(255)
+    assert lounge_query(bad_suffix) is .None
+    let group = "[[0,[\"c\",\"session\",\"\",8]],[1,[\"S\",\"gs\"]]]\n"
+    assert lounge_query("${group.len()}\n$group") == .Some("SID=session&gsessionid=gs")
+    assert lounge_query("${first.len()}\n$first") is .None
+    assert lounge_ack("8\n[0,-1,0]")
+    assert !lounge_ack(b"8\n[0,-1,0]\xff")
+    for bad in ["9\n[0,-1,0]X", "9\n[0,-1,0]", "8\n[0,-1", "8\n[3,-1,0]", "7\n[0,1,-1]"] { assert !lounge_ack(bad) }
+}
+
+test "broken Lounge frames, player replies and Cast device addresses terminate" {
+    for msg in [r#"{"page":"https://example.test/","source":"https://test.test/video","mime":"video/mp4","position":1.0,"protected":false}"#,
+        r#"{"screens":[{"loungeToken":"a"}]}"#, "8\n[0,-1,0]", "10.1.2.3", "https://youtube.com/watch?v=abcDEF_9-12"] {
+        let src: [u8] = msg
+        for i in 0..src.len() {
+            for n in 0..16 {
+                let b = std.slice.to_vec(src)
+                b[i] = ((i + n * 79) & 255).to_u8()
+                let _ = lounge_query(b)
+                let _ = lounge_token(b, "one")
+                let _ = lounge_ack(b)
+                let _ = cast_candidate(b)
+                let text = std.text.from_utf8_lossy(b)
+                let _ = manual_tv(text)
+                let _ = youtube_id(text)
+            }
+        }
+    }
+}
+
+test "discovery drops speakers and public addresses, replaces stale entries and preserves namesakes" {
+    let c = Casting {}
+    let s = "._googlecast._tcp.local."
+    let tv = "A\u{0000}Hub\u{0000}5"
+    let speaker = "Högtalare\u{0000}Box\u{0000}4"
+    c.discovered("first$s", tv, 0xC0A80001, 8009, false)
+    c.discovered("SECOND$s", tv, 0xC0A80002, 8009, false)
+    c.discovered("third$s", tv, 0xC0A80001, 8009, false)
+    c.discovered("hidden$s", speaker, 0xC0A80003, 8009, false)
+    c.discovered("Z$s", tv, 0x0A000001, 8009, false)
+    c.discovered("z$s", "", 0, 0, true)
+    c.discovered("public$s", tv, 0xCB007101, 8009, false)
+    c.discovered("bad$s", "A", 0xAC100001, 8009, false)
+    c.discovered("new$s", tv, 0xAC100002, 8009, false)
+    c.discovered("NEW$s", speaker, 0xAC100002, 8009, false)
+    c.finish_search()
+    assert c.devices.len() == 2 && c.devices[0].name == "A" && c.devices[1].name == "A"
+    assert c.devices[0].address != c.devices[1].address
+    assert c.devices.any { tv => tv.ip == "192.168.0.1" }
+    assert c.devices.any { tv => tv.ip == "192.168.0.2" }
+}
+
+test "MDX will only pair validated YouTube videos and screen ids" {
+    let m = CastMedia { url: "", mime: "", position: 0.0, youtube: .Some("abcDEF_9-12") }
+    for id in ["", "a,b", "a&b", "foo\n", "a b", "å"] {
+        assert (try Lounge.new(id, m, 0)) is .Err(_)
+    }
+    assert (try Lounge.new("1234", m, 0)) is .Ok(_)
+    m.position = 4294967296.0
+    assert (try Lounge.new("1234", m, 0)) is .Err(_)
+    m.position = 1.0
+    m.youtube = .Some("abcDEF&xyz")
+    assert (try Lounge.new("1234", m, 0)) is .Err(_)
+}
+
+test "BrowserChannel handles Unicode lengths and rejects duplicate sessions" {
+    let group = r#"[[0,["c","sid"]],[1,["S","gs"]],[2,["name","Kök📺"]]]"#
+    for size in [group.len(), group.char_count(), group.char_count() + 1] {
+        assert lounge_query("$size\r\n$group") == .Some("SID=sid&gsessionid=gs")
+    }
+    let dup = r#"[[0,["c","sid"]],[1,["S","gs"]],[2,["c","other"]]]"#
+    assert lounge_query("${dup.len()}\n$dup") is .None
+    assert !lounge_ack("20\n[1,2,3]4\n[1]")
+    assert lounge_token(r#"{"screens":[{"loungeToken":"test"}]}junk"#, "test") is .None
+}
+
+test "a failed search drops all entries and prevents choosing an earlier receiver" {
+    let c = Casting { search: 1 }
+    c.discovered("first._googlecast._tcp.local.", "TV\u{0000}Hub\u{0000}5", 0xC0A80001, 8009, false)
+    c.finish_search()
+    assert c.devices.len() == 1
+    c.search = 2
+    c.discovered("second._googlecast._tcp.local.", "TV\u{0000}Hub\u{0000}5", 0xC0A80002, 8009, false)
+    c.search_failed()
+    assert c.devices.is_empty() && c.instances.is_empty() && c.search == 0 && c.discovery_error is .Some(_)
+    assert chosen_tv(c.devices, 0, "192.168.0.1:8009") is .None
+}

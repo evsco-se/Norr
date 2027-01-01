@@ -1,0 +1,247 @@
+/// The editor owns requests and temporary credentials. A web page can supply data
+/// to the current script but never a provider, a connection or a reply address.
+namespace app
+
+const AI_BUSY: str = "Vänta tills det pågående AI-anropet är klart."
+const AI_FAILED: str = "Det gick inte att slutföra AI-anropet."
+const NETWORK_ERROR: str = "Det gick inte att nå AI-tjänsten. Kontrollera adressen och att tjänsten körs."
+
+struct Editor {
+    private: bool = false
+    revision: Option<u64> = .None
+    keys: Vec<norr.user.AiKey> = []
+    pending: Option<AiRequest> = .None
+    capture: Option<Capture> = .None
+}
+
+struct AiRequest {
+    http: u32
+    id: u64
+    run: Option<u64>
+    provider: str
+    list: bool
+    installed: bool
+    data: Vec<u8> = []
+}
+
+fn ai_access(enabled: bool, docked: bool, private: bool, editor_private: bool, run: Option<u64>, valid: bool) -> bool {
+    enabled && docked && private == editor_private && (run is .None || valid)
+}
+
+fn App.ai_allowed(a: App, run: Option<u64>) -> bool {
+    if a.active >= a.tabs.len() || a.panel.page == 0 { return false }
+    let valid = run is .Some(id) && a.code_is_valid(id)
+    ai_access(a.settings.browser_ai, a.panel.docked, a.tabs[a.active].private, a.panel.editor.private, run, valid)
+}
+
+fn App.cancel_ai(mut a: App) needs { Win } {
+    if std.mem.take(mut a.panel.editor.pending) is .Some(request) {
+        Win.http_cancel(request.http)
+        Win.wipe(mut request.data)
+    }
+}
+
+fn App.disable_ai(mut a: App) needs { Desk } {
+    a.cancel_ai()
+    a.cancel_capture()
+    a.panel.editor.revision = .None
+    a.panel.editor.keys = []
+    a.stop_install()
+}
+
+/// A message always goes to the panel that made the request. Only explicit UI
+/// commands are accepted here. No ai* command is dispatched by pages.blood.
+fn App.ai_command(mut a: App, m: std.json.Cursor, cmd: str, envelope: [u8]) needs { Desk } {
+    let id = number_in(m, "id") ?? 0
+    match cmd {
+        "aiPage" => {
+            if (try a.assistant_page(m)) is .Err(e) {
+                a.cancel_capture()
+                a.ai_error("aiPageResult", id, e.text)
+            }
+        }
+        "aiLocal" => {
+            if (try a.local_models(m)) is .Err(e) { a.ai_error("aiDownload", id, e.text) }
+        }
+        "aiLoad" | "aiSave" | "aiKey" => {
+            if (try a.ai_storage(id, cmd, m, envelope)) is .Err(e) { a.ai_error("aiStorageError", id, e.text) }
+        }
+        "aiAsk" => {
+            let .Ok(request) = try number_in(m, "id") else { return a.ai_error("aiReply", id, BAD) }
+            if (try a.ask_ai(request, m)) is .Err(e) { a.ai_error("aiReply", request, e.text) }
+        }
+        "aiCancel" => {
+            if a.panel.editor.pending is .Some(q) && q.id == id { a.cancel_ai() }
+        }
+        _ => a.say_error(a.panel.page, BAD)
+    }
+}
+
+fn App.ai_error(a: App, event: str, id: u64, error: str) needs { Web } {
+    a.tell_panel("{\"event\":${json_text(event)},\"id\":$id,\"ok\":false,\"error\":${json_text(a.tr(error))}}")
+}
+
+fn ai_edit_allowed(cmd: str, private: bool, remember: bool, saved: bool) fails { norr.user.Refused } {
+    if private && (cmd == "aiSave" || (cmd == "aiKey" && remember)) {
+        fail norr.user.Refused { text: "Historik, inställningar och nya API-nycklar kan inte sparas i inkognitoläge." }
+    }
+    if private && cmd == "aiKey" && saved {
+        fail norr.user.Refused { text: "Sparade API-nycklar kan inte ändras i inkognitoläge." }
+    }
+}
+
+priv fn App.ai_storage(mut a: App, id: u64, cmd: str, m: std.json.Cursor, envelope: [u8]) needs { Desk } fails { norr.user.Refused } {
+    if !a.ai_allowed(.None) { fail norr.user.Refused { text: CHANGED } }
+    let private = a.panel.editor.private
+    let remember = is_set(m, "remember")
+    ai_edit_allowed(cmd, private, remember, false)?
+    if cmd == "aiSave" {
+        let .Some(revision) = a.panel.editor.revision else { fail norr.user.Refused { text: "Öppna AI-chatten på nytt." } }
+        let .Ok(workspace) = try value_in(m, "workspace")?.decode<std.json.Value>() else { fail norr.user.Refused { text: BAD } }
+        let next = norr.user.ai_save_chat(a.profile, revision, workspace)?
+        a.panel.editor.revision = .Some(next)
+        return
+    }
+    let state = norr.user.ai_load(a.profile)?
+    if cmd == "aiKey" {
+        let provider = text_in(m, "provider")?
+        let endpoint = text_in(m, "endpoint")?
+        let _ = ai_endpoint(provider, endpoint)?
+        let connection = "$provider|$endpoint"
+        ai_edit_allowed(cmd, private, remember, state.keys.any({ k => k.connection == connection }))?
+        if !private {
+            if remember { state = norr.user.ai_save_key(a.profile, connection, envelope)? }
+            else { state = norr.user.ai_save_key(a.profile, connection, [])? }
+        }
+        a.panel.editor.keys.retain { k => k.connection != connection }
+        if !remember && !envelope.is_empty() {
+            a.panel.editor.keys.push(norr.user.AiKey { connection, sealed: std.slice.to_vec(envelope) })
+        }
+    }
+    let saved = [k.connection.clone() for k in state.keys]
+    saved.sort()
+    if private { a.panel.editor.keys.retain { k => !saved.contains(k.connection) } }
+    let session = [k.connection.clone() for k in a.panel.editor.keys]
+    session.sort()
+    let extra = ""
+    if cmd == "aiLoad" {
+        a.panel.editor.revision = if private { .None } else { .Some(state.revision) }
+        let data = if private { "{}" } else { std.json.encode(state.workspace) }
+        extra = ",\"workspace\":$data"
+    }
+    a.tell_panel("{\"event\":\"aiState\",\"id\":$id,\"private\":$private,\"saved\":${std.json.encode(saved)},\"session\":${std.json.encode(session)}$extra}")
+}
+
+/// In a private panel a freshly saved key from another window takes precedence.
+fn App.ai_credential(mut a: App, provider: str, endpoint: str) -> Vec<u8> needs { Desk } fails { norr.user.Refused } {
+    let connection = "$provider|$endpoint"
+    let session = a.panel.editor.keys.find_index { k => k.connection == connection }
+    if !a.panel.editor.private && session is .Some(i) { return a.panel.editor.keys[i].sealed.clone() }
+    let state = norr.user.ai_load(a.profile)?
+    for k in state.keys {
+        if k.connection == connection {
+            a.panel.editor.keys.retain { v => v.connection != connection }
+            return k.sealed.clone()
+        }
+    }
+    if session is .Some(i) { return a.panel.editor.keys[i].sealed.clone() }
+    []
+}
+
+/// The caller has validated the endpoint. Decrypt a credential for this send only.
+fn App.begin_http(mut a: App, url: AiEndpoint, provider: str, envelope: [u8], body: str, timeout: u32) -> u32 needs { Win } fails { norr.user.Refused } {
+    if a.last_http == std.u32.MAX { fail norr.user.Refused { text: AI_FAILED } }
+    a.last_http += 1
+    let key: Vec<u8> = if envelope.is_empty() { [] } else { unseal_secret(envelope)? }
+    let result = try ai_headers(provider, key)
+    Win.wipe(mut key)
+    let headers = match result {
+        .Ok(bytes) => bytes
+        .Err(e) => fail norr.user.Refused { text: e.text }
+    }
+    let sent = Win.http(a.last_http, url.host, url.port, url.path, url.secure, headers, body, timeout)
+    Win.wipe(mut headers)
+    if !sent { fail norr.user.Refused { text: NETWORK_ERROR } }
+    a.last_http
+}
+
+priv fn App.ask_ai(mut a: App, id: u64, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let .Ok(run) = try m.opt_u64("run") else { fail norr.user.Refused { text: BAD } }
+    if !a.ai_allowed(run) { fail norr.user.Refused { text: CHANGED } }
+    if a.panel.editor.pending is .Some(_) { fail norr.user.Refused { text: AI_BUSY } }
+    let provider = text_in(m, "provider")?
+    let endpoint = text_in(m, "endpoint")?
+    let list = is_set(m, "list")
+    let installed = list && is_set(m, "installed")
+    let system = m.str_or("system", "") ?? ""
+    let model = m.str_or("model", "") ?? ""
+    let url = if list { ai_models_endpoint(provider, endpoint, installed)? } else { ai_endpoint(provider, endpoint)? }
+    let body = ""
+    if list {
+        if run is .Some(_) { fail norr.user.Refused { text: BAD } }
+    } else {
+        let .Ok(messages) = try value_in(m, "messages")?.decode<Vec<AiMessage>>() else { fail norr.user.Refused { text: BAD } }
+        if run is .Some(_) && (messages.len() != 1 || !system.is_empty()) { fail norr.user.Refused { text: BAD } }
+        body = ai_payload(provider, model, system, messages)?
+    }
+    a.ai_workers.retain { worker => Win.http_active(worker) }
+    if a.ai_workers.len() >= 2 { fail norr.user.Refused { text: AI_BUSY } }
+    let key = a.ai_credential(provider, endpoint)?
+    let http = a.begin_http(url, provider, key, body, 120000)?
+    a.ai_workers.push(http)
+    a.panel.editor.pending = .Some(AiRequest { http, id, run, provider, list, installed })
+}
+
+fn check_http(code: i64) fails { norr.user.Refused } {
+    if code == -12002 { fail norr.user.Refused { text: "AI-tjänsten svarade inte i tid." } }
+    if code < 100 || code > 999 { fail norr.user.Refused { text: NETWORK_ERROR } }
+    ai_http(code.to_u32())?
+}
+
+fn accept_chunk(mut data: Vec<u8>, e: Event) needs { Win } fails { norr.user.Refused } {
+    if e.text > 8192 || data.len() + e.text > 1 << 20 { fail norr.user.Refused { text: "AI-svaret är större än 1 MiB." } }
+    let bytes = e.bytes()
+    data.push_bytes(bytes)
+    Win.wipe(mut bytes)
+}
+
+/// One block per notification. The next read is permitted only after the current block
+/// has been accepted. Canceled requests never reach another editor or document.
+fn App.http_event(mut a: App, e: Event) needs { Desk } {
+    if e.a < 1 || e.a > 0xFFFFFFFF { return }
+    let id = e.a.to_u32()
+    if a.cast.link is .Some(link) && link.lounge is .Some(channel) && channel.http == id {
+        return a.advance_cast(.Response(e), std.sys.Clock.now())
+    }
+    if a.install is .Some(job) && job.http == id { return a.install_event(e) }
+    if !(a.panel.editor.pending is .Some(q) && q.http == id) { return Win.http_cancel(id) }
+    let .Some(request) = std.mem.take(mut a.panel.editor.pending) else { return }
+    if !a.ai_allowed(request.run) {
+        Win.http_cancel(id)
+        Win.wipe(mut request.data)
+        return
+    }
+    let error = try {
+        check_http(e.b)?
+        if e.c == 1 {
+            accept_chunk(mut request.data, e)?
+        } else {
+            let value = if request.list {
+                std.json.encode(ai_models(request.provider, request.data, request.installed)?)
+            } else {
+                json_text(ai_answer(request.provider, request.data)?)
+            }
+            a.tell_panel("{\"event\":\"aiReply\",\"id\":${request.id},\"ok\":true,\"value\":$value}")
+        }
+        ""
+    } catch { norr.user.Refused { text } => text }
+    if !error.is_empty() {
+        Win.http_cancel(id)
+        a.ai_error("aiReply", request.id, error)
+    } else if e.c == 1 {
+        a.panel.editor.pending = .Some(request)
+        Win.http_more(id)
+        return
+    }
+    Win.wipe(mut request.data)
+}

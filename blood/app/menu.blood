@@ -29,6 +29,7 @@ enum Pick {
 
 @derive(Copy, Eq)
 enum TabAct {
+    Detach
     Reload
     Duplicate
     Pin

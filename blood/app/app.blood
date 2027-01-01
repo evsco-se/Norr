@@ -3,6 +3,12 @@ namespace app
 
 linear struct App {
     profile: str
+    profile_id: u64
+    /// Frame numbers are never reused, even if a callback outlives its window.
+    frame: u32 = 1
+    last_frame: u32 = 1
+    others: Vec<Parked> = []
+    flight: Option<Flight> = .None
     store: norr.user.Store
     settings: norr.user.Settings
     bookmarks: norr.user.Bookmarks
@@ -17,6 +23,8 @@ linear struct App {
     private_exceptions: Vec<str> = []
     unsaved: Unsaved = Unsaved {}
     saved_session: norr.user.Session = norr.user.Session {}
+    /// A purely private launch never writes over the last ordinary session.
+    holds_session: bool = false
 
     words: Words = Words {}
     theme: Theme
@@ -26,6 +34,16 @@ linear struct App {
     documents: Documents = Documents {}
     updating: Updating = Updating {}
     panel: Panel = Panel {}
+    vault: VaultAccess = VaultAccess {}
+    /// Shared by every window. A write invalidates every earlier selection.
+    vault_revision: u64 = 1
+    last_fill: u32 = 0
+    last_capture: u32 = 0
+    last_http: u32 = 0
+    last_cast: u32 = 0
+    cast: Casting = Casting {}
+    ai_workers: Vec<u32> = []
+    install: Option<Install> = .None
     scripts: Scripts = Scripts {}
 
     tabs: Vec<Tab> = []
@@ -107,6 +125,7 @@ struct Unsaved {
 /// Something to do when the engine is not in the middle of something else.
 enum Task {
     Do(Act)
+    NewWindow { url: Option<str>, private: bool }
     Open { url: str, front: bool, private: bool }
     /// Opens the window that a page asked for.
     Adopt { url: str, window: u32, front: bool, private: bool }
@@ -121,8 +140,8 @@ enum Task {
     Fatal(str)
     SaveAs(u32)
     /// A message from one of Norr's own pages: the tab, its document and the text.
-    Message(u32, i64, str)
-    PanelMessage(str)
+    Message(u32, i64, Incoming)
+    PanelMessage(u32, Incoming)
     HidePanel
 }
 
@@ -176,7 +195,23 @@ fn App.label(a: App, url: str) -> str {
 }
 
 /// Whether the user wants this address in a private tab.
-fn App.needs_private(a: App, url: str) -> bool { !url.starts_with(HOME) && a.domains.covers(url) }
+fn App.needs_private(mut a: App, url: str) -> bool needs { std.sys.Fs, norr.user.Seal } {
+    if url.starts_with(HOME) { return false }
+    a.refresh_domains()
+    a.domains.covers(url)
+}
+
+fn App.refresh_domains(mut a: App) needs { std.sys.Fs, norr.user.Seal } {
+    if a.domains.refresh(a.profile) { a.restrict_saved_tabs() }
+}
+
+/// Never offer an ordinary tab from a now private address, even from the previous session.
+fn App.restrict_saved_tabs(mut a: App) {
+    let count = a.closed.len()
+    a.closed = [u.clone() for u in a.closed if !a.domains.covers(u)]
+    if count != a.closed.len() { a.unsaved.closed = true }
+    a.previous = [t.clone() for t in a.previous if !a.domains.covers(t.url)]
+}
 
 /// Whether requests are stopped on the page that a tab shows.
 fn App.protects(a: App, private: bool, url: str) -> bool {
@@ -193,6 +228,7 @@ fn App.open(mut a: App, url: str, front: bool, private: bool) needs { Desk } { a
 
 fn App.open_window(mut a: App, url: str, window: u32, front: bool, private: bool) needs { Desk } {
     let private = norr.user.page_name(url) is .None && (private || a.needs_private(url))
+    if !private { a.holds_session = true }
     a.start_private(private)
     let id = a.new_id()
     let label = a.label(url)
@@ -241,6 +277,14 @@ fn App.page_failed(mut a: App, i: u64) needs { Win } {
 /// Shows a tab.
 fn App.select(mut a: App, i: u64) needs { Desk } {
     if i >= a.tabs.len() { return }
+    a.select_quiet(i)
+    Win.act(FOCUS_WINDOW)
+    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
+}
+
+/// During a drag, focus and mouse capture stay in the original window.
+fn App.select_quiet(mut a: App, i: u64) needs { Desk } {
+    if i >= a.tabs.len() { return }
     a.hide_menu()
     a.hide_panel()
     a.set_full_screen(false)
@@ -257,9 +301,7 @@ fn App.select(mut a: App, i: u64) needs { Desk } {
     }
     a.relayout()
     a.show_page(i, !a.window.minimized)
-    Win.act(FOCUS_WINDOW)
     a.sync(true)
-    let _ = Web.act(a.tabs[i].id, FOCUS_PAGE)
 }
 
 /// What `Win.act` can do.
@@ -373,6 +415,8 @@ fn App.set_address(mut a: App, text: str) needs { Win } {
 
 fn App.focus_address(mut a: App) needs { Win } {
     Win.field_focus()
+    // Ctrl+L can run while the field already has focus, for example after Esc.
+    Win.field_select(0, -1)
     a.redraw()
 }
 
@@ -473,6 +517,7 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         .Bar(at) => a.bar_click(at, true)
         .Add => a.open(HOME, true, false)
         .AddPrivate => a.open(HOME, true, true)
+        .NewWindow => a.new_window(.None, false)
         .Restore => {
             if a.closed.is_empty() { return }
             let url = a.closed.remove(0) ?? HOME
@@ -499,14 +544,12 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
             let wide = a.is_wide()
             a.window.keep_wide = !wide && a.window.w.to_f32() < 860.0 * a.window.scale
             a.settings.sidebar = !wide
-            a.unsaved.settings = true
             a.window.follow = true
-            a.resize()
+            a.settings_changed("sidebar")
         }
         .ToggleBar => {
             a.settings.bookmark_bar = !a.settings.bookmark_bar
-            a.unsaved.settings = true
-            a.resize()
+            a.settings_changed("bookmark_bar")
         }
         .SiteIcon => a.site_menu()
         .FullScreen => {
@@ -520,7 +563,12 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         .DevTools => { let _ = Web.act(a.tabs[i].id, DEV_TOOLS) }
         .Address => a.focus_address()
         .ViewSource => a.view_source()
-        .PictureInPicture => a.find_video()
+        .PictureInPicture => a.find_video("pip")
+        .Cast => a.show_panel("cast")
+        .CastVideo => a.find_video("cast")
+        .CastScreen => {
+            if !Win.launch("ms-settings-connectabledevices:devicediscovery", "") { a.notice("Det gick inte att öppna Windows enhetslista. Prova Win + K.") }
+        }
         .Star => {
             if a.tabs[i].private || !a.on_web_page() { return a.open_page("bokmarken") }
             if a.bookmarks.find(a.tabs[i].url) is .None {
@@ -538,14 +586,16 @@ fn App.act(mut a: App, what: Act) needs { Desk } {
         }
         .SaveMemory => {
             a.settings.sleep_tabs = !a.settings.sleep_tabs
-            a.unsaved.settings = true
-            if !a.settings.sleep_tabs { a.wake_all() }
-            a.redraw()
+            a.settings_changed("sleep_tabs")
         }
         .Menu => a.main_menu()
         .Tabs => a.show_panel("tabs")
         .Shield => a.show_panel("shield")
+        .Vault => {
+            if a.tabs[a.active].login_site() is .Some(_) { a.show_panel("vault") } else { a.open_page("losenord") }
+        }
         .Scripts => a.show_panel("scripts")
+        .Assistant => { if a.settings.browser_ai { a.show_panel("assistant") } }
         .Back | .Forward | .Reload | .Refresh => {
             if Win.field_focused() { a.sync(true) }
             if !a.panel.docked { a.hide_panel() }
@@ -597,6 +647,7 @@ priv fn App.toggle_shield(mut a: App) needs { Desk } {
         a.private_exceptions = s.exceptions.clone()
     } else {
         a.settings.toggle_protection(url)
+        a.forget_rules()
         a.unsaved.settings = true
     }
     let video = has_video_filter(url)
@@ -684,6 +735,8 @@ fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act 
             'T' => .Restore
             'B' => .ToggleBar
             'K' => .Scripts
+            'P' => .Vault
+            'A' => .Assistant
             'I' => .DevTools
             'S' => .Shield
             0x09 => .Previous
@@ -694,6 +747,7 @@ fn shortcut(key: i64, mods: i64, tabs: u64, active: u64, vertical: bool) -> Act 
         'L' | 'K' | 'E' => .Address
         0xBC => .Settings // ,
         'T' => .Add
+        'N' => .NewWindow
         'H' => .History
         'W' | 0x73 => .CloseTab(active)
         'D' => .Star

@@ -1,0 +1,355 @@
+/// One receiver and one discovery per window. Only the trusted panel can choose a target.
+/// Pages supply a video after selection. They never supply a device address or a command.
+namespace app
+
+const CAST_TIMER: u32 = 4
+const TAG_CAST: u32 = 20
+priv const BAD_TV: str = "Välj en Chromecast i listan igen."
+priv const CANNOT_CAST: str = "Kunde inte starta Chromecast. Försök igen."
+priv const LOST_TV: str = "Anslutningen till Chromecast har stängts."
+priv const SEARCH_FAILED: str = "Det gick inte att söka efter Chromecast i det lokala nätverket. Prova att ange IP-adressen."
+
+struct Casting {
+    search: u32 = 0
+    until: u64 = 0
+    instances: Vec<(str, Receiver)> = []
+    devices: Vec<Receiver> = []
+    discovery_error: Option<str> = .None
+    error: Option<str> = .None
+    selection: Option<Selection> = .None
+    link: Option<CastLink> = .None
+}
+
+struct Selection {
+    id: u32
+    tv: Receiver
+    until: u64
+}
+
+struct CastLink {
+    id: u32
+    name: str
+    media: CastMedia
+    state: str = "connecting"
+    waiting: bool = false
+    pause: Option<LocalPlayer>
+    session: Option<CastSession> = .None
+    lounge: Option<Lounge> = .None
+}
+
+struct LocalPlayer {
+    tab: u32
+    trip: i64
+    frame: u32
+    document: u64
+    page: str
+    source: str
+}
+
+fn Tab.player_document(t: Tab, id: u32) -> Option<u64> {
+    if id == 0 { return .Some(t.main.document) }
+    .Some(t.frames[t.frame_place(id)?].document)
+}
+
+/// Consume this once, and only after PLAYING. Never pause another page, even in the same frame.
+priv fn App.pause_local(a: App, player: LocalPlayer) needs { Win, Web } {
+    let .Some(i) = a.place_of(player.tab) else { return }
+    let t = a.tabs[i]
+    if t.trip != player.trip || t.player_document(player.frame) != .Some(player.document) { return }
+    let expected = "{\"page\":${json_text(player.page)},\"source\":${json_text(player.source)}}"
+    let _ = Web.run(t.id, player.frame, 0, "(${asset("media.js")})('pauseLocal',false,$expected)")
+}
+
+priv fn App.cast_message(a: App) needs { Web } {
+    if a.panel.page == 0 { return }
+    let devices = std.json.encode(a.cast.devices)
+    let search = std.json.encode(a.cast.discovery_error)
+    let error = std.json.encode(a.cast.error)
+    let choosing = if a.cast.selection is .Some(s) { json_text(s.tv.name) } else { "null" }
+    let active = if a.cast.link is .Some(link) {
+        "{\"name\":${json_text(link.name)},\"waiting\":${link.waiting},\"state\":${json_text(link.state)}}"
+    } else { "null" }
+    a.tell_panel("{\"event\":\"chromecast\",\"searching\":${a.cast.search != 0},\"devices\":$devices,\"searchError\":$search,\"error\":$error,\"active\":$active,\"selecting\":$choosing}")
+}
+
+priv fn App.cast_refresh(a: App) needs { Win, Web } {
+    let active = a.cast.search != 0 || a.cast.selection is .Some(_) || a.cast.link is .Some(_)
+    Win.timer(CAST_TIMER, if active { 250 } else { 0 })
+    a.cast_message()
+}
+
+fn App.cast_cancel(mut a: App) needs { Win } {
+    a.cast.selection = .None
+    if a.cast.link is .None && a.cast.search == 0 { Win.timer(CAST_TIMER, 0) }
+}
+
+priv fn CastLink.close(mut link: CastLink) needs { Win } {
+    Win.cast_close(link.id)
+    if std.mem.take(mut link.lounge) is .Some(channel) { channel.close() }
+}
+
+fn App.cast_close(mut a: App) needs { Win } {
+    if a.cast.search != 0 { Win.cast_close(a.cast.search) }
+    if std.mem.take(mut a.cast.link) is .Some(link) { link.close() }
+    Win.timer(CAST_TIMER, 0)
+    a.cast = Casting {}
+}
+
+fn App.cast_error(mut a: App, reason: str) needs { Win, Web } {
+    a.cast.selection = .None
+    a.cast.error = .Some(reason.clone())
+    a.cast_refresh()
+}
+
+priv fn App.cast_id(mut a: App) -> u32 fails { norr.user.Refused } {
+    if a.last_cast == std.u32.MAX { fail norr.user.Refused { text: CANNOT_CAST } }
+    a.last_cast += 1
+    a.last_cast
+}
+
+fn App.cast_command(mut a: App, m: std.json.Cursor) needs { Desk } fails { norr.user.Refused } {
+    let op = text_in(m, "op")?
+    let now = std.sys.Clock.now()
+    let busy = a.cast.link is .Some(_) || a.cast.selection is .Some(_)
+    match op {
+        "search" => {
+            if busy || a.cast.search != 0 { return a.cast_message() }
+            let id = a.cast_id()?
+            a.cast.devices.clear()
+            a.cast.instances.clear()
+            a.cast.discovery_error = .None
+            if !Win.cast_discover(id) {
+                a.cast.discovery_error = .Some(SEARCH_FAILED)
+            } else {
+                a.cast.search = id
+                a.cast.until = now.saturating_add(4 * SECOND)
+            }
+        }
+        "start" => {
+            if busy { fail norr.user.Refused { text: "En castning pågår redan." } }
+            if (a.tabs[a.active].actual_url() ?? HOME) == HOME { fail norr.user.Refused { text: "Öppna en video för att casta." } }
+            let tv = if (m.opt_str("ip") ?? .None) is .Some(ip) {
+                let .Some(tv) = manual_tv(ip) else {
+                    fail norr.user.Refused { text: "Ange en lokal IPv4-adress till din Chromecast, till exempel 192.168.1.40." }
+                }
+                tv
+            } else {
+                let .Some(tv) = chosen_tv(a.cast.devices, number_in(m, "index")?, text_in(m, "address")?) else {
+                    fail norr.user.Refused { text: BAD_TV }
+                }
+                tv
+            }
+            let id = a.cast_id()?
+            a.cast.error = .None
+            a.cast.selection = .Some(Selection { id, tv, until: now.saturating_add(8 * SECOND) })
+            a.cast_refresh()
+            return a.find_video("chromecast")
+        }
+        "pause" | "play" | "stop" => {
+            if !(a.cast.link is .Some(link) && !link.waiting && link.state != "connecting") {
+                fail norr.user.Refused { text: BAD_TV }
+            }
+            return a.advance_cast(.Control(op), now)
+        }
+        "leave" => return a.cast_cancel()
+        _ => fail norr.user.Refused { text: BAD_TV }
+    }
+    a.cast_refresh()
+}
+
+/// Keep each live instance once during the short discovery. The bounded vector is the
+/// complete list, not a hash table indexed by untrusted instance names.
+fn Casting.discovered(mut c: Casting, name: str, props: str, ip: u32, port: u32, removed: bool) {
+    let key = std.text.ascii_lower_str(name)
+    let suffix = "._googlecast._tcp.local."
+    if !key.ends_with(suffix) || key.len() > 1024 || props.len() > 2048 { return }
+    c.instances.retain { item => item.0 != key }
+    if removed || c.instances.len() >= 256 || !allowed_tv(ip) { return }
+    let bits: Vec<str> = [part.clone() for part in props.split("\u{0000}")]
+    if bits.len() != 3 || !receiver_video(bits[2], port) { return }
+    let instance = name[..name.len() - suffix.len()].clone().replace("\\.", ".")
+    let title = receiver_name(bits[0], bits[1], instance)
+    let addr = "${ip >> 24}.${ip >> 16 & 255}.${ip >> 8 & 255}.${ip & 255}"
+    c.instances.push((key, Receiver { name: title, address: "$addr:$port", ip: addr }))
+}
+
+fn Casting.search_failed(mut c: Casting) {
+    c.search = 0
+    c.discovery_error = .Some(SEARCH_FAILED)
+    c.instances.clear()
+    c.devices.clear()
+}
+
+fn Casting.finish_search(mut c: Casting) {
+    c.instances.sort_by { x, y => x.0.cmp(y.0) }
+    c.devices.clear()
+    for (_, tv) in c.instances {
+        if !c.devices.any({ other => other.address == tv.address }) { c.devices.push(tv.clone()) }
+    }
+    c.instances.clear()
+    c.devices.sort_by { x, y => norr.text.lower(x.name).cmp(norr.text.lower(y.name)) }
+    c.search = 0
+}
+
+fn App.cast_captured(mut a: App, i: u64, number: u32, well: bool, e: Event) needs { Desk } {
+    if !(a.cast.selection is .Some(chosen) && (chosen.id & 0xFFFFFF) == number && chosen.id == a.video_search.selection &&
+        a.video_search.tab == a.tabs[i].id && a.video_search.trip == a.tabs[i].trip && i == a.active) { return }
+    let .Some(selection) = std.mem.take(mut a.cast.selection) else { return }
+    if !well || e.text > 65536 { return a.cast_error(MISSING) }
+    let .Some(candidate) = cast_candidate(e.bytes()) else { return a.cast_error(MISSING) }
+    let frame = a.video_search.frame
+    let doc = a.video_search.document
+    let tab = a.tabs[i].id
+    if a.tabs[i].player_document(frame) != .Some(doc) || std.sys.Clock.now() > selection.until ||
+        (frame == 0 && !live_source(tab, candidate.page)) {
+        return a.cast_error("Försök välja videon igen.")
+    }
+    let media = match try candidate.media() {
+        .Err(error) => return a.cast_error(error.text)
+        .Ok(value) => value
+    }
+    let tv = selection.tv
+    let .Some(ip) = tv_number(tv.ip) else { return a.cast_error(BAD_TV) }
+    let port = std.text.parse_u64(tv.address[tv.ip.len() + 1..]) ?? 0
+    if !allowed_tv(ip) || port < 1024 || port > 65535 { return a.cast_error(BAD_TV) }
+    let id = selection.id
+    if !Win.cast_open(id, ip, port.to_u32()) { return a.cast_error(CANNOT_CAST) }
+    let player = LocalPlayer { tab, trip: a.tabs[i].trip, frame, document: doc, page: candidate.page, source: candidate.source }
+    a.cast.link = .Some(CastLink { id, name: tv.name, media, pause: .Some(player) })
+    a.cast_refresh()
+}
+
+enum CastInput {
+    Tick
+    Connected
+    Data(Event)
+    Response(Event)
+    Control(str)
+}
+
+priv fn CastLink.process(mut link: CastLink, what: CastInput, now: u64, mut next: u32) -> Vec<CastAction> needs { Win } fails { norr.user.Refused } {
+    if what is .Connected && link.session is .None {
+        link.session = .Some(CastSession.start(link.media, now, link.id & 0x7FFFFFFF)?)
+    }
+    let .Some(s) = std.mem.take(mut link.session) else {
+        if what is .Tick { return [] }
+        fail norr.user.Refused { text: LOST_TV }
+    }
+    match what {
+        .Tick => {
+            if link.lounge is .Some(l) && now >= l.deadline { fail norr.user.Refused { text: PAIR_TIMEOUT } }
+            s.tick(now)?
+        }
+        .Connected => {}
+        .Control(op) => {
+            s.control(op, now)?
+            link.waiting = true
+        }
+        .Data(e) => {
+            if e.text == 0 || e.text > 16384 { fail norr.user.Refused { text: LOST_TV } }
+            s.receive(e.bytes(), now)?
+            Win.cast_more(link.id)
+        }
+        .Response(e) => {
+            let .Some(channel) = std.mem.take(mut link.lounge) else { fail norr.user.Refused { text: PAIR_ERROR } }
+            match try channel.receive(mut next, e, now) {
+                .Err(err) => {
+                    channel.close()
+                    fail norr.user.Refused { text: err.text.clone() }
+                }
+                .Ok(true) => {
+                    channel.close()
+                    s.paired(now)?
+                }
+                .Ok(false) => link.lounge = .Some(channel)
+            }
+        }
+    }
+    let actions = s.take_actions()
+    link.session = .Some(s)
+    actions
+}
+
+/// Return false when playback ends. Do not write to the panel on heartbeats or idle ticks.
+priv fn App.playback(mut a: App, mut link: CastLink, what: CastInput, now: u64) -> bool needs { Desk } fails { norr.user.Refused } {
+    let actions = link.process(what, now, mut a.last_http)?
+    for action in actions {
+        match action {
+            .Send(bytes) => {
+                if !Win.cast_send(link.id, bytes) { fail norr.user.Refused { text: LOST_TV } }
+            }
+            .Pair(screen) => {
+                if link.lounge is .Some(_) { fail norr.user.Refused { text: PAIR_ERROR } }
+                let channel = Lounge.new(screen, link.media, now)?
+                let _ = channel.advance(mut a.last_http)?
+                link.lounge = .Some(channel)
+            }
+            .Ended => return false
+            .Playing | .Paused | .Buffering => {
+                link.state = if action is .Playing { "playing" } else if action is .Paused { "paused" } else { "buffering" }
+                link.waiting = false
+                if action is .Playing && std.mem.take(mut link.pause) is .Some(player) { a.pause_local(player) }
+            }
+        }
+    }
+    true
+}
+
+fn App.advance_cast(mut a: App, what: CastInput, now: u64) needs { Desk } {
+    let .Some(link) = std.mem.take(mut a.cast.link) else { return }
+    let state = link.state.clone()
+    let waiting = link.waiting
+    match try a.playback(mut link, what, now) {
+        .Ok(true) => {
+            let changed = state != link.state || waiting != link.waiting
+            a.cast.link = .Some(link)
+            if changed { a.cast_message() }
+            return
+        }
+        .Ok(false) => {}
+        .Err(err) => a.cast.error = .Some(err.text.clone())
+    }
+    link.close()
+    a.cast_refresh()
+}
+
+fn App.cast_tick(mut a: App) needs { Desk } {
+    let now = std.sys.Clock.now()
+    if a.cast.search != 0 && now >= a.cast.until {
+        Win.cast_close(a.cast.search)
+        a.cast.finish_search()
+        a.cast_refresh()
+    }
+    if a.cast.selection is .Some(s) && now >= s.until {
+        a.cast_error("Spelaren svarade inte. Försök igen.")
+    }
+    if a.cast.link is .Some(_) { a.advance_cast(.Tick, now) }
+}
+
+fn App.cast_event(mut a: App, e: Event) needs { Desk } {
+    if e.a < 1 || e.a > 0xFFFFFFFF { return }
+    let id = e.a.to_u32()
+    if id == a.cast.search {
+        if e.b < 0 {
+            a.cast.search_failed()
+            return a.cast_refresh()
+        }
+        if (e.b == 3 || e.b == 4) && e.text <= 1024 && e.more <= 2048 &&
+            e.c >= 0 && e.c <= 0xFFFFFFFF && e.d >= 0 && e.d <= 65535 {
+            a.cast.discovered(e.words(), e.more_words(), e.c.to_u32(), e.d.to_u32(), e.b == 4)
+        }
+        return
+    }
+    if !(a.cast.link is .Some(link) && link.id == id) { return }
+    match e.b {
+        1 => a.advance_cast(.Connected, std.sys.Clock.now())
+        2 => a.advance_cast(.Data(e), std.sys.Clock.now())
+        _ => {
+            if std.mem.take(mut a.cast.link) is .Some(link) { link.close() }
+            let reason = if e.b == -1 { "Kunde inte ansluta till Chromecast. Kontrollera att enheten är på och ansluten till samma nätverk." }
+                else if e.b == -2 { "Kunde inte upprätta en säker anslutning till Chromecast." }
+                else { "Anslutningen till Chromecast bröts." }
+            a.cast_error(reason)
+        }
+    }
+}

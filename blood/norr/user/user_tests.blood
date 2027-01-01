@@ -220,9 +220,12 @@ test "random text never stops the address and suggestion code" {
         let _ = domain_of(text)
         let _ = chromium_bookmarks(text)
         let visits: Vec<Visit> = [Visit { url: text.clone(), title: text.clone(), visited: t.draw<u64>(), count: t.draw<u32>() }]
-        for s in suggest(text, visits, [], t.draw<u64>()) {
-            steady = steady && s.url == text
-            let _ = complete(text, s.url)
+        provide { std.sys.Host } {
+            let .Ok(hits) = try suggest(text, visits, [], t.draw<u64>(), { _url => true }) else { return false }
+            for s in hits {
+                steady = steady && s.url == text
+                let _ = complete(text, s.url)
+            }
         }
         steady
     }

@@ -1,6 +1,8 @@
 # Norr i Blood – analys och plan
 
-**Status: alla fyra faser är klara.** Webbläsaren är portad och går att använda, utom de delar som står under [Inte portat](#inte-portat). Den slutliga mätningen mot Norr i Rust, Chrome och Brave finns i [`bench/RESULTAT.md`](bench/RESULTAT.md). Rust-versionens egna tester går fortfarande igenom: 145 av 145. Ytterligare 11 körs bara på begäran och är inte körda.
+**Status efter tredje etappen av portningen**
+
+Alla fem delarna har kod i webbläsaren. Prov med låtsasservrar och en lokal mottagare beskrivs nedan. Återdockning med synlig flikrad, Windows Hello och riktig Chromecast återstår att kontrollera. [`bench/RESULTAT.md`](bench/RESULTAT.md) skiljer den tidigare jämförelsen av fyra webbläsare från de nya delmätningarna. Rust-versionens 145 ordinarie tester går igenom. Ytterligare 11 körs bara på begäran och är inte körda.
 
 Analysen från fas 1 står längre ned och är oförändrad. Först kommer läget i dag.
 
@@ -8,10 +10,14 @@ Analysen från fas 1 står längre ned och är oförändrad. Först kommer läge
 
 | Del | Läge | Kontrollerat |
 |---|---|---|
-| Filtermotor (`norr/filter`) | Portad | Mot Rust: 120 000 adresser och 17 697 sidor med alla sex listorna, 0 skillnader. Slumpade listor, 0 oväntade skillnader. |
+| Filtermotor (`norr/filter`) | Portad | Med alla sex listorna gav både det gamla och det nya indexet samma svar som Rust på 120 000 adresser och 17 697 sidor. Även 144 slumpade listor med 216 000 adresser gav samma svar. [Mätning av indexformat 2](bench/RESULTAT.md#ett-mindre-och-snabbare-filterindex). |
 | Inställningar, bokmärken, historik, session och adresstolkning (`norr/user`) | Portad | Mot Rust: slumpade frågor, 0 oväntade skillnader |
 | Skriptsystem (`norr/script`, `app/jobs`, `app/panel`): stegskript, egen JavaScript, mål, loopar, rutor och filläsare | Portat | Mot Rust: slumpade frågor, 0 skillnader. I programmet: genomgången. |
-| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Genomgången, och bild mot bild med Rust-versionen |
+| Fönster, flikar, adressfält, menyer, drag och släpp (`app`) | Portat | Ctrl+N, privat fönster, flytt till nytt fönster, Esc, stängning och återställning efter avbrott är provade. Återdockning behöver en synlig flikrad. |
+| Lösenord och Alltid inkognito | Infört | Fem programprov med och utan minneskontroll och 5 000 slumpfall för Hello-gränssnittet. Riktig verifiering återstår. |
+| AI-assistent och lokala modeller | Infört | Lokala provservrar för Ollama och LM Studio. Inga hämtade modeller, externa AI-tjänster eller riktiga nycklar. |
+| Chromecast | Infört | Lokal TLS-mottagare och simulerad YouTube-tjänst. Riktig Chromecast återstår. |
+| Snabblista i aktivitetsfältet | Portad | De fem kommandona vid start och vid överlämning, fönstrets omstartskommando och en tillfällig lista via Windows COM. Den vanliga Start-menyn har lämnats orörd. |
 | Webbmotorn (`app/win/web.cpp`): sidor, hämtade filer, behörigheter, ljud, helskärm, vila | Portat | Genomgången |
 | Menysidor: inställningar, bokmärken, historik, hämtade filer, annonsblockering, startsida, om | Portade. Sidornas egen HTML och JavaScript är oförändrad. | Genomgången |
 | Hämtning av nya filterlistor (`app/update.blood`) | Portad | En hämtning på riktigt av EasyList och EasyPrivacy |
@@ -31,6 +37,30 @@ Windows vill ha svar direkt, även mitt i en egen slinga, till exempel när fön
 
 Webbmotorn behöver ungefär 0,4 sekunder för att starta. Därför ber programmet om den och en första sida direkt, innan profilen är läst. Ska den första fliken vara i inkognito stängs den sidan oanvänd. Rust-versionen gör på liknande sätt.
 
+### Flera fönster
+
+Alla fönster för samma profil delar process, databas, filter och webbmiljö. Varje fönster har sina egna flikar och sitt eget adressfält. `Ctrl+N` öppnar ett fönster och `--incognito` öppnar ett privat fönster. `Ctrl+Skift+N` öppnar fortfarande en privat flik. En adress som lämnas över vid en andra start kontrolleras på nytt av mottagaren.
+
+När du drar ut en flik flyttar Norr dess WebView2-kontroll. `Esc` ångrar flytten. Sessionen omfattar de vanliga flikarna i alla fönster i den ordning fönstren öppnades. En flytt som pågår lämnar den senast sparade sessionen orörd.
+
+I programprov 6 kontrolleras bland annat inmatad text, rulläge, historik och sidans starttid. Del 7 prövar släpp på flikraden i ett annat fönster. Låsskärmen skymmer flikraden för Windows funktion `WindowFromPoint`. Kör då de övriga delarna med `-Del 1,2,3,4,6,8,10` och kör `-Del 7` när datorn är upplåst. Del 7 kunde inte slutföras med låst skärm.
+
+### Snabblista
+
+Norr-Blood använder program-id `Norr.Blood.Browser` och genvägen `Norr-Blood.lnk` för att inte ta över Rust-versionens ikon. Finns redan en annan genväg med det namnet används i andra hand `Norr-Blood webbläsare.lnk`. Windows får bara sökvägen till programmet, dess ikon och de fem fasta valen för nytt fönster, inkognito, bokmärken, historik och inställningar.
+
+Vid vanlig start publiceras listan på en arbetstråd. En befintlig genväg till en annan kopia ändras bara vid uttrycklig registrering med `--register-start-menu`. En anpassad genväg lämnas orörd. Med `NORR_PROFILE` satt publiceras ingen lista och inga genvägar skapas, inte heller vid uttrycklig registrering.
+
+### Lösenord och Alltid inkognito
+
+`Ctrl+Skift+P` öppnar lösenordssidan eller panelen för aktuell HTTPS-sida. Windows DPAPI krypterar varje lösenord för sig och skyddar sedan hela listan. Vid hämtning av listan lämnas lösenorden krypterade. Valvet har samma JSON-struktur som Rust och använder Norr-Bloods eget DPAPI-skydd.
+
+För att visa ett lösenord eller ändra listan ”Alltid inkognito” krävs Windows Hello. Svaret måste gälla den senaste frågan, samma fönster, flik och dokument. WebView2 måste fortfarande visa samma adress och den valda inloggningen får inte ha ändrats i ett annat fönster. Ett svar gäller en enda gång, i högst 90 sekunder. Ett visat lösenord döljs efter 15 sekunder. Domänlistan låses efter en minut. Även en låst lista används för att öppna sidor i inkognito.
+
+Manuell ifyllning kräver att användaren bekräftar adressen. Precis som i Rust visar programmet då ingen Hello-fråga. Hjälpskriptet körs i en isolerad miljö. Uppgifterna ges som separata argument, och formuläret skickas aldrig automatiskt.
+
+Del 8 använder en låtsassida med lokal HTTPS-adress. WebView2 får svaret direkt från provprogrammet. Del 9 körs separat när en testare kan svara på två riktiga Windows Hello-frågor. Inget av proven för lösenord tar skärmbilder. I första körningen stannade ett prov vid ett menybyte. Det använder nu panelens egen Esc-hantering i båda stegen. Provet för klartext går igenom filerna på nytt om WebView2 fortfarande städar efter sig. En träff på klartext avbryter direkt. Efter ändringarna gick alla fem prov igenom med och utan minneskontroll.
+
 ### Så bygger och startar du
 
 ```powershell
@@ -40,22 +70,64 @@ blood\target\norr-blood\norr-blood.exe
 
 Profilen ligger i `%LOCALAPPDATA%\Norr-Blood`. Norrs vanliga profil rörs inte. Med miljövariabeln `NORR_PROFILE` väljer du en annan mapp.
 
+### AI-assistent och lokala modeller
+
+AI är avstängd från början. `Ctrl+Skift+A` öppnar assistenten när funktionen är på. Inspelning av handlingar, granskning av steg och bifogad sidtext stannar i panelen tills användaren skickar en fråga. Webbskript använder den befintliga bekräftelsen för `ai.ask`.
+
+Blood kontrollerar leverantör, protokoll, server, sökväg, svarsstorlek och svarsformat. Lokala tjänster får endast använda uttryckliga adresser till den egna datorn. WinHTTP följer inte omdirigeringar och skickar inga kakor. Nycklar krypteras med DPAPI. Ett privat fönster får inte skriva historik eller spara en ny nyckel.
+
+Del 10 startar egna servrar på `127.0.0.1`. Installation och förlopp simuleras av servern. På provdatorn gick det att lyssna på `::1`, men inte att ansluta där. Det separata TCP-provet gav Windows-fel 10060. IPv6-transporten är därför oprövad.
+
+### Casta
+
+När man öppnar Casta söker Windows efter enheter i det lokala nätverket under fyra sekunder. Blood kontrollerar både adressen och valet i listan. Direktuppspelning använder en videolänk utan kakor eller inloggningsuppgifter. För YouTube skickas videons id och starttid. Den lokala spelaren pausas när mottagaren bekräftar uppspelning. Skärmdelning med Windows är ett eget val.
+
+Cast använder Schannel med stöd för mottagarens självsignerade certifikat, som i Rust. Det identifierar inte tv:n. Välj bara en känd enhet på ett nätverk som du litar på. Vanliga HTTPS-anrop inklusive YouTube använder WinHTTP med ordinarie certifikatkontroll.
+
+Prov 11 bygger en separat kopia med en egen enhetslista. I det bygget kan Cast och YouTube bara gå till låtsasmottagaren på `127.0.0.1` port 8009 och 8010. Den riktiga körbara filen har inget sådant läge.
+
+### Fart och minne i tredje etappen
+
+- När pekaren rör sig över fönstret räknar Blood ut vilka markeringar som kan ha ändrats. Windows ritar om dem. Vid andra väntande ändringar ritas hela fältet som tidigare. I C++-provet jämför vi även pixlar inom och utanför två omritade områden vid fem skalor.
+- Adressförslagen använder referenser till historiken, slår ihop dubbletter med `std.SecureMap` och väljer de sju bästa när alla poäng är kända. Domänlistan kontrolleras även under inmatning. Ctrl+L markerar adressen också efter Esc. Programprov 8 skriver samma början av adressen före, under och efter ett fel i listan Alltid inkognito.
+- Filtermotorn undviker onödiga uppslag i suffixlistan. När alla valda regler för en sida stämmer överens med föregående urval kan en vanlig flik återanvända den färdiga stilmallen. Inkognitoflikar går förbi det gemensamma minnet, som töms vid byte av filterindex.
+- [Jämförelser med föregående releasebygge](bench/RESULTAT.md#snabbare-arbete-i-blood-den-1-januari-2027) visar tiden för varje del, start, sidladdning och minne. Vi mätte med låst skärm och `-TillatLast`. Att se musmarkeringen på en fysisk skärm återstår.
+
+Samtliga 122 Blood-tester klarade ordinarie prov, `--guard` och release. De 46 automatiska programproven och de två tv-proven gick igenom i release och med AddressSanitizer. Vi prövade även det särskilda bygget för minnesbrist. Det skärpta adressprovet med End och Ctrl+L kördes separat i båda lägena. C++-skalet klarade 8 828 slumprundor fördelade på fyra frön, inklusive 400 pixeljämförelser. Proven för snabblista, Hello, HTTP och Cast gick igenom. Rust fick 145 godkända och 11 överhoppade tester. Alla nio skripttester och de äldre WebView2-proven gick igenom.
+
+Rust och Blood gav identiska svar på 120 000 adresser och 17 697 sidkontroller. Av adresserna blockerades 47 263. Vi fick också samma resultat på 204 000 adresser med 136 slumpade listor, 20 000 profilfrågor och 20 000 skriptfrågor. Inget riktigt Hello-godkännande eller någon fysisk tv ingick.
+
+### Senaste provningen av andra etappen
+
+- Alla 115 Blood-tester klarade ordinarie körning, `--guard` och release med Blood 0.0.28. Samma arbetsyta testas från både `app` och `norr`.
+- 46 programprov gick igenom i release och under AddressSanitizer. Provet för minnesbrist gick igenom i sitt särskilda bygge. Båda tv-proven gick igenom i separata provbyggen med och utan AddressSanitizer.
+- Fönsterskalet klarade fyra slumpfrön. Med minneskontroll klarade snabblistan 500 slumpfall, Hello-gränssnittet 5 000, WinHTTP 3 000 och Cast 5 000. Testet av simulerade DNS-svar täcker även en full kö, avbrutna sökningar och återkallade adresser.
+- Alla nio JavaScript-tester och de äldre WebView2-proven gick igenom. Det finns ingen automatisk bekräftelse av Windows Hello. Prov 7, 9 och en fysisk Chromecast behöver en person vid datorn.
+
 ### Så körs kontrollerna
+
+Kör från projektroten i PowerShell. Börja i varje nytt fönster med `. .\blood\miljo.ps1`. Kontrollera att `blood --version` visar 0.0.28. Med `$env:BLOOD_OFFLINE='1'` och `$env:CARGO_NET_OFFLINE='true'` använder byggverktygen bara lokala beroenden.
 
 | Vad | Kommando |
 |---|---|
-| Bloods egna tester | `blood test` i `blood\norr`, efter `. ..\miljo.ps1` |
-| Hela webbläsaren, 31 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
+| Bloods egna tester | `blood test`, `blood test --guard` och `blood test --release` i `blood\norr`, efter `. ..\miljo.ps1`. Kör även `blood test --all-errors` i `blood\app`. |
+| Hela webbläsaren, 47 prov | `blood\app\prov\Genomgang.ps1` efter `blood\bygg.ps1` |
 | Vilande flikar vid minnesbrist | Samma, med `-Del 5` och ett bygge med `-DNORR_PROV_MEMORY` i `app/package.blood` |
 | Samma prov med minneskontroll | `blood\bygg.ps1 -Minneskontroll -Ut MAPP` och `Genomgang.ps1 -Program MAPP\norr-blood.exe` |
 | Slumpade indata till C++-skiktet, med minneskontroll | `blood\app\prov\Skal.ps1` |
+| Snabblista med minneskontroll, tillfälligt id och egna genvägar | `blood\app\prov\Tasks.ps1` |
+| DNS-SD och Schannel med minneskontroll i PowerShell 7 | `blood\app\prov\Cast.ps1` |
+| Del 11, lokal tv och YouTube-tjänst i ett separat bygge | `blood\app\prov\ProvCast.ps1` och `blood\app\prov\ProvCast.ps1 -Minneskontroll` |
+| WinHTTP med lokal provserver och minneskontroll | `blood\app\prov\Http.ps1` |
+| Avbrutna och felaktiga Hello-svar med minneskontroll | `blood\app\prov\Hello.ps1` |
+| Riktig verifiering med Windows Hello i en tillfällig profil | `blood\app\prov\Genomgang.ps1 -Del 9 -WindowsHello` |
 | Mot sparat facit från Rust | `python blood\facit\spara.py kontroll` |
 | Slumpade filterlistor mot Rust | `python blood\facit\slump\slump.py --fro 1` |
 | Slumpade profilfrågor mot Rust | `python blood\facit\slump\profil.py RUST BLOOD MAPP --fro 1`, med `--skript` för skriptsystemet |
 
 `blood\facit\data` innehåller 3 000 adresser, 400 sidor, 500 profilfrågor och 464 skriptfrågor med svaren från Norr i Rust. `blood\facit\rust` är ett litet program runt adblock-rust 0.14.0. `blood\facit\profil` bygger in Norrs egna källfiler oförändrade och svarar på frågor om profilen.
 
-Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden.
+Genomgången startar det riktiga programmet med egna testprofiler och en server på datorn. Den klickar, skriver och läser sidorna som en människa gör. Där ingår också en sida som försöker styra Norr genom falska meddelanden. Annonsprovet läser av synligheten direkt när en ruta byter id eller stil, både med och utan skydd. Vid omstart väntar provet på att WebView2 släpper testporten. Den väntan ingår inte i prestandamätningen.
 
 ### Skillnader mot Rust
 
@@ -71,20 +143,9 @@ De här skillnaderna är kända och valda. Slumptesterna hoppar över 1–4 och 
 8. **Databasen är låst medan Norr-Blood är igång.** Ett annat program kan inte läsa den samtidigt. En profil kan alltså bara vara öppen i en Norr-Blood åt gången.
 9. **Gamla profilformat importeras inte.** Norr i Rust kan läsa `settings.json` och `*.dpapi` från äldre versioner. Norr-Blood börjar med en egen tom profil och behöver det inte. Ett program läser inte heller det andras krypterade historik.
 10. **Halva tecken i sparade skript.** Ett ensamt surrogatpar i JSON (`\ud800`) blir `�` i Blood. Rust vägrar hela skriptet.
-11. **Ett fönster per profil.** `Ctrl+N` och att dra ut en flik till ett eget fönster finns inte. Startas programmet igen öppnas adressen i fönstret som redan finns.
 12. **Granska öppnas i ett eget fönster** i stället för inuti Norr.
 13. **Inga animationer** när flikar och paneler öppnas.
 14. **Fel när något rensas visas.** Går det inte att ta bort den sparade sessionen eller hämtningslistan får du veta det. Rust säger inget.
-
-### Inte portat
-
-- AI-assistenten och de lokala modellerna
-- Lösenordsvalvet och Windows Hello. Listan ”Alltid inkognito” följs, men går därför inte att ändra.
-- Skicka till tv (Chromecast)
-- Flera fönster
-- Snabblistan på ikonen i aktivitetsfältet
-
-Menysidorna är desamma som i Norr, så knapparna för de här delarna syns. Den som trycker på dem får veta att delen inte finns i Norr-Blood.
 
 ### Kända svagheter
 
